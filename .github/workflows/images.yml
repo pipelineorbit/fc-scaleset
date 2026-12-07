@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      push:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [[ -n $unformatted ]]; then
+            echo "::error::not gofmt-formatted: $unformatted"
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Build
+        run: |
+          CGO_ENABLED=0 go build -trimpath \
+            -ldflags "-X main.version=${GITHUB_SHA::12} -X main.commitSHA=$GITHUB_SHA" \
+            -o bin/fc-scaleset .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fc-scaleset-linux-amd64
+          path: bin/fc-scaleset
+          retention-days: 14
+
+  smoke:
+    name: Smoke test in a microVM
+    # Pulls the published guest image and boots it the way the service does
+    # (jailer, tap device, host/network-up), on a GitHub-hosted runner with KVM.
+    needs: go
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: ghcr.io/pipelineorbit/firecrackerscaleset/ubuntu-24.04:latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: fc-scaleset-linux-amd64
+          path: bin
+      - name: Set up the host
+        run: sudo host/setup.sh --no-service
+      - name: Smoke test
+        run: |
+          chmod +x bin/fc-scaleset
+          sudo bin/fc-scaleset smoke --image "$IMAGE" \
+            --state-dir /mnt/fc-scaleset \
+            --vcpus 2 --memory-mib 4096 --disk-gib 20
+      - name: Console log
+        if: failure()
+        run: sudo sh -c 'tail -n 300 /mnt/fc-scaleset/logs/*.log' || true
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck
+        run: grep -rlE '^#!/usr/bin/env bash' --exclude-dir=.git . | xargs shellcheck
+      - name: actionlint
+        uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color
