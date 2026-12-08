@@ -87,8 +87,17 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 		return err
 	}
 	pinned := pinnedDigest(cfg.Image)
+	repo := repositoryOf(cfg.Image)
+	if repo == "" {
+		return fmt.Errorf("image reference %q doesn't parse", cfg.Image)
+	}
+	// What's running is unchanged only if it's the same digest from the
+	// configured repository: an image copied to another repository moves
+	// there, since the old one may be retired.
+	current := currentRef(row, repo)
+	unchanged := func(digest string) bool { return digest == row.ImageDigest && current == repo+"@"+digest }
 	// A digest is never resolved again once it's in use.
-	if pinned != "" && pinned == row.ImageDigest {
+	if pinned != "" && unchanged(pinned) {
 		return r.clearRejection(ctx, cfg.Name, row)
 	}
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
@@ -104,7 +113,7 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 	if pinned != "" && pinned != digest {
 		return r.reject(ctx, cfg.Name, row, digest, fmt.Sprintf("the registry returned %s for %s", digest, pinned))
 	}
-	if digest == row.ImageDigest {
+	if unchanged(digest) {
 		// The configuration resolves to what's running: a rejection of
 		// something else no longer applies.
 		return r.clearRejection(ctx, cfg.Name, row)
@@ -115,10 +124,6 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 
 	// Kept as full references: the configured repository can change, and
 	// an earlier digest is only found under the one it was accepted from.
-	repo := repositoryOf(cfg.Image)
-	if repo == "" {
-		return fmt.Errorf("image reference %q doesn't parse", cfg.Image)
-	}
 	var recent []string
 	_ = json.Unmarshal([]byte(row.RecentDigests), &recent)
 	recent = slices.DeleteFunc(recent, func(r string) bool { return r == digest || digestOf(r) == digest })
@@ -147,6 +152,20 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 		r.rolledOut(cfg.Name)
 	}
 	return nil
+}
+
+// currentRef is the full reference of a scale set's current image, a bare
+// digest being under repo.
+func currentRef(row db.ScaleSet, repo string) string {
+	var recent []string
+	_ = json.Unmarshal([]byte(row.RecentDigests), &recent)
+	if len(recent) == 0 || row.ImageDigest == "" {
+		return ""
+	}
+	if strings.Contains(recent[0], "@") {
+		return recent[0]
+	}
+	return repo + "@" + recent[0]
 }
 
 // clearRejection forgets a rejection that no longer applies.

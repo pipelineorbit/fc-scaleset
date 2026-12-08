@@ -310,3 +310,26 @@ func TestTheResolverRunsAtStartOnRequestAndPeriodically(t *testing.T) {
 	set(sha('c'))
 	waitFor(sha('c'))
 }
+
+func TestAnImageCopiedToAnotherRepositoryMovesThere(t *testing.T) {
+	moved := "ghcr.io/acme/new-images"
+	for _, image := range []string{moved + ":latest", moved + "@" + sha('a')} {
+		h := newResolverHarness(t)
+		if err := h.resolve(); err != nil {
+			t.Fatal(err)
+		}
+		h.cfg.Image = image
+		if err := h.resolve(); err != nil {
+			t.Fatal(err)
+		}
+		var recent []string
+		_ = json.Unmarshal([]byte(h.row().RecentDigests), &recent)
+		if len(recent) != 1 || recent[0] != moved+"@"+sha('a') || h.reg.calls != 2 {
+			t.Fatalf("%s: recent %v after %d fetches", image, recent, h.reg.calls)
+		}
+		// And once there, it's unchanged.
+		if err := h.resolve(); err != nil || (strings.Contains(image, "@") && h.reg.calls != 2) {
+			t.Fatalf("%s: %v, %d fetches", image, err, h.reg.calls)
+		}
+	}
+}
