@@ -104,8 +104,11 @@ func Open(ctx context.Context, dir string, opts Options) (_ *Store, err error) {
 		return nil, fmt.Errorf("failed to create the database: %w", err)
 	}
 	f.Close()
-	if err := os.Chmod(path, 0o600); err != nil {
-		return nil, fmt.Errorf("failed to restrict the database: %w", err)
+	// Sidecars left by an unclean shutdown or a restore keep their own mode.
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil && (p == path || !errors.Is(err, fs.ErrNotExist)) {
+			return nil, fmt.Errorf("failed to restrict %s: %w", p, err)
+		}
 	}
 
 	if s.writer, err = sql.Open("sqlite", dsn(path, writer)); err != nil {

@@ -42,7 +42,22 @@ func TestOpenRestrictsFiles(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, os.FileMode(0o700), mode(t, dir), "the state directory holds the CA key")
-	for _, name := range []string{DatabaseFile, DatabaseFile + "-wal", DatabaseFile + "-shm", LockFile} {
+	files := []string{DatabaseFile, DatabaseFile + "-wal", DatabaseFile + "-shm", LockFile}
+	for _, name := range files {
+		assert.Equal(t, os.FileMode(0o600), mode(t, filepath.Join(dir, name)), name)
+	}
+
+	// Reopening restricts files left with a wider mode, as after a restore.
+	require.NoError(t, s.Close())
+	for _, name := range []string{DatabaseFile, DatabaseFile + "-wal", DatabaseFile + "-shm"} {
+		path := filepath.Join(dir, name)
+		if _, err := os.Stat(path); err != nil {
+			require.NoError(t, os.WriteFile(path, nil, 0o644))
+		}
+		require.NoError(t, os.Chmod(path, 0o644))
+	}
+	open(t, dir, Options{})
+	for _, name := range files {
 		assert.Equal(t, os.FileMode(0o600), mode(t, filepath.Join(dir, name)), name)
 	}
 }
