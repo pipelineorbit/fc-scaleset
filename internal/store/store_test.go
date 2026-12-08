@@ -289,3 +289,41 @@ func TestBackup(t *testing.T) {
 		})
 	}
 }
+
+func TestCloseWaitsForTransactions(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir, Options{})
+	ctx := context.Background()
+	inTx, release := make(chan struct{}), make(chan struct{})
+	txDone := make(chan error, 1)
+	go func() {
+		txDone <- s.Tx(ctx, func(q *db.Queries) error {
+			close(inTx)
+			<-release
+			_, err := q.NextRevision(ctx)
+			return err
+		})
+	}()
+	<-inTx
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+
+	// While the transaction runs, the lock stays held.
+	time.Sleep(50 * time.Millisecond)
+	_, err := lockDir(dir)
+	require.ErrorIs(t, err, ErrLocked)
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a transaction was in progress")
+	default:
+	}
+
+	close(release)
+	require.NoError(t, <-txDone, "the transaction commits")
+	require.NoError(t, <-closed)
+	assert.ErrorIs(t, s.Tx(ctx, func(*db.Queries) error { return nil }), ErrClosed)
+	assert.NoError(t, s.Close(), "closing twice is harmless")
+	lock, err := lockDir(dir)
+	require.NoError(t, err)
+	lock.Close()
+}

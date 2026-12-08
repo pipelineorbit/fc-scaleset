@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"syscall"
 	"time"
 
@@ -37,6 +38,9 @@ const readers = 4
 
 // ErrLocked means another controller holds the state directory.
 var ErrLocked = errors.New("another controller is using this database")
+
+// ErrClosed means the store was closed.
+var ErrClosed = errors.New("the store is closed")
 
 // ErrNewerDatabase means the database was migrated by a newer version.
 var ErrNewerDatabase = errors.New("the database was migrated by a newer version of fc-scaleset")
@@ -64,6 +68,12 @@ type Store struct {
 	now        func() time.Time
 	logger     *slog.Logger
 	migrations fs.FS
+
+	// closeMu is held for reading by every transaction and for writing by
+	// Close, so the lock isn't released while a transaction can still
+	// commit.
+	closeMu sync.RWMutex
+	closed  bool
 }
 
 // Open takes the lock on dir, creates or opens its database, backs it up and
@@ -267,6 +277,11 @@ func (s *Store) Status(ctx context.Context) ([]MigrationStatus, error) {
 // transactions run one at a time. fn must not call GitHub or wait on the
 // network: nothing else can write while it runs.
 func (s *Store) Tx(ctx context.Context, fn func(q *db.Queries) error) error {
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
+	if s.closed {
+		return ErrClosed
+	}
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to begin a transaction: %w", err)
@@ -368,8 +383,16 @@ func syncDir(dir string) error {
 	return nil
 }
 
-// Close closes the database and releases the lock.
+// Close waits for transactions in progress, then closes the database and
+// releases the lock. Transactions started after it fail with ErrClosed.
 func (s *Store) Close() error {
+	// Waits for transactions in progress; new ones wait, then fail.
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
 	var errs []error
 	if s.Read != nil {
 		errs = append(errs, s.Read.Close())
