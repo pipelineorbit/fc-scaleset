@@ -186,8 +186,8 @@ func (s *agentServer) join(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, agentapi.MaxJoinBytes, &req) {
 		return
 	}
-	tokenHash, err := hex.DecodeString(req.TokenHash)
-	if err := agentapi.ValidateServerName(req.Name); err != nil || len(tokenHash) != 32 {
+	tokenHash, hashErr := hex.DecodeString(req.TokenHash)
+	if err := agentapi.ValidateServerName(req.Name); err != nil || hashErr != nil || len(tokenHash) != 32 {
 		agentapi.WriteError(w, http.StatusBadRequest, agentapi.CodeBadRequest, "a join needs a valid name and a SHA-256 token hash", 0)
 		return
 	}

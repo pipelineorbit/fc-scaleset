@@ -100,7 +100,7 @@ func TestControllerConfigErrors(t *testing.T) {
 		"a name used twice":          {strings.Replace(base, "fc-ubuntu-26-04\n    url", "firecracker\n    url", 1), "the name is used twice"},
 		"one github on two hosts":    {strings.Replace(base, "https://github.com/acme/app", "https://acme.ghe.com/acme", 1), "credentials only work on the GitHub that issued them"},
 		"the same scale set twice":   {strings.Replace(base, "name: fc-ubuntu-26-04\n    url: https://github.com/acme/app", "name: dup\n    scaleSetName: firecracker\n    url: https://github.com/acme", 1), "the same scale set on GitHub as firecracker"},
-		"a bad duration":             {strings.Replace(base, "idleTimeout: 30m", "idleTimeout: soon", 1), `invalid duration "soon"`},
+		"a bad duration":             {strings.Replace(base, "idleTimeout: 30m", "idleTimeout: soon", 1), "line 27: invalid duration"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := tc.change
@@ -200,8 +200,9 @@ func TestConfigErrorsDontQuoteSecrets(t *testing.T) {
 	const secret = "ghp_notarealtoken0123456789"
 	base := config(files(t))
 	for name, raw := range map[string]string{
-		"a token in place of its file": strings.Replace(base, "tokenFile: ", "tokenFile: "+secret+" #", 1),
-		"a token where a number goes":  strings.Replace(base, "installationID: 42", "installationID: "+secret, 1),
+		"a token in place of its file":  strings.Replace(base, "tokenFile: ", "tokenFile: "+secret+" #", 1),
+		"a token where a number goes":   strings.Replace(base, "installationID: 42", "installationID: "+secret, 1),
+		"a token where a duration goes": strings.Replace(base, "idleTimeout: 30m", "idleTimeout: "+secret, 1),
 	} {
 		_, err := ParseConfig([]byte(raw), known)
 		require.Error(t, err, name)

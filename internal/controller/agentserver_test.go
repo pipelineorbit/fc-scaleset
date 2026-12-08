@@ -290,6 +290,8 @@ func TestJoinRefusesBadTokens(t *testing.T) {
 		{Token: good.String(), Name: "Not A Name", TokenHash: hash},
 		{Token: good.String(), Name: "a", TokenHash: "abcd"},
 		{Token: good.String(), Name: "a", TokenHash: "zz" + hash[2:]},
+		// 32 bytes decode before the junk.
+		{Token: good.String(), Name: "a", TokenHash: hash + "zz"},
 	} {
 		_, err = c.Join(ctx, req)
 		wantCode(t, err, agentapi.CodeBadRequest)

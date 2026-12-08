@@ -52,18 +52,22 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+// errInvalidDuration doesn't quote the value: config errors never quote one
+// that could be a misplaced secret.
+var errInvalidDuration = errors.New(`invalid duration: a number and a unit, like "90s", "30m", "6h" or "7d"`)
+
 // ParseDuration is time.ParseDuration with a "d" for days.
 func ParseDuration(s string) (time.Duration, error) {
 	if days, ok := strings.CutSuffix(s, "d"); ok {
 		n, err := strconv.ParseInt(days, 10, 64)
 		if err != nil || n < 0 || n > int64(math.MaxInt64/(24*time.Hour)) {
-			return 0, fmt.Errorf("invalid duration %q", s)
+			return 0, errInvalidDuration
 		}
 		return time.Duration(n) * 24 * time.Hour, nil
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil || d < 0 {
-		return 0, fmt.Errorf("invalid duration %q", s)
+		return 0, errInvalidDuration
 	}
 	return d, nil
 }
