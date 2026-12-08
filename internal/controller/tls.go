@@ -1,0 +1,153 @@
+package controller
+
+import (
+	"context"
+	"crypto/tls"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/pki"
+	"github.com/pipelineorbit/fc-scaleset/internal/store"
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
+)
+
+const (
+	caValidity      = 20 * 365 * 24 * time.Hour
+	servingValidity = 365 * 24 * time.Hour
+	// renewBefore is how long before it expires the serving certificate is
+	// replaced, without a restart.
+	renewBefore = 30 * 24 * time.Hour
+)
+
+// loadCA returns the controller's CA, making it the first time. It's kept
+// in the database: replacing it would orphan every agent.
+func loadCA(ctx context.Context, st *store.Store) (*pki.CA, error) {
+	row, err := st.Read.GetCA(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		ca, err := pki.NewCA("fc-scaleset controller CA", time.UnixMilli(st.Now()), caValidity)
+		if err != nil {
+			return nil, err
+		}
+		key, err := ca.KeyPEM()
+		if err != nil {
+			return nil, err
+		}
+		if err := st.Tx(ctx, func(q *db.Queries) error {
+			return q.InsertCA(ctx, db.InsertCAParams{Certificate: string(ca.CertPEM()), PrivateKey: string(key), CreatedAt: st.Now()})
+		}); err != nil {
+			return nil, fmt.Errorf("failed to save the controller's CA: %w", err)
+		}
+		return ca, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the controller's CA: %w", err)
+	}
+	return pki.ParseCA([]byte(row.Certificate), []byte(row.PrivateKey))
+}
+
+// agentTLS is the agent API's TLS configuration, and the CA certificate
+// (DER) join tokens carry: nil when the operator's own certificate is
+// served, which agents check against the system's roots or their caFile.
+func agentTLS(ctx context.Context, st *store.Store, cfg AgentsConfig, now func() time.Time) (*tls.Config, []byte, error) {
+	conf := &tls.Config{MinVersion: tls.VersionTLS13}
+	if cfg.CertFile != "" {
+		files := &certFiles{cert: cfg.CertFile, key: cfg.KeyFile}
+		if _, err := files.get(); err != nil {
+			return nil, nil, err
+		}
+		conf.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return files.get() }
+		return conf, nil, nil
+	}
+	ca, err := loadCA(ctx, st)
+	if err != nil {
+		return nil, nil, err
+	}
+	u, err := url.Parse(cfg.URL)
+	if err != nil {
+		return nil, nil, err
+	}
+	hosts := []string{u.Hostname()}
+	for _, h := range []string{"localhost", "127.0.0.1", "::1"} {
+		if !slices.Contains(hosts, h) {
+			hosts = append(hosts, h)
+		}
+	}
+	issuer := &servingCert{ca: ca, hosts: hosts, now: now}
+	if _, err := issuer.get(); err != nil {
+		return nil, nil, err
+	}
+	conf.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return issuer.get() }
+	return conf, ca.Cert.Raw, nil
+}
+
+// servingCert is a certificate from the controller's CA, issued again 30
+// days before it expires.
+type servingCert struct {
+	ca    *pki.CA
+	hosts []string
+	now   func() time.Time
+
+	mu   sync.Mutex
+	cert *tls.Certificate
+}
+
+func (s *servingCert) get() (*tls.Certificate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if s.cert == nil || now.After(s.cert.Leaf.NotAfter.Add(-renewBefore)) {
+		cert, err := s.ca.Issue(s.hosts, now, servingValidity)
+		if err != nil {
+			return nil, err
+		}
+		s.cert = &cert
+	}
+	return s.cert, nil
+}
+
+// certFiles is the operator's certificate, read again when its files
+// change, so a renewed one is served without a restart.
+type certFiles struct {
+	cert, key string
+
+	mu       sync.Mutex
+	loaded   *tls.Certificate
+	modified time.Time
+}
+
+func (c *certFiles) get() (*tls.Certificate, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var latest time.Time
+	for _, f := range []string{c.cert, c.key} {
+		info, err := os.Stat(f)
+		if err != nil {
+			if c.loaded != nil {
+				return c.loaded, nil
+			}
+			return nil, err
+		}
+		if info.ModTime().After(latest) {
+			latest = info.ModTime()
+		}
+	}
+	if c.loaded != nil && !latest.After(c.modified) {
+		return c.loaded, nil
+	}
+	cert, err := tls.LoadX509KeyPair(c.cert, c.key)
+	if err != nil {
+		if c.loaded != nil {
+			// Halfway through a renewal, say: keep serving the last good one.
+			return c.loaded, nil
+		}
+		return nil, fmt.Errorf("failed to load the agent API's certificate: %w", err)
+	}
+	c.loaded, c.modified = &cert, latest
+	return c.loaded, nil
+}
