@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -238,6 +240,58 @@ func TestPrepare(t *testing.T) {
 	assert.ErrorContains(t, err, "smaller")
 }
 
+func TestPrepareAsAnUnprivilegedUser(t *testing.T) {
+	dir := t.TempDir()
+	rootfs := filepath.Join(dir, RootfsFile)
+	require.NoError(t, os.WriteFile(rootfs, make([]byte, 4096), 0o644))
+	// The test's own user, since only root can give a file away.
+	user := &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}
+	var mu sync.Mutex
+	var users []*syscall.Credential
+	s := &Store{
+		Dir:  filepath.Join(dir, "store"),
+		User: user,
+		Run: func(context.Context, string, ...string) ([]byte, error) {
+			t.Error("nothing runs as root")
+			return nil, nil
+		},
+		RunAs: func(_ context.Context, cred *syscall.Credential, name string, args ...string) ([]byte, error) {
+			mu.Lock()
+			users = append(users, cred)
+			mu.Unlock()
+			if name == "cp" {
+				data, err := os.ReadFile(args[len(args)-2])
+				if err != nil {
+					return nil, err
+				}
+				return nil, os.WriteFile(args[len(args)-1], data, 0o600)
+			}
+			return nil, nil
+		},
+	}
+	img := &Image{Key: "sha256-abc", Rootfs: rootfs}
+	// Two sizes at once, each in a file of its own.
+	var wg sync.WaitGroup
+	for _, size := range []int64{1 << 30, 2 << 30} {
+		wg.Go(func() {
+			_, err := s.Prepare(context.Background(), img, size)
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+	assert.Len(t, users, 8)
+	for _, u := range users {
+		assert.Same(t, user, u)
+	}
+	entries, err := os.ReadDir(filepath.Join(s.Dir, "sha256-abc"))
+	require.NoError(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.Equal(t, []string{"rootfs-1073741824.ext4", "rootfs-2147483648.ext4"}, names, "no temporary files left")
+}
+
 func TestDockerConfigPath(t *testing.T) {
 	env := func(vars map[string]string) func(string) string {
 		return func(k string) string { return vars[k] }
@@ -256,9 +310,132 @@ func TestPrune(t *testing.T) {
 	for _, name := range []string{"sha256-keep", "sha256-old", "local-old", ".pull-123"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(s.Dir, name), 0o755))
 	}
-	require.NoError(t, s.Prune(&Image{Key: "sha256-keep"}))
+	require.NoError(t, os.MkdirAll(filepath.Join(s.Dir, "sha256-also"), 0o755))
+	require.NoError(t, s.Prune(&Image{Key: "sha256-keep"}, &Image{Key: "sha256-also"}))
 	entries, err := os.ReadDir(s.Dir)
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "sha256-keep", entries[0].Name())
+	require.Len(t, entries, 2)
+	assert.Equal(t, "sha256-also", entries[0].Name())
+	assert.Equal(t, "sha256-keep", entries[1].Name())
+}
+
+func TestExecAsPassesNoEnvironment(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "ghp_fake-test-token")
+	self := &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}
+	if os.Getuid() != 0 {
+		// Only root may set its supplementary groups, even to none.
+		t.Skip("needs root")
+	}
+	out, err := execAs(context.Background(), self, "env")
+	require.NoError(t, err)
+	assert.Equal(t, "PATH=/usr/sbin:/usr/bin:/sbin:/bin\nLC_ALL=C\n", string(out))
+}
+
+func TestPullSetsModesWhateverTheUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	s := &Store{Dir: filepath.Join(t.TempDir(), "images"), User: &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}}
+	img, err := s.Pull(context.Background(), pushArtifact(t, validArtifact(t)), "x", "latest")
+	require.NoError(t, err)
+	// The unprivileged preparer has to reach and read them.
+	for path, want := range map[string]os.FileMode{
+		s.Dir:                    0o755,
+		filepath.Dir(img.Rootfs): 0o755,
+		img.Rootfs:               0o644,
+		img.Kernel:               0o644,
+		filepath.Join(filepath.Dir(img.Rootfs), InfoFile): 0o644,
+	} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, want, info.Mode().Perm(), path)
+	}
+}
+
+func TestConcurrentPreparesOfTheSameSize(t *testing.T) {
+	dir := t.TempDir()
+	rootfs := filepath.Join(dir, RootfsFile)
+	require.NoError(t, os.WriteFile(rootfs, make([]byte, 4096), 0o644))
+	var mu sync.Mutex
+	temps := map[string]bool{}
+	arrived := make(chan struct{}, 2)
+	both := make(chan struct{})
+	s := &Store{Dir: filepath.Join(dir, "store"), Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name != "cp" {
+			return nil, nil
+		}
+		dst := args[len(args)-1]
+		mu.Lock()
+		temps[dst] = true
+		mu.Unlock()
+		// Both preparations are in cp at once.
+		arrived <- struct{}{}
+		<-both
+		return nil, os.WriteFile(dst, make([]byte, 4096), 0o600)
+	}}
+	go func() { <-arrived; <-arrived; close(both) }()
+	img := &Image{Key: "sha256-abc", Rootfs: rootfs}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			path, err := s.Prepare(context.Background(), img, 1<<30)
+			assert.NoError(t, err)
+			assert.Equal(t, filepath.Join(s.Dir, "sha256-abc", "rootfs-1073741824.ext4"), path)
+		})
+	}
+	wg.Wait()
+	assert.Len(t, temps, 2, "each in a file of its own")
+	entries, err := os.ReadDir(filepath.Join(s.Dir, "sha256-abc"))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "no temporary files left")
+}
+
+func TestExecAsSwitchesUser(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root")
+	}
+	nobody := &syscall.Credential{Uid: 65534, Gid: 65534}
+	out, err := execAs(context.Background(), nobody, "sh", "-c", "id -u; id -g; id -G")
+	require.NoError(t, err)
+	assert.Equal(t, "65534\n65534\n65534\n", string(out), "the user, its group, and no supplementary groups")
+}
+
+func TestModesWithoutAUserFollowTheUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	s := &Store{Dir: filepath.Join(t.TempDir(), "images")}
+	img, err := s.Pull(context.Background(), pushArtifact(t, validArtifact(t)), "x", "latest")
+	require.NoError(t, err)
+	info, err := os.Stat(img.Rootfs)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the single service keeps its umask")
+
+	// Later with a User, the cached image is made reachable.
+	s.User = &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}
+	again, err := s.Pull(context.Background(), pushArtifact(t, validArtifact(t)), "x", "latest")
+	require.NoError(t, err)
+	for path, want := range map[string]os.FileMode{s.Dir: 0o755, filepath.Dir(again.Rootfs): 0o755, again.Rootfs: 0o644, again.Kernel: 0o644} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, want, info.Mode().Perm(), path)
+	}
+}
+
+func TestPrepareALocalImageAsAUserWhateverTheUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	dir := t.TempDir()
+	s := &Store{
+		Dir:   filepath.Join(dir, "store"),
+		User:  &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())},
+		RunAs: func(context.Context, *syscall.Credential, string, ...string) ([]byte, error) { return nil, nil },
+	}
+	rootfs := filepath.Join(dir, RootfsFile)
+	require.NoError(t, os.WriteFile(rootfs, make([]byte, 4096), 0o644))
+	_, err := s.Prepare(context.Background(), &Image{Key: "local-abc", Rootfs: rootfs}, 1<<30)
+	require.NoError(t, err)
+	for _, path := range []string{s.Dir, filepath.Join(s.Dir, "local-abc")} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), path)
+	}
 }

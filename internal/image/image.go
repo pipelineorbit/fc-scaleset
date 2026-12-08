@@ -3,6 +3,7 @@
 package image
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,10 +14,12 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/klauspost/compress/zstd"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -73,6 +76,63 @@ type Store struct {
 	Dir    string
 	Run    network.Runner
 	Logger *slog.Logger
+	// User, if set, prepares root file systems instead of root. An image's
+	// file system comes from a registry, so e2fsck and resize2fs parse it
+	// as an unprivileged user, on a file that user owns, and a bug in them
+	// can only be exploited as that user.
+	User *syscall.Credential
+	// RunAs runs a command as User; tests replace it.
+	RunAs func(ctx context.Context, user *syscall.Credential, name string, args ...string) ([]byte, error)
+}
+
+// preparationEnv is the whole environment of commands run as Store.User.
+var preparationEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
+
+// mkdirStore creates the store's directory. With a User, the mode is set
+// whatever the umask, since the user has to reach the images in it.
+func (s *Store) mkdirStore() error {
+	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+		return err
+	}
+	if s.User != nil {
+		return os.Chmod(s.Dir, 0o755)
+	}
+	return nil
+}
+
+// reachable lets User reach an image's directory and read its files,
+// whatever the umask they were made with. Without a User, modes stay as
+// the umask made them.
+func (s *Store) reachable(dir string) error {
+	if s.User == nil {
+		return nil
+	}
+	if err := os.Chmod(s.Dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		return err
+	}
+	for _, name := range []string{KernelFile, RootfsFile, InfoFile} {
+		if err := os.Chmod(filepath.Join(dir, name), 0o644); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// execAs runs a command as user, as network.ExecRunner does as root.
+func execAs(ctx context.Context, user *syscall.Credential, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	// Groups is empty, so supplementary groups are dropped too, and nothing
+	// of the caller's environment, which may hold credentials, crosses over.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: user.Uid, Gid: user.Gid, Groups: []uint32{}}}
+	cmd.Env = preparationEnv
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, bytes.TrimSpace(out))
+	}
+	return out, nil
 }
 
 func (s *Store) logger() *slog.Logger {
@@ -256,13 +316,17 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 	// The directory only appears, by a rename, once the image is complete.
 	if _, err := os.Stat(img.Rootfs); err == nil {
 		s.logger().Info("Image is already in the store", slog.String("image", img.Source))
+		// It may have been pulled without a User, under another umask.
+		if err := s.reachable(dir); err != nil {
+			return nil, err
+		}
 		if err := readInfo(filepath.Join(dir, InfoFile), &img.Info); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
 		return img, nil
 	}
 
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+	if err := s.mkdirStore(); err != nil {
 		return nil, err
 	}
 	tmp, err := os.MkdirTemp(s.Dir, ".pull-")
@@ -291,6 +355,9 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 		if err := os.WriteFile(filepath.Join(tmp, InfoFile), info, 0o644); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.reachable(tmp); err != nil {
+		return nil, err
 	}
 	if err := os.Chmod(tmp, 0o755); err != nil {
 		return nil, err
@@ -373,8 +440,31 @@ func (s *Store) Prepare(ctx context.Context, img *Image, diskSize int64) (string
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	tmp := path + ".tmp"
+	// A local image's directory here is made by MkdirAll, under the umask.
+	if err := s.reachable(dir); err != nil {
+		return "", err
+	}
+	// A file of its own, so several sizes can be prepared at once.
+	f, err := os.CreateTemp(dir, ".prepare-*.ext4")
+	if err != nil {
+		return "", err
+	}
+	tmp := f.Name()
+	f.Close()
 	defer os.Remove(tmp)
+	run := s.Run
+	if s.User != nil {
+		if err := os.Chown(tmp, int(s.User.Uid), int(s.User.Gid)); err != nil {
+			return "", err
+		}
+		runAs := s.RunAs
+		if runAs == nil {
+			runAs = execAs
+		}
+		run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return runAs(ctx, s.User, name, args...)
+		}
+	}
 	s.logger().Info("Preparing the root file system", slog.String("path", path), slog.Int64("bytes", diskSize))
 	steps := [][]string{
 		{"cp", "--reflink=auto", "--sparse=always", img.Rootfs, tmp},
@@ -383,9 +473,13 @@ func (s *Store) Prepare(ctx context.Context, img *Image, diskSize int64) (string
 		{"resize2fs", tmp},
 	}
 	for _, step := range steps {
-		if _, err := s.Run(ctx, step[0], step[1:]...); err != nil {
+		if _, err := run(ctx, step[0], step[1:]...); err != nil {
 			return "", err
 		}
+	}
+	// Root's again, so the unprivileged user can't change it once it's used.
+	if err := os.Chown(tmp, os.Getuid(), os.Getgid()); err != nil {
+		return "", err
 	}
 	if err := os.Chmod(tmp, 0o644); err != nil {
 		return "", err
@@ -394,7 +488,11 @@ func (s *Store) Prepare(ctx context.Context, img *Image, diskSize int64) (string
 }
 
 // Prune removes every image and prepared file system except those of keep.
-func (s *Store) Prune(keep *Image) error {
+func (s *Store) Prune(keep ...*Image) error {
+	kept := map[string]bool{}
+	for _, img := range keep {
+		kept[img.Key] = true
+	}
 	entries, err := os.ReadDir(s.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -403,7 +501,7 @@ func (s *Store) Prune(keep *Image) error {
 	}
 	var errs []error
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == keep.Key {
+		if !entry.IsDir() || kept[entry.Name()] {
 			continue
 		}
 		s.logger().Info("Removing an unused image", slog.String("key", entry.Name()))
