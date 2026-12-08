@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -325,5 +326,33 @@ func TestDiagnosticsTakeOneTransactionAReportAtMost(t *testing.T) {
 	r.send(vms...)
 	if n := h.srv.fleet.diagnosticTxs.Load(); n != 1 {
 		t.Fatalf("%d transactions for one report's diagnostics", n)
+	}
+}
+
+func TestUnstoredDiagnosticsAreBounded(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	h.srv.fleet.failDiagnostics = func() bool { return true }
+	// Diagnostics that clean to nothing aren't kept at all.
+	blank := vm("fc-blank", agentapi.VMFailed)
+	blank.Error = "\r"
+	r.send(blank)
+	if n := len(h.srv.fleet.unstored[a.id]); n != 0 {
+		t.Fatalf("%d empty diagnostics kept", n)
+	}
+	// Many tiny ones still count against the budget.
+	var vms []agentapi.MicroVM
+	for i := range 20000 {
+		m := vm(fmt.Sprintf("fc-%05d", i), agentapi.VMFailed)
+		m.Error = "x"
+		vms = append(vms, m)
+	}
+	r.send(vms...)
+	h.srv.fleet.mu.Lock()
+	n := len(h.srv.fleet.unstored[a.id])
+	h.srv.fleet.mu.Unlock()
+	if n == 0 || n*64 > maxUnstoredBytes {
+		t.Fatalf("%d tiny diagnostics kept, beyond the budget", n)
 	}
 }

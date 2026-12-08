@@ -65,6 +65,13 @@ type fleet struct {
 // few reports' worth.
 const maxUnstoredBytes = 4 * agentapi.MaxDiagnosticsBytes
 
+// unstoredCost is what keeping a diagnostic for retry costs: its text, its
+// runner's name, and the map entry, so many small ones are bounded too.
+func unstoredCost(d diagnostics) int {
+	const entry = 64
+	return entry + len(d.name) + len(d.err) + len(d.tail)
+}
+
 func newFleet(srv *agentServer) *fleet {
 	f := &fleet{
 		store: srv.store, jit: srv.jit, notify: srv.notify, logger: srv.logger,
@@ -142,12 +149,14 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 			over[m.Name] = !ok
 			// An agent sends diagnostics once, maybe in a later report than
 			// the end, so they're kept whatever the runner's phase.
-			if m.Error != "" || m.ConsoleTail != "" {
-				diags = append(diags, diagnostics{
-					name: m.Name,
-					err:  agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes),
-					tail: agentapi.Sanitize(m.ConsoleTail, agentapi.MaxConsoleTailBytes),
-				})
+			d := diagnostics{
+				name: m.Name,
+				err:  agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes),
+				tail: agentapi.Sanitize(m.ConsoleTail, agentapi.MaxConsoleTailBytes),
+			}
+			// Nothing left once cleaned is nothing to store.
+			if d.err != "" || d.tail != "" {
+				diags = append(diags, d)
 			}
 		}
 		switch {
@@ -364,7 +373,7 @@ func (f *fleet) storeDiagnostics(ctx context.Context, serverID string, diags []d
 			continue
 		}
 		d := todo[name]
-		if size += len(d.err) + len(d.tail); size > maxUnstoredBytes {
+		if size += unstoredCost(d); size > maxUnstoredBytes {
 			f.logger.Warn("dropped a microVM's diagnostics that couldn't be stored", "runner", name, "error", err)
 			continue
 		}
