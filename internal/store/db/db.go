@@ -24,26 +24,352 @@ func New(db DBTX) *Queries {
 func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	q := Queries{db: db}
 	var err error
+	if q.allAssignmentsStmt, err = db.PrepareContext(ctx, allAssignments); err != nil {
+		return nil, fmt.Errorf("error preparing query AllAssignments: %w", err)
+	}
+	if q.assignmentsSinceStmt, err = db.PrepareContext(ctx, assignmentsSince); err != nil {
+		return nil, fmt.Errorf("error preparing query AssignmentsSince: %w", err)
+	}
+	if q.cancelPendingRunnerStmt, err = db.PrepareContext(ctx, cancelPendingRunner); err != nil {
+		return nil, fmt.Errorf("error preparing query CancelPendingRunner: %w", err)
+	}
+	if q.clearConsoleTailsStmt, err = db.PrepareContext(ctx, clearConsoleTails); err != nil {
+		return nil, fmt.Errorf("error preparing query ClearConsoleTails: %w", err)
+	}
+	if q.connectServerStmt, err = db.PrepareContext(ctx, connectServer); err != nil {
+		return nil, fmt.Errorf("error preparing query ConnectServer: %w", err)
+	}
+	if q.countRunnersByPhaseStmt, err = db.PrepareContext(ctx, countRunnersByPhase); err != nil {
+		return nil, fmt.Errorf("error preparing query CountRunnersByPhase: %w", err)
+	}
 	if q.currentRevisionStmt, err = db.PrepareContext(ctx, currentRevision); err != nil {
 		return nil, fmt.Errorf("error preparing query CurrentRevision: %w", err)
+	}
+	if q.deleteEventsStmt, err = db.PrepareContext(ctx, deleteEvents); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteEvents: %w", err)
+	}
+	if q.deleteExpiredJoinTokensStmt, err = db.PrepareContext(ctx, deleteExpiredJoinTokens); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteExpiredJoinTokens: %w", err)
+	}
+	if q.deleteExpiredSessionsStmt, err = db.PrepareContext(ctx, deleteExpiredSessions); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteExpiredSessions: %w", err)
+	}
+	if q.deleteJobsStmt, err = db.PrepareContext(ctx, deleteJobs); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteJobs: %w", err)
+	}
+	if q.deleteJoinTokenStmt, err = db.PrepareContext(ctx, deleteJoinToken); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteJoinToken: %w", err)
+	}
+	if q.deleteJoinTokensStmt, err = db.PrepareContext(ctx, deleteJoinTokens); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteJoinTokens: %w", err)
+	}
+	if q.deleteScaleSetStmt, err = db.PrepareContext(ctx, deleteScaleSet); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteScaleSet: %w", err)
+	}
+	if q.deleteScaleSetSamplesStmt, err = db.PrepareContext(ctx, deleteScaleSetSamples); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteScaleSetSamples: %w", err)
+	}
+	if q.deleteServerStmt, err = db.PrepareContext(ctx, deleteServer); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteServer: %w", err)
+	}
+	if q.deleteServerSamplesStmt, err = db.PrepareContext(ctx, deleteServerSamples); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteServerSamples: %w", err)
+	}
+	if q.deleteSessionStmt, err = db.PrepareContext(ctx, deleteSession); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteSession: %w", err)
+	}
+	if q.deleteSessionsStmt, err = db.PrepareContext(ctx, deleteSessions); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteSessions: %w", err)
+	}
+	if q.deleteTerminatedRunnersStmt, err = db.PrepareContext(ctx, deleteTerminatedRunners); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteTerminatedRunners: %w", err)
 	}
 	if q.getCAStmt, err = db.PrepareContext(ctx, getCA); err != nil {
 		return nil, fmt.Errorf("error preparing query GetCA: %w", err)
 	}
+	if q.getJobStmt, err = db.PrepareContext(ctx, getJob); err != nil {
+		return nil, fmt.Errorf("error preparing query GetJob: %w", err)
+	}
+	if q.getJobByRunnerStmt, err = db.PrepareContext(ctx, getJobByRunner); err != nil {
+		return nil, fmt.Errorf("error preparing query GetJobByRunner: %w", err)
+	}
+	if q.getJoinTokenByHashStmt, err = db.PrepareContext(ctx, getJoinTokenByHash); err != nil {
+		return nil, fmt.Errorf("error preparing query GetJoinTokenByHash: %w", err)
+	}
+	if q.getRunnerStmt, err = db.PrepareContext(ctx, getRunner); err != nil {
+		return nil, fmt.Errorf("error preparing query GetRunner: %w", err)
+	}
+	if q.getScaleSetStmt, err = db.PrepareContext(ctx, getScaleSet); err != nil {
+		return nil, fmt.Errorf("error preparing query GetScaleSet: %w", err)
+	}
+	if q.getServerStmt, err = db.PrepareContext(ctx, getServer); err != nil {
+		return nil, fmt.Errorf("error preparing query GetServer: %w", err)
+	}
+	if q.getServerByNameStmt, err = db.PrepareContext(ctx, getServerByName); err != nil {
+		return nil, fmt.Errorf("error preparing query GetServerByName: %w", err)
+	}
+	if q.getServerByTokenHashStmt, err = db.PrepareContext(ctx, getServerByTokenHash); err != nil {
+		return nil, fmt.Errorf("error preparing query GetServerByTokenHash: %w", err)
+	}
+	if q.getSessionStmt, err = db.PrepareContext(ctx, getSession); err != nil {
+		return nil, fmt.Errorf("error preparing query GetSession: %w", err)
+	}
 	if q.insertCAStmt, err = db.PrepareContext(ctx, insertCA); err != nil {
 		return nil, fmt.Errorf("error preparing query InsertCA: %w", err)
 	}
+	if q.insertEventStmt, err = db.PrepareContext(ctx, insertEvent); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertEvent: %w", err)
+	}
+	if q.insertJoinTokenStmt, err = db.PrepareContext(ctx, insertJoinToken); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertJoinToken: %w", err)
+	}
+	if q.insertRunnerStmt, err = db.PrepareContext(ctx, insertRunner); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertRunner: %w", err)
+	}
+	if q.insertScaleSetSampleStmt, err = db.PrepareContext(ctx, insertScaleSetSample); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertScaleSetSample: %w", err)
+	}
+	if q.insertServerStmt, err = db.PrepareContext(ctx, insertServer); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertServer: %w", err)
+	}
+	if q.insertServerSampleStmt, err = db.PrepareContext(ctx, insertServerSample); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertServerSample: %w", err)
+	}
+	if q.insertSessionStmt, err = db.PrepareContext(ctx, insertSession); err != nil {
+		return nil, fmt.Errorf("error preparing query InsertSession: %w", err)
+	}
+	if q.listEventsStmt, err = db.PrepareContext(ctx, listEvents); err != nil {
+		return nil, fmt.Errorf("error preparing query ListEvents: %w", err)
+	}
+	if q.listJobsStmt, err = db.PrepareContext(ctx, listJobs); err != nil {
+		return nil, fmt.Errorf("error preparing query ListJobs: %w", err)
+	}
+	if q.listJoinTokensStmt, err = db.PrepareContext(ctx, listJoinTokens); err != nil {
+		return nil, fmt.Errorf("error preparing query ListJoinTokens: %w", err)
+	}
+	if q.listRunnersStmt, err = db.PrepareContext(ctx, listRunners); err != nil {
+		return nil, fmt.Errorf("error preparing query ListRunners: %w", err)
+	}
+	if q.listScaleSetsStmt, err = db.PrepareContext(ctx, listScaleSets); err != nil {
+		return nil, fmt.Errorf("error preparing query ListScaleSets: %w", err)
+	}
+	if q.listServerRunnersStmt, err = db.PrepareContext(ctx, listServerRunners); err != nil {
+		return nil, fmt.Errorf("error preparing query ListServerRunners: %w", err)
+	}
+	if q.listServersStmt, err = db.PrepareContext(ctx, listServers); err != nil {
+		return nil, fmt.Errorf("error preparing query ListServers: %w", err)
+	}
+	if q.lookupsDueStmt, err = db.PrepareContext(ctx, lookupsDue); err != nil {
+		return nil, fmt.Errorf("error preparing query LookupsDue: %w", err)
+	}
+	if q.markBusyStmt, err = db.PrepareContext(ctx, markBusy); err != nil {
+		return nil, fmt.Errorf("error preparing query MarkBusy: %w", err)
+	}
+	if q.markIdleStmt, err = db.PrepareContext(ctx, markIdle); err != nil {
+		return nil, fmt.Errorf("error preparing query MarkIdle: %w", err)
+	}
+	if q.markRegisteringStmt, err = db.PrepareContext(ctx, markRegistering); err != nil {
+		return nil, fmt.Errorf("error preparing query MarkRegistering: %w", err)
+	}
+	if q.markRegistrationRemovedStmt, err = db.PrepareContext(ctx, markRegistrationRemoved); err != nil {
+		return nil, fmt.Errorf("error preparing query MarkRegistrationRemoved: %w", err)
+	}
+	if q.markRegistrationRequestedStmt, err = db.PrepareContext(ctx, markRegistrationRequested); err != nil {
+		return nil, fmt.Errorf("error preparing query MarkRegistrationRequested: %w", err)
+	}
+	if q.markScaleSetRemovedStmt, err = db.PrepareContext(ctx, markScaleSetRemoved); err != nil {
+		return nil, fmt.Errorf("error preparing query MarkScaleSetRemoved: %w", err)
+	}
+	if q.markStartingStmt, err = db.PrepareContext(ctx, markStarting); err != nil {
+		return nil, fmt.Errorf("error preparing query MarkStarting: %w", err)
+	}
+	if q.markVMGoneStmt, err = db.PrepareContext(ctx, markVMGone); err != nil {
+		return nil, fmt.Errorf("error preparing query MarkVMGone: %w", err)
+	}
 	if q.nextRevisionStmt, err = db.PrepareContext(ctx, nextRevision); err != nil {
 		return nil, fmt.Errorf("error preparing query NextRevision: %w", err)
+	}
+	if q.pendingRunnersStmt, err = db.PrepareContext(ctx, pendingRunners); err != nil {
+		return nil, fmt.Errorf("error preparing query PendingRunners: %w", err)
+	}
+	if q.scaleSetSamplesStmt, err = db.PrepareContext(ctx, scaleSetSamples); err != nil {
+		return nil, fmt.Errorf("error preparing query ScaleSetSamples: %w", err)
+	}
+	if q.scheduleLookupStmt, err = db.PrepareContext(ctx, scheduleLookup); err != nil {
+		return nil, fmt.Errorf("error preparing query ScheduleLookup: %w", err)
+	}
+	if q.serverAllocationsStmt, err = db.PrepareContext(ctx, serverAllocations); err != nil {
+		return nil, fmt.Errorf("error preparing query ServerAllocations: %w", err)
+	}
+	if q.serverSamplesStmt, err = db.PrepareContext(ctx, serverSamples); err != nil {
+		return nil, fmt.Errorf("error preparing query ServerSamples: %w", err)
+	}
+	if q.setConsoleTailStmt, err = db.PrepareContext(ctx, setConsoleTail); err != nil {
+		return nil, fmt.Errorf("error preparing query SetConsoleTail: %w", err)
+	}
+	if q.setScaleSetGitHubIDStmt, err = db.PrepareContext(ctx, setScaleSetGitHubID); err != nil {
+		return nil, fmt.Errorf("error preparing query SetScaleSetGitHubID: %w", err)
+	}
+	if q.setScaleSetImageStmt, err = db.PrepareContext(ctx, setScaleSetImage); err != nil {
+		return nil, fmt.Errorf("error preparing query SetScaleSetImage: %w", err)
+	}
+	if q.setScaleSetPausedStmt, err = db.PrepareContext(ctx, setScaleSetPaused); err != nil {
+		return nil, fmt.Errorf("error preparing query SetScaleSetPaused: %w", err)
+	}
+	if q.setScaleSetRejectedDigestStmt, err = db.PrepareContext(ctx, setScaleSetRejectedDigest); err != nil {
+		return nil, fmt.Errorf("error preparing query SetScaleSetRejectedDigest: %w", err)
+	}
+	if q.setScaleSetStatusStmt, err = db.PrepareContext(ctx, setScaleSetStatus); err != nil {
+		return nil, fmt.Errorf("error preparing query SetScaleSetStatus: %w", err)
+	}
+	if q.setServerCordonedStmt, err = db.PrepareContext(ctx, setServerCordoned); err != nil {
+		return nil, fmt.Errorf("error preparing query SetServerCordoned: %w", err)
+	}
+	if q.setServerDrainingStmt, err = db.PrepareContext(ctx, setServerDraining); err != nil {
+		return nil, fmt.Errorf("error preparing query SetServerDraining: %w", err)
+	}
+	if q.setServerLabelsStmt, err = db.PrepareContext(ctx, setServerLabels); err != nil {
+		return nil, fmt.Errorf("error preparing query SetServerLabels: %w", err)
+	}
+	if q.setStopAtStmt, err = db.PrepareContext(ctx, setStopAt); err != nil {
+		return nil, fmt.Errorf("error preparing query SetStopAt: %w", err)
+	}
+	if q.stopRegisteringRunnerStmt, err = db.PrepareContext(ctx, stopRegisteringRunner); err != nil {
+		return nil, fmt.Errorf("error preparing query StopRegisteringRunner: %w", err)
+	}
+	if q.stopRunnerStmt, err = db.PrepareContext(ctx, stopRunner); err != nil {
+		return nil, fmt.Errorf("error preparing query StopRunner: %w", err)
+	}
+	if q.stopUnbusyRunnerStmt, err = db.PrepareContext(ctx, stopUnbusyRunner); err != nil {
+		return nil, fmt.Errorf("error preparing query StopUnbusyRunner: %w", err)
+	}
+	if q.terminateRunnerStmt, err = db.PrepareContext(ctx, terminateRunner); err != nil {
+		return nil, fmt.Errorf("error preparing query TerminateRunner: %w", err)
+	}
+	if q.touchServerStmt, err = db.PrepareContext(ctx, touchServer); err != nil {
+		return nil, fmt.Errorf("error preparing query TouchServer: %w", err)
+	}
+	if q.touchSessionStmt, err = db.PrepareContext(ctx, touchSession); err != nil {
+		return nil, fmt.Errorf("error preparing query TouchSession: %w", err)
+	}
+	if q.uncordonServerStmt, err = db.PrepareContext(ctx, uncordonServer); err != nil {
+		return nil, fmt.Errorf("error preparing query UncordonServer: %w", err)
+	}
+	if q.updateServerReportStmt, err = db.PrepareContext(ctx, updateServerReport); err != nil {
+		return nil, fmt.Errorf("error preparing query UpdateServerReport: %w", err)
+	}
+	if q.upsertJobStmt, err = db.PrepareContext(ctx, upsertJob); err != nil {
+		return nil, fmt.Errorf("error preparing query UpsertJob: %w", err)
+	}
+	if q.upsertScaleSetStmt, err = db.PrepareContext(ctx, upsertScaleSet); err != nil {
+		return nil, fmt.Errorf("error preparing query UpsertScaleSet: %w", err)
+	}
+	if q.useJoinTokenStmt, err = db.PrepareContext(ctx, useJoinToken); err != nil {
+		return nil, fmt.Errorf("error preparing query UseJoinToken: %w", err)
 	}
 	return &q, nil
 }
 
 func (q *Queries) Close() error {
 	var err error
+	if q.allAssignmentsStmt != nil {
+		if cerr := q.allAssignmentsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing allAssignmentsStmt: %w", cerr)
+		}
+	}
+	if q.assignmentsSinceStmt != nil {
+		if cerr := q.assignmentsSinceStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing assignmentsSinceStmt: %w", cerr)
+		}
+	}
+	if q.cancelPendingRunnerStmt != nil {
+		if cerr := q.cancelPendingRunnerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing cancelPendingRunnerStmt: %w", cerr)
+		}
+	}
+	if q.clearConsoleTailsStmt != nil {
+		if cerr := q.clearConsoleTailsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing clearConsoleTailsStmt: %w", cerr)
+		}
+	}
+	if q.connectServerStmt != nil {
+		if cerr := q.connectServerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing connectServerStmt: %w", cerr)
+		}
+	}
+	if q.countRunnersByPhaseStmt != nil {
+		if cerr := q.countRunnersByPhaseStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing countRunnersByPhaseStmt: %w", cerr)
+		}
+	}
 	if q.currentRevisionStmt != nil {
 		if cerr := q.currentRevisionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing currentRevisionStmt: %w", cerr)
+		}
+	}
+	if q.deleteEventsStmt != nil {
+		if cerr := q.deleteEventsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteEventsStmt: %w", cerr)
+		}
+	}
+	if q.deleteExpiredJoinTokensStmt != nil {
+		if cerr := q.deleteExpiredJoinTokensStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteExpiredJoinTokensStmt: %w", cerr)
+		}
+	}
+	if q.deleteExpiredSessionsStmt != nil {
+		if cerr := q.deleteExpiredSessionsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteExpiredSessionsStmt: %w", cerr)
+		}
+	}
+	if q.deleteJobsStmt != nil {
+		if cerr := q.deleteJobsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteJobsStmt: %w", cerr)
+		}
+	}
+	if q.deleteJoinTokenStmt != nil {
+		if cerr := q.deleteJoinTokenStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteJoinTokenStmt: %w", cerr)
+		}
+	}
+	if q.deleteJoinTokensStmt != nil {
+		if cerr := q.deleteJoinTokensStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteJoinTokensStmt: %w", cerr)
+		}
+	}
+	if q.deleteScaleSetStmt != nil {
+		if cerr := q.deleteScaleSetStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteScaleSetStmt: %w", cerr)
+		}
+	}
+	if q.deleteScaleSetSamplesStmt != nil {
+		if cerr := q.deleteScaleSetSamplesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteScaleSetSamplesStmt: %w", cerr)
+		}
+	}
+	if q.deleteServerStmt != nil {
+		if cerr := q.deleteServerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteServerStmt: %w", cerr)
+		}
+	}
+	if q.deleteServerSamplesStmt != nil {
+		if cerr := q.deleteServerSamplesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteServerSamplesStmt: %w", cerr)
+		}
+	}
+	if q.deleteSessionStmt != nil {
+		if cerr := q.deleteSessionStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteSessionStmt: %w", cerr)
+		}
+	}
+	if q.deleteSessionsStmt != nil {
+		if cerr := q.deleteSessionsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteSessionsStmt: %w", cerr)
+		}
+	}
+	if q.deleteTerminatedRunnersStmt != nil {
+		if cerr := q.deleteTerminatedRunnersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteTerminatedRunnersStmt: %w", cerr)
 		}
 	}
 	if q.getCAStmt != nil {
@@ -51,14 +377,304 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getCAStmt: %w", cerr)
 		}
 	}
+	if q.getJobStmt != nil {
+		if cerr := q.getJobStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getJobStmt: %w", cerr)
+		}
+	}
+	if q.getJobByRunnerStmt != nil {
+		if cerr := q.getJobByRunnerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getJobByRunnerStmt: %w", cerr)
+		}
+	}
+	if q.getJoinTokenByHashStmt != nil {
+		if cerr := q.getJoinTokenByHashStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getJoinTokenByHashStmt: %w", cerr)
+		}
+	}
+	if q.getRunnerStmt != nil {
+		if cerr := q.getRunnerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getRunnerStmt: %w", cerr)
+		}
+	}
+	if q.getScaleSetStmt != nil {
+		if cerr := q.getScaleSetStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getScaleSetStmt: %w", cerr)
+		}
+	}
+	if q.getServerStmt != nil {
+		if cerr := q.getServerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getServerStmt: %w", cerr)
+		}
+	}
+	if q.getServerByNameStmt != nil {
+		if cerr := q.getServerByNameStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getServerByNameStmt: %w", cerr)
+		}
+	}
+	if q.getServerByTokenHashStmt != nil {
+		if cerr := q.getServerByTokenHashStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getServerByTokenHashStmt: %w", cerr)
+		}
+	}
+	if q.getSessionStmt != nil {
+		if cerr := q.getSessionStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getSessionStmt: %w", cerr)
+		}
+	}
 	if q.insertCAStmt != nil {
 		if cerr := q.insertCAStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing insertCAStmt: %w", cerr)
 		}
 	}
+	if q.insertEventStmt != nil {
+		if cerr := q.insertEventStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertEventStmt: %w", cerr)
+		}
+	}
+	if q.insertJoinTokenStmt != nil {
+		if cerr := q.insertJoinTokenStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertJoinTokenStmt: %w", cerr)
+		}
+	}
+	if q.insertRunnerStmt != nil {
+		if cerr := q.insertRunnerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertRunnerStmt: %w", cerr)
+		}
+	}
+	if q.insertScaleSetSampleStmt != nil {
+		if cerr := q.insertScaleSetSampleStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertScaleSetSampleStmt: %w", cerr)
+		}
+	}
+	if q.insertServerStmt != nil {
+		if cerr := q.insertServerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertServerStmt: %w", cerr)
+		}
+	}
+	if q.insertServerSampleStmt != nil {
+		if cerr := q.insertServerSampleStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertServerSampleStmt: %w", cerr)
+		}
+	}
+	if q.insertSessionStmt != nil {
+		if cerr := q.insertSessionStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing insertSessionStmt: %w", cerr)
+		}
+	}
+	if q.listEventsStmt != nil {
+		if cerr := q.listEventsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listEventsStmt: %w", cerr)
+		}
+	}
+	if q.listJobsStmt != nil {
+		if cerr := q.listJobsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listJobsStmt: %w", cerr)
+		}
+	}
+	if q.listJoinTokensStmt != nil {
+		if cerr := q.listJoinTokensStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listJoinTokensStmt: %w", cerr)
+		}
+	}
+	if q.listRunnersStmt != nil {
+		if cerr := q.listRunnersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listRunnersStmt: %w", cerr)
+		}
+	}
+	if q.listScaleSetsStmt != nil {
+		if cerr := q.listScaleSetsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listScaleSetsStmt: %w", cerr)
+		}
+	}
+	if q.listServerRunnersStmt != nil {
+		if cerr := q.listServerRunnersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listServerRunnersStmt: %w", cerr)
+		}
+	}
+	if q.listServersStmt != nil {
+		if cerr := q.listServersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listServersStmt: %w", cerr)
+		}
+	}
+	if q.lookupsDueStmt != nil {
+		if cerr := q.lookupsDueStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing lookupsDueStmt: %w", cerr)
+		}
+	}
+	if q.markBusyStmt != nil {
+		if cerr := q.markBusyStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing markBusyStmt: %w", cerr)
+		}
+	}
+	if q.markIdleStmt != nil {
+		if cerr := q.markIdleStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing markIdleStmt: %w", cerr)
+		}
+	}
+	if q.markRegisteringStmt != nil {
+		if cerr := q.markRegisteringStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing markRegisteringStmt: %w", cerr)
+		}
+	}
+	if q.markRegistrationRemovedStmt != nil {
+		if cerr := q.markRegistrationRemovedStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing markRegistrationRemovedStmt: %w", cerr)
+		}
+	}
+	if q.markRegistrationRequestedStmt != nil {
+		if cerr := q.markRegistrationRequestedStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing markRegistrationRequestedStmt: %w", cerr)
+		}
+	}
+	if q.markScaleSetRemovedStmt != nil {
+		if cerr := q.markScaleSetRemovedStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing markScaleSetRemovedStmt: %w", cerr)
+		}
+	}
+	if q.markStartingStmt != nil {
+		if cerr := q.markStartingStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing markStartingStmt: %w", cerr)
+		}
+	}
+	if q.markVMGoneStmt != nil {
+		if cerr := q.markVMGoneStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing markVMGoneStmt: %w", cerr)
+		}
+	}
 	if q.nextRevisionStmt != nil {
 		if cerr := q.nextRevisionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing nextRevisionStmt: %w", cerr)
+		}
+	}
+	if q.pendingRunnersStmt != nil {
+		if cerr := q.pendingRunnersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing pendingRunnersStmt: %w", cerr)
+		}
+	}
+	if q.scaleSetSamplesStmt != nil {
+		if cerr := q.scaleSetSamplesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing scaleSetSamplesStmt: %w", cerr)
+		}
+	}
+	if q.scheduleLookupStmt != nil {
+		if cerr := q.scheduleLookupStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing scheduleLookupStmt: %w", cerr)
+		}
+	}
+	if q.serverAllocationsStmt != nil {
+		if cerr := q.serverAllocationsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing serverAllocationsStmt: %w", cerr)
+		}
+	}
+	if q.serverSamplesStmt != nil {
+		if cerr := q.serverSamplesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing serverSamplesStmt: %w", cerr)
+		}
+	}
+	if q.setConsoleTailStmt != nil {
+		if cerr := q.setConsoleTailStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setConsoleTailStmt: %w", cerr)
+		}
+	}
+	if q.setScaleSetGitHubIDStmt != nil {
+		if cerr := q.setScaleSetGitHubIDStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setScaleSetGitHubIDStmt: %w", cerr)
+		}
+	}
+	if q.setScaleSetImageStmt != nil {
+		if cerr := q.setScaleSetImageStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setScaleSetImageStmt: %w", cerr)
+		}
+	}
+	if q.setScaleSetPausedStmt != nil {
+		if cerr := q.setScaleSetPausedStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setScaleSetPausedStmt: %w", cerr)
+		}
+	}
+	if q.setScaleSetRejectedDigestStmt != nil {
+		if cerr := q.setScaleSetRejectedDigestStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setScaleSetRejectedDigestStmt: %w", cerr)
+		}
+	}
+	if q.setScaleSetStatusStmt != nil {
+		if cerr := q.setScaleSetStatusStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setScaleSetStatusStmt: %w", cerr)
+		}
+	}
+	if q.setServerCordonedStmt != nil {
+		if cerr := q.setServerCordonedStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setServerCordonedStmt: %w", cerr)
+		}
+	}
+	if q.setServerDrainingStmt != nil {
+		if cerr := q.setServerDrainingStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setServerDrainingStmt: %w", cerr)
+		}
+	}
+	if q.setServerLabelsStmt != nil {
+		if cerr := q.setServerLabelsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setServerLabelsStmt: %w", cerr)
+		}
+	}
+	if q.setStopAtStmt != nil {
+		if cerr := q.setStopAtStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setStopAtStmt: %w", cerr)
+		}
+	}
+	if q.stopRegisteringRunnerStmt != nil {
+		if cerr := q.stopRegisteringRunnerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing stopRegisteringRunnerStmt: %w", cerr)
+		}
+	}
+	if q.stopRunnerStmt != nil {
+		if cerr := q.stopRunnerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing stopRunnerStmt: %w", cerr)
+		}
+	}
+	if q.stopUnbusyRunnerStmt != nil {
+		if cerr := q.stopUnbusyRunnerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing stopUnbusyRunnerStmt: %w", cerr)
+		}
+	}
+	if q.terminateRunnerStmt != nil {
+		if cerr := q.terminateRunnerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing terminateRunnerStmt: %w", cerr)
+		}
+	}
+	if q.touchServerStmt != nil {
+		if cerr := q.touchServerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing touchServerStmt: %w", cerr)
+		}
+	}
+	if q.touchSessionStmt != nil {
+		if cerr := q.touchSessionStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing touchSessionStmt: %w", cerr)
+		}
+	}
+	if q.uncordonServerStmt != nil {
+		if cerr := q.uncordonServerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing uncordonServerStmt: %w", cerr)
+		}
+	}
+	if q.updateServerReportStmt != nil {
+		if cerr := q.updateServerReportStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing updateServerReportStmt: %w", cerr)
+		}
+	}
+	if q.upsertJobStmt != nil {
+		if cerr := q.upsertJobStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing upsertJobStmt: %w", cerr)
+		}
+	}
+	if q.upsertScaleSetStmt != nil {
+		if cerr := q.upsertScaleSetStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing upsertScaleSetStmt: %w", cerr)
+		}
+	}
+	if q.useJoinTokenStmt != nil {
+		if cerr := q.useJoinTokenStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing useJoinTokenStmt: %w", cerr)
 		}
 	}
 	return err
@@ -98,21 +714,175 @@ func (q *Queries) queryRow(ctx context.Context, stmt *sql.Stmt, query string, ar
 }
 
 type Queries struct {
-	db                  DBTX
-	tx                  *sql.Tx
-	currentRevisionStmt *sql.Stmt
-	getCAStmt           *sql.Stmt
-	insertCAStmt        *sql.Stmt
-	nextRevisionStmt    *sql.Stmt
+	db                            DBTX
+	tx                            *sql.Tx
+	allAssignmentsStmt            *sql.Stmt
+	assignmentsSinceStmt          *sql.Stmt
+	cancelPendingRunnerStmt       *sql.Stmt
+	clearConsoleTailsStmt         *sql.Stmt
+	connectServerStmt             *sql.Stmt
+	countRunnersByPhaseStmt       *sql.Stmt
+	currentRevisionStmt           *sql.Stmt
+	deleteEventsStmt              *sql.Stmt
+	deleteExpiredJoinTokensStmt   *sql.Stmt
+	deleteExpiredSessionsStmt     *sql.Stmt
+	deleteJobsStmt                *sql.Stmt
+	deleteJoinTokenStmt           *sql.Stmt
+	deleteJoinTokensStmt          *sql.Stmt
+	deleteScaleSetStmt            *sql.Stmt
+	deleteScaleSetSamplesStmt     *sql.Stmt
+	deleteServerStmt              *sql.Stmt
+	deleteServerSamplesStmt       *sql.Stmt
+	deleteSessionStmt             *sql.Stmt
+	deleteSessionsStmt            *sql.Stmt
+	deleteTerminatedRunnersStmt   *sql.Stmt
+	getCAStmt                     *sql.Stmt
+	getJobStmt                    *sql.Stmt
+	getJobByRunnerStmt            *sql.Stmt
+	getJoinTokenByHashStmt        *sql.Stmt
+	getRunnerStmt                 *sql.Stmt
+	getScaleSetStmt               *sql.Stmt
+	getServerStmt                 *sql.Stmt
+	getServerByNameStmt           *sql.Stmt
+	getServerByTokenHashStmt      *sql.Stmt
+	getSessionStmt                *sql.Stmt
+	insertCAStmt                  *sql.Stmt
+	insertEventStmt               *sql.Stmt
+	insertJoinTokenStmt           *sql.Stmt
+	insertRunnerStmt              *sql.Stmt
+	insertScaleSetSampleStmt      *sql.Stmt
+	insertServerStmt              *sql.Stmt
+	insertServerSampleStmt        *sql.Stmt
+	insertSessionStmt             *sql.Stmt
+	listEventsStmt                *sql.Stmt
+	listJobsStmt                  *sql.Stmt
+	listJoinTokensStmt            *sql.Stmt
+	listRunnersStmt               *sql.Stmt
+	listScaleSetsStmt             *sql.Stmt
+	listServerRunnersStmt         *sql.Stmt
+	listServersStmt               *sql.Stmt
+	lookupsDueStmt                *sql.Stmt
+	markBusyStmt                  *sql.Stmt
+	markIdleStmt                  *sql.Stmt
+	markRegisteringStmt           *sql.Stmt
+	markRegistrationRemovedStmt   *sql.Stmt
+	markRegistrationRequestedStmt *sql.Stmt
+	markScaleSetRemovedStmt       *sql.Stmt
+	markStartingStmt              *sql.Stmt
+	markVMGoneStmt                *sql.Stmt
+	nextRevisionStmt              *sql.Stmt
+	pendingRunnersStmt            *sql.Stmt
+	scaleSetSamplesStmt           *sql.Stmt
+	scheduleLookupStmt            *sql.Stmt
+	serverAllocationsStmt         *sql.Stmt
+	serverSamplesStmt             *sql.Stmt
+	setConsoleTailStmt            *sql.Stmt
+	setScaleSetGitHubIDStmt       *sql.Stmt
+	setScaleSetImageStmt          *sql.Stmt
+	setScaleSetPausedStmt         *sql.Stmt
+	setScaleSetRejectedDigestStmt *sql.Stmt
+	setScaleSetStatusStmt         *sql.Stmt
+	setServerCordonedStmt         *sql.Stmt
+	setServerDrainingStmt         *sql.Stmt
+	setServerLabelsStmt           *sql.Stmt
+	setStopAtStmt                 *sql.Stmt
+	stopRegisteringRunnerStmt     *sql.Stmt
+	stopRunnerStmt                *sql.Stmt
+	stopUnbusyRunnerStmt          *sql.Stmt
+	terminateRunnerStmt           *sql.Stmt
+	touchServerStmt               *sql.Stmt
+	touchSessionStmt              *sql.Stmt
+	uncordonServerStmt            *sql.Stmt
+	updateServerReportStmt        *sql.Stmt
+	upsertJobStmt                 *sql.Stmt
+	upsertScaleSetStmt            *sql.Stmt
+	useJoinTokenStmt              *sql.Stmt
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	return &Queries{
-		db:                  tx,
-		tx:                  tx,
-		currentRevisionStmt: q.currentRevisionStmt,
-		getCAStmt:           q.getCAStmt,
-		insertCAStmt:        q.insertCAStmt,
-		nextRevisionStmt:    q.nextRevisionStmt,
+		db:                            tx,
+		tx:                            tx,
+		allAssignmentsStmt:            q.allAssignmentsStmt,
+		assignmentsSinceStmt:          q.assignmentsSinceStmt,
+		cancelPendingRunnerStmt:       q.cancelPendingRunnerStmt,
+		clearConsoleTailsStmt:         q.clearConsoleTailsStmt,
+		connectServerStmt:             q.connectServerStmt,
+		countRunnersByPhaseStmt:       q.countRunnersByPhaseStmt,
+		currentRevisionStmt:           q.currentRevisionStmt,
+		deleteEventsStmt:              q.deleteEventsStmt,
+		deleteExpiredJoinTokensStmt:   q.deleteExpiredJoinTokensStmt,
+		deleteExpiredSessionsStmt:     q.deleteExpiredSessionsStmt,
+		deleteJobsStmt:                q.deleteJobsStmt,
+		deleteJoinTokenStmt:           q.deleteJoinTokenStmt,
+		deleteJoinTokensStmt:          q.deleteJoinTokensStmt,
+		deleteScaleSetStmt:            q.deleteScaleSetStmt,
+		deleteScaleSetSamplesStmt:     q.deleteScaleSetSamplesStmt,
+		deleteServerStmt:              q.deleteServerStmt,
+		deleteServerSamplesStmt:       q.deleteServerSamplesStmt,
+		deleteSessionStmt:             q.deleteSessionStmt,
+		deleteSessionsStmt:            q.deleteSessionsStmt,
+		deleteTerminatedRunnersStmt:   q.deleteTerminatedRunnersStmt,
+		getCAStmt:                     q.getCAStmt,
+		getJobStmt:                    q.getJobStmt,
+		getJobByRunnerStmt:            q.getJobByRunnerStmt,
+		getJoinTokenByHashStmt:        q.getJoinTokenByHashStmt,
+		getRunnerStmt:                 q.getRunnerStmt,
+		getScaleSetStmt:               q.getScaleSetStmt,
+		getServerStmt:                 q.getServerStmt,
+		getServerByNameStmt:           q.getServerByNameStmt,
+		getServerByTokenHashStmt:      q.getServerByTokenHashStmt,
+		getSessionStmt:                q.getSessionStmt,
+		insertCAStmt:                  q.insertCAStmt,
+		insertEventStmt:               q.insertEventStmt,
+		insertJoinTokenStmt:           q.insertJoinTokenStmt,
+		insertRunnerStmt:              q.insertRunnerStmt,
+		insertScaleSetSampleStmt:      q.insertScaleSetSampleStmt,
+		insertServerStmt:              q.insertServerStmt,
+		insertServerSampleStmt:        q.insertServerSampleStmt,
+		insertSessionStmt:             q.insertSessionStmt,
+		listEventsStmt:                q.listEventsStmt,
+		listJobsStmt:                  q.listJobsStmt,
+		listJoinTokensStmt:            q.listJoinTokensStmt,
+		listRunnersStmt:               q.listRunnersStmt,
+		listScaleSetsStmt:             q.listScaleSetsStmt,
+		listServerRunnersStmt:         q.listServerRunnersStmt,
+		listServersStmt:               q.listServersStmt,
+		lookupsDueStmt:                q.lookupsDueStmt,
+		markBusyStmt:                  q.markBusyStmt,
+		markIdleStmt:                  q.markIdleStmt,
+		markRegisteringStmt:           q.markRegisteringStmt,
+		markRegistrationRemovedStmt:   q.markRegistrationRemovedStmt,
+		markRegistrationRequestedStmt: q.markRegistrationRequestedStmt,
+		markScaleSetRemovedStmt:       q.markScaleSetRemovedStmt,
+		markStartingStmt:              q.markStartingStmt,
+		markVMGoneStmt:                q.markVMGoneStmt,
+		nextRevisionStmt:              q.nextRevisionStmt,
+		pendingRunnersStmt:            q.pendingRunnersStmt,
+		scaleSetSamplesStmt:           q.scaleSetSamplesStmt,
+		scheduleLookupStmt:            q.scheduleLookupStmt,
+		serverAllocationsStmt:         q.serverAllocationsStmt,
+		serverSamplesStmt:             q.serverSamplesStmt,
+		setConsoleTailStmt:            q.setConsoleTailStmt,
+		setScaleSetGitHubIDStmt:       q.setScaleSetGitHubIDStmt,
+		setScaleSetImageStmt:          q.setScaleSetImageStmt,
+		setScaleSetPausedStmt:         q.setScaleSetPausedStmt,
+		setScaleSetRejectedDigestStmt: q.setScaleSetRejectedDigestStmt,
+		setScaleSetStatusStmt:         q.setScaleSetStatusStmt,
+		setServerCordonedStmt:         q.setServerCordonedStmt,
+		setServerDrainingStmt:         q.setServerDrainingStmt,
+		setServerLabelsStmt:           q.setServerLabelsStmt,
+		setStopAtStmt:                 q.setStopAtStmt,
+		stopRegisteringRunnerStmt:     q.stopRegisteringRunnerStmt,
+		stopRunnerStmt:                q.stopRunnerStmt,
+		stopUnbusyRunnerStmt:          q.stopUnbusyRunnerStmt,
+		terminateRunnerStmt:           q.terminateRunnerStmt,
+		touchServerStmt:               q.touchServerStmt,
+		touchSessionStmt:              q.touchSessionStmt,
+		uncordonServerStmt:            q.uncordonServerStmt,
+		updateServerReportStmt:        q.updateServerReportStmt,
+		upsertJobStmt:                 q.upsertJobStmt,
+		upsertScaleSetStmt:            q.upsertScaleSetStmt,
+		useJoinTokenStmt:              q.useJoinTokenStmt,
 	}
 }
