@@ -85,6 +85,14 @@ type worker struct {
 	// tests.
 	failPublish func() error
 
+	// scaleMu makes a scaling decision and a message's statistics with its
+	// runner changes exclusive, so a decision never mixes old phases with
+	// new counts.
+	scaleMu sync.Mutex
+	// afterSnapshot, if set, runs once a pass has read its runners: for
+	// tests.
+	afterSnapshot func()
+
 	// sessionMu is held for reading while a runner is published, and for
 	// writing while the session ends, so a runner is only published while
 	// the listener that will take its jobs is up.
@@ -384,9 +392,6 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 		return nil
 	}
 	w.mu.Lock()
-	if msg.Statistics != nil {
-		w.stats = msg.Statistics
-	}
 	sess := w.sess
 	w.mu.Unlock()
 
@@ -403,6 +408,15 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 		}
 	}
 
+	// The statistics and the runner changes they go with are seen together
+	// by a scaling decision, never one without the other.
+	w.scaleMu.Lock()
+	defer w.scaleMu.Unlock()
+	w.mu.Lock()
+	if msg.Statistics != nil {
+		w.stats = msg.Statistics
+	}
+	w.mu.Unlock()
 	var servers []*string
 	err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
 		servers = servers[:0]
@@ -523,12 +537,51 @@ type removal struct {
 
 // reconcile is one pass: bookkeeping first, GitHub calls last.
 func (w *worker) reconcile(ctx context.Context) error {
-	runners, err := w.store.Read.ListRunners(ctx, w.name)
+	runners, removals, err := w.decide(ctx)
 	if err != nil {
 		return err
 	}
+
+	// GitHub calls, within one budget for the pass. The kinds take turns
+	// going first, and the first may use the whole budget, so each gets a
+	// full turn every few passes however slow GitHub is, and a backlog in
+	// one can't starve the others for long.
+	phases := []func(gh context.Context) error{
+		func(gh context.Context) error { return w.register(ctx, gh, runners) },
+		func(gh context.Context) error { return w.remove(ctx, gh, removals) },
+		func(gh context.Context) error { return w.lookUpDue(ctx, gh) },
+		func(gh context.Context) error { return w.cleanUp(ctx, gh, runners) },
+	}
+	w.passes++
+	// Wall time: the budget is how long GitHub calls may take.
+	start := time.Now()
+	var errs []error
+	for k := range phases {
+		phase := phases[(w.passes+k)%len(phases)]
+		gh, cancel := context.WithDeadline(ctx, start.Add(w.passBudget))
+		errs = append(errs, phase(gh))
+		cancel()
+	}
+	w.saveStatus(ctx)
+	return errors.Join(errs...)
+}
+
+// decide does a pass's bookkeeping, from timeouts to the scaling
+// decision, on one snapshot of the runners and the listener's statistics:
+// Scale can't change either meanwhile. It returns the snapshot and the
+// runners to remove through GitHub.
+func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
+	w.scaleMu.Lock()
+	defer w.scaleMu.Unlock()
+	runners, err := w.store.Read.ListRunners(ctx, w.name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if w.afterSnapshot != nil {
+		w.afterSnapshot()
+	}
 	if err := w.endAbandoned(ctx, runners); err != nil {
-		return err
+		return nil, nil, err
 	}
 	now := w.now()
 	var removals []removal
@@ -568,7 +621,7 @@ func (w *worker) reconcile(ctx context.Context) error {
 			}
 			return nil
 		}); err != nil {
-			return err
+			return nil, nil, err
 		}
 		for _, rn := range overrun {
 			w.changed(rn.ServerID)
@@ -580,11 +633,11 @@ func (w *worker) reconcile(ctx context.Context) error {
 		_, err := q.ExpireExits(ctx, now.Add(-settleWindow).UnixMilli())
 		return err
 	}); err != nil {
-		return err
+		return nil, nil, err
 	}
 
-	// Runners being removed for a timeout don't count as active: the count
-	// they leave behind is what's scaled.
+	// Runners being removed for a timeout: scale-down counts what they
+	// leave behind.
 	leaving := map[string]bool{}
 	for _, r := range removals {
 		leaving[r.runner.Name] = true
@@ -594,7 +647,7 @@ func (w *worker) reconcile(ctx context.Context) error {
 	}
 	scaleDown, err := w.scale(ctx, runners, leaving)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	for _, rn := range scaleDown {
 		if !slices.ContainsFunc(removals, func(r removal) bool { return r.runner.Name == rn.Name }) {
@@ -602,28 +655,7 @@ func (w *worker) reconcile(ctx context.Context) error {
 		}
 	}
 
-	// GitHub calls, within one budget for the pass. The kinds take turns
-	// going first, and the first may use the whole budget, so each gets a
-	// full turn every few passes however slow GitHub is, and a backlog in
-	// one can't starve the others for long.
-	phases := []func(gh context.Context) error{
-		func(gh context.Context) error { return w.register(ctx, gh, runners) },
-		func(gh context.Context) error { return w.remove(ctx, gh, removals) },
-		func(gh context.Context) error { return w.lookUpDue(ctx, gh) },
-		func(gh context.Context) error { return w.cleanUp(ctx, gh, runners) },
-	}
-	w.passes++
-	// Wall time: the budget is how long GitHub calls may take.
-	start := time.Now()
-	var errs []error
-	for k := range phases {
-		phase := phases[(w.passes+k)%len(phases)]
-		gh, cancel := context.WithDeadline(ctx, start.Add(w.passBudget))
-		errs = append(errs, phase(gh))
-		cancel()
-	}
-	w.saveStatus(ctx)
-	return errors.Join(errs...)
+	return runners, removals, nil
 }
 
 // scale adds or cancels pending runners to meet the desired count, and

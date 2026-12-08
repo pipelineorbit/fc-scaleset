@@ -989,3 +989,42 @@ func TestAFailedTimeoutRemovalDoesntAddARunnerBeyondTheMaximum(t *testing.T) {
 		t.Fatalf("phases %v: a replacement was added while the timed-out runner stayed", p)
 	}
 }
+
+func TestAScalingDecisionNeverMixesOldPhasesWithNewCounts(t *testing.T) {
+	h := newWorkerHarness(t, func(c *ScaleSetConfig) { c.MinRunners = 1 })
+	a := h.join("fsn1-01")
+	ctx := context.Background()
+	for _, name := range []string{"fc-busy", "fc-idle"} {
+		h.registering(a, name)
+	}
+	h.live(1)
+	h.reconcile()
+	h.tx(func(q *db.Queries, rev int64) error {
+		if _, err := q.MarkBusy(ctx, db.MarkBusyParams{Now: h.now.UnixMilli(), Revision: rev, Name: "fc-busy"}); err != nil {
+			return err
+		}
+		_, err := q.MarkIdle(ctx, db.MarkIdleParams{Now: h.now.Add(-time.Hour).UnixMilli(), Revision: rev, Name: "fc-idle"})
+		return err
+	})
+	// fc-busy's job completes, with statistics saying no job is assigned,
+	// right after a pass has read the runners.
+	done := make(chan error, 1)
+	h.w.afterSnapshot = func() {
+		h.w.afterSnapshot = nil
+		go func() {
+			done <- h.w.Scale(ctx, &scaleset.RunnerScaleSetMessage{
+				MessageID:            2,
+				Statistics:           &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 0},
+				JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "fc-busy", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 1}}},
+			})
+		}()
+		time.Sleep(100 * time.Millisecond)
+	}
+	h.reconcile()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if rn := h.runner("fc-idle"); rn.Phase != agentapi.PhaseIdle {
+		t.Fatalf("fc-idle was removed by old phases with new counts, leaving no runner: %s %q", rn.Phase, rn.EndReason)
+	}
+}
