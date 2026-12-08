@@ -370,3 +370,24 @@ func TestARunnerItsAgentStoppedAtItsStopTimeEndsAsLifetime(t *testing.T) {
 		t.Fatalf("ended %q, want %q", rn.EndReason, endLifetime)
 	}
 }
+
+func TestAStopJustBeforeTheStopTimeIsStillLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		early time.Duration
+		want  string
+	}{{900 * time.Millisecond, endLifetime}, {1500 * time.Millisecond, endExited}} {
+		h := newHarness(t)
+		a := h.join("fsn1-01")
+		r := h.reporter(a)
+		now := time.Now()
+		h.srv.now = func() time.Time { return now }
+		stopAt := now.Add(tc.early).UnixMilli()
+		h.place(a, "fc-1", &stopAt)
+		stopped := vm("fc-1", agentapi.VMExited)
+		stopped.Exit = agentapi.ExitStopped
+		r.send(stopped)
+		if rn := h.runner("fc-1"); rn.EndReason != tc.want {
+			t.Errorf("stopped %s before its stop time: %q, want %q", tc.early, rn.EndReason, tc.want)
+		}
+	}
+}

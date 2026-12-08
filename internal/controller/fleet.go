@@ -28,6 +28,10 @@ const (
 	endAgentRestarted = "agent-restarted"
 )
 
+// stopInRounding is how early an agent can stop a runner, against its
+// stop time here: stopIn is sent in whole seconds, rounded down.
+const stopInRounding = time.Second
+
 // fleet compares what agents report with the runners placed on their
 // servers, and moves the runners on (docs/design/02-controller.md#servers).
 type fleet struct {
@@ -230,8 +234,9 @@ func (f *fleet) endReason(rn db.Runner, state, exit string) string {
 	switch {
 	case rn.Phase == agentapi.PhaseStopping:
 		return ""
-	case state == agentapi.VMExited && exit == agentapi.ExitStopped && rn.StopAt != nil && f.now().UnixMilli() >= *rn.StopAt:
-		// Its agent stopped it at its stop time.
+	case state == agentapi.VMExited && exit == agentapi.ExitStopped && rn.StopAt != nil && f.now().Add(stopInRounding).UnixMilli() >= *rn.StopAt:
+		// Its agent stopped it at its stop time, which stopIn, in whole
+		// seconds rounded down, can bring up to a second early.
 		return endLifetime
 	case rn.Phase == agentapi.PhaseBusy:
 		return endCompleted

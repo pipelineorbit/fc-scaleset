@@ -76,6 +76,10 @@ type worker struct {
 	wakeScheduler func()
 
 	wakeCh chan struct{}
+	// callTimeout and passBudget are gitHubCallTimeout and
+	// gitHubPassBudget; tests shorten them. passes turns the phases.
+	callTimeout, passBudget time.Duration
+	passes                  int
 
 	mu         sync.Mutex
 	scaleSetID int
@@ -104,6 +108,7 @@ func newWorker(cfg ScaleSetConfig, gh gitHubAPI, caCerts string, d workerDeps) *
 		name: cfg.Name, cfg: cfg, gh: gh, caCerts: caCerts, version: d.version, owner: d.owner,
 		store: d.store, jit: d.jit, notify: d.notify, logger: d.logger.With("scaleSet", cfg.Name), now: d.now,
 		wakeScheduler: d.wakeScheduler, wakeCh: make(chan struct{}, 1),
+		callTimeout: gitHubCallTimeout, passBudget: gitHubPassBudget,
 	}
 }
 
@@ -234,7 +239,9 @@ func (w *worker) listenOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sess, err := w.gh.openSession(ctx, id, w.owner)
+	openCtx, cancel := context.WithTimeout(ctx, w.callTimeout)
+	sess, err := w.gh.openSession(openCtx, id, w.owner)
+	cancel()
 	if err != nil {
 		return fmt.Errorf("failed to open a message session: %w", err)
 	}
@@ -242,10 +249,14 @@ func (w *worker) listenOnce(ctx context.Context) error {
 		w.mu.Lock()
 		w.sess, w.stats = nil, nil
 		w.mu.Unlock()
-		if err := sess.Close(context.WithoutCancel(ctx)); err != nil {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.callTimeout)
+		defer cancel()
+		if err := sess.Close(closeCtx); err != nil {
 			w.logger.Warn("failed to close the message session", "error", err)
 		}
 	}()
+	// The listener acknowledges messages without a deadline of its own.
+	sess = boundedSession{session: sess, timeout: w.callTimeout}
 	l, err := listener.New(sess, listener.Config{ScaleSetID: id, MaxRunners: w.cfg.MaxRunners, Logger: w.logger.WithGroup("listener")})
 	if err != nil {
 		return err
@@ -260,7 +271,7 @@ func (w *worker) listenOnce(ctx context.Context) error {
 // ensureScaleSet finds or creates the scale set on GitHub, with runner
 // self-updates off, and returns its ID.
 func (w *worker) ensureScaleSet(ctx context.Context) (int, error) {
-	callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, w.callTimeout)
 	defer cancel()
 	groupID := 1
 	if g := w.cfg.RunnerGroup; g != "" && g != scaleset.DefaultRunnerGroup {
@@ -333,7 +344,7 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 		for _, j := range msg.JobAvailableMessages {
 			ids = append(ids, j.RunnerRequestID)
 		}
-		callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+		callCtx, cancel := context.WithTimeout(ctx, w.callTimeout)
 		_, err := sess.AcquireJobs(callCtx, ids)
 		cancel()
 		if err != nil {
@@ -480,10 +491,24 @@ func (w *worker) reconcile(ctx context.Context) error {
 		}
 	}
 
-	// GitHub calls, within one budget for the pass.
-	ghCtx, cancel := context.WithTimeout(ctx, gitHubPassBudget)
-	defer cancel()
-	errs := []error{w.register(ghCtx, runners), w.remove(ghCtx, removals), w.cleanUp(ghCtx, runners)}
+	// GitHub calls, within one budget for the pass. Each of the three gets
+	// at least a third of it, and they take turns going first, so a backlog
+	// in one can't starve the others.
+	phases := []func(gh context.Context) error{
+		func(gh context.Context) error { return w.register(ctx, gh, runners) },
+		func(gh context.Context) error { return w.remove(ctx, gh, removals) },
+		func(gh context.Context) error { return w.cleanUp(ctx, gh, runners) },
+	}
+	w.passes++
+	// Wall time: the budget is how long GitHub calls may take.
+	start := time.Now()
+	var errs []error
+	for k := range phases {
+		phase := phases[(w.passes+k)%len(phases)]
+		gh, cancel := context.WithDeadline(ctx, start.Add(w.passBudget*time.Duration(k+1)/time.Duration(len(phases))))
+		errs = append(errs, phase(gh))
+		cancel()
+	}
 	w.saveStatus(ctx)
 	return errors.Join(errs...)
 }
@@ -593,26 +618,28 @@ func newRunnerName() string {
 }
 
 // register asks GitHub for the JIT configs of runners the scheduler placed,
-// and publishes them to their agents.
-func (w *worker) register(ctx context.Context, runners []db.Runner) error {
+// and publishes them to their agents. ctx is for the database, gh for
+// GitHub calls: a pass's GitHub budget running out never leaves a runner
+// half moved.
+func (w *worker) register(ctx, gh context.Context, runners []db.Runner) error {
 	w.mu.Lock()
 	scaleSetID := w.scaleSetID
 	w.mu.Unlock()
 	var errs []error
 	for _, rn := range runners {
-		if rn.Phase != "registering" || rn.Registration != "none" || ctx.Err() != nil {
+		if rn.Phase != "registering" || rn.Registration != "none" || gh.Err() != nil {
 			continue
 		}
 		// Registering needs a live listener, which nobody else's has.
 		if !w.listening() || scaleSetID == 0 {
 			continue
 		}
-		errs = append(errs, w.registerOne(ctx, rn, scaleSetID))
+		errs = append(errs, w.registerOne(ctx, gh, rn, scaleSetID))
 	}
 	return errors.Join(errs...)
 }
 
-func (w *worker) registerOne(ctx context.Context, rn db.Runner, scaleSetID int) error {
+func (w *worker) registerOne(ctx, gh context.Context, rn db.Runner, scaleSetID int) error {
 	// Written first, so a crash mid-request leaves a registration to look
 	// up rather than one nobody knows about.
 	var requested int64
@@ -625,7 +652,7 @@ func (w *worker) registerOne(ctx context.Context, rn db.Runner, scaleSetID int) 
 	}); err != nil || requested == 0 {
 		return err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+	callCtx, cancel := context.WithTimeout(gh, w.callTimeout)
 	jit, err := w.gh.GenerateJitRunnerConfig(callCtx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: rn.Name}, scaleSetID)
 	cancel()
 	if err == nil && (jit == nil || jit.Runner == nil || jit.EncodedJITConfig == "") {
@@ -634,7 +661,7 @@ func (w *worker) registerOne(ctx context.Context, rn db.Runner, scaleSetID int) 
 	if err == nil && !w.listening() {
 		// Paused or lost the session meanwhile: remove it instead.
 		err = errors.New("the listener stopped while the JIT config was requested")
-		if rmErr := w.removeRegistration(ctx, int64(jit.Runner.ID)); rmErr == nil {
+		if rmErr := w.removeRegistration(gh, int64(jit.Runner.ID)); rmErr == nil {
 			w.markRemoved(ctx, rn.Name)
 		}
 	}
@@ -675,11 +702,11 @@ func (w *worker) registerOne(ctx context.Context, rn db.Runner, scaleSetID int) 
 
 // removeRegistration removes a runner from GitHub, treating one that's
 // gone already as removed.
-func (w *worker) removeRegistration(ctx context.Context, id int64) error {
+func (w *worker) removeRegistration(gh context.Context, id int64) error {
 	if id == 0 {
 		return nil
 	}
-	callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+	callCtx, cancel := context.WithTimeout(gh, w.callTimeout)
 	defer cancel()
 	if err := w.gh.RemoveRunner(callCtx, id); err != nil && !gone(err) {
 		return err
@@ -699,13 +726,13 @@ func (w *worker) markRemoved(ctx context.Context, name string) {
 // remove ends runners that may be running through GitHub first: only once
 // GitHub has removed the registration does the runner stop. One GitHub
 // refuses to remove has just taken a job, and stays.
-func (w *worker) remove(ctx context.Context, removals []removal) error {
+func (w *worker) remove(ctx, gh context.Context, removals []removal) error {
 	var errs []error
 	for _, r := range removals {
-		if ctx.Err() != nil {
+		if gh.Err() != nil {
 			break
 		}
-		err := w.removeRegistration(ctx, r.runner.GitHubRunnerID)
+		err := w.removeRegistration(gh, r.runner.GitHubRunnerID)
 		if errors.Is(err, scaleset.JobStillRunningError) {
 			continue
 		}
@@ -732,24 +759,27 @@ func (w *worker) remove(ctx context.Context, removals []removal) error {
 
 // cleanUp removes the registrations of runners whose microVM is gone,
 // looks up unknown ones, and terminates runners with nothing left.
-func (w *worker) cleanUp(ctx context.Context, runners []db.Runner) error {
+func (w *worker) cleanUp(ctx, gh context.Context, runners []db.Runner) error {
 	var errs []error
 	due, err := w.store.Read.LookupsDue(ctx, w.now().UnixMilli())
 	if err != nil {
 		return err
 	}
 	for _, rn := range due {
-		if rn.ScaleSet != w.name || rn.Phase == "registering" || ctx.Err() != nil {
+		if rn.ScaleSet != w.name || rn.Phase == "registering" || gh.Err() != nil {
 			continue
 		}
-		errs = append(errs, w.lookUp(ctx, rn))
+		errs = append(errs, w.lookUp(ctx, gh, rn))
 	}
 	for _, rn := range runners {
-		if rn.Phase != agentapi.PhaseStopping || rn.VMGoneAt == nil || ctx.Err() != nil {
+		if rn.Phase != agentapi.PhaseStopping || rn.VMGoneAt == nil {
 			continue
 		}
 		if rn.Registration == "registered" {
-			if err := w.removeRegistration(ctx, rn.GitHubRunnerID); err != nil {
+			if gh.Err() != nil {
+				continue
+			}
+			if err := w.removeRegistration(gh, rn.GitHubRunnerID); err != nil {
 				errs = append(errs, fmt.Errorf("failed to remove runner %s: %w", rn.Name, err))
 				continue
 			}
@@ -771,15 +801,15 @@ func (w *worker) cleanUp(ctx context.Context, runners []db.Runner) error {
 // minutes, and removes it if it's there. After that it's taken as gone:
 // nobody has its JIT config, and GitHub removes a JIT runner that never
 // runs a job by itself.
-func (w *worker) lookUp(ctx context.Context, rn db.Runner) error {
-	callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+func (w *worker) lookUp(ctx, gh context.Context, rn db.Runner) error {
+	callCtx, cancel := context.WithTimeout(gh, w.callTimeout)
 	ref, err := w.gh.GetRunnerByName(callCtx, rn.Name)
 	cancel()
 	if err != nil && !gone(err) {
 		return fmt.Errorf("failed to look up runner %s: %w", rn.Name, err)
 	}
 	if err == nil && ref != nil {
-		if err := w.removeRegistration(ctx, int64(ref.ID)); err != nil {
+		if err := w.removeRegistration(gh, int64(ref.ID)); err != nil {
 			return fmt.Errorf("failed to remove runner %s: %w", rn.Name, err)
 		}
 		w.markRemoved(ctx, rn.Name)

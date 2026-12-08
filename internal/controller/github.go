@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
@@ -31,6 +32,32 @@ type gitHubAPI interface {
 type session interface {
 	listener.Client
 	Close(ctx context.Context) error
+}
+
+// boundedSession bounds a session's calls other than the long poll, which
+// keeps the client's own timeouts: actions/scaleset's listener
+// acknowledges each message without a deadline.
+type boundedSession struct {
+	session
+	timeout time.Duration
+}
+
+func (b boundedSession) DeleteMessage(ctx context.Context, id int) error {
+	ctx, cancel := context.WithTimeout(ctx, b.timeout)
+	defer cancel()
+	return b.session.DeleteMessage(ctx, id)
+}
+
+func (b boundedSession) AcquireJobs(ctx context.Context, ids []int64) ([]int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, b.timeout)
+	defer cancel()
+	return b.session.AcquireJobs(ctx, ids)
+}
+
+func (b boundedSession) Close(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, b.timeout)
+	defer cancel()
+	return b.session.Close(ctx)
 }
 
 // scalesetClient adapts *scaleset.Client to gitHubAPI.

@@ -29,6 +29,7 @@ type fakeGitHub struct {
 	runners   map[string]int // name to ID
 	nextID    int
 	jitErr    error
+	jitBlocks bool // JIT requests wait until their context ends
 	removeErr map[int]error
 	removed   []int
 	lookups   []string
@@ -67,7 +68,14 @@ func (g *fakeGitHub) UpdateRunnerScaleSet(_ context.Context, id int, rs *scalese
 	return &cp, nil
 }
 
-func (g *fakeGitHub) GenerateJitRunnerConfig(_ context.Context, s *scaleset.RunnerScaleSetJitRunnerSetting, _ int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+func (g *fakeGitHub) GenerateJitRunnerConfig(ctx context.Context, s *scaleset.RunnerScaleSetJitRunnerSetting, _ int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+	g.mu.Lock()
+	block := g.jitBlocks
+	g.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.jitErr != nil {
@@ -563,5 +571,67 @@ func TestWorkerEndsAnIdleRunnerKeptPastItsStopTime(t *testing.T) {
 	h.reconcile()
 	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endLifetime {
 		t.Fatalf("%s %q", rn.Phase, rn.EndReason)
+	}
+}
+
+func TestARegistrationThatUsesUpTheBudgetStillEnds(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.w.passBudget = 60 * time.Millisecond
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.gh.jitBlocks = true
+	h.w.reconcile(context.Background())
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endRegistrationFailed || rn.Registration != "unknown" {
+		t.Fatalf("after a request that ran out of time: %s %q %s", rn.Phase, rn.EndReason, rn.Registration)
+	}
+}
+
+func TestARegistrationBacklogDoesntStarveCleanUp(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.w.passBudget = 90 * time.Millisecond
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	h.registering(a, "fc-done")
+	h.live(1)
+	h.reconcile()
+	r.send(vm("fc-done", agentapi.VMExited))
+	// A backlog of registrations GitHub is slow to answer.
+	for _, name := range []string{"fc-1", "fc-2", "fc-3"} {
+		h.registering(a, name)
+	}
+	h.gh.jitBlocks = true
+	for range 3 {
+		h.w.reconcile(context.Background())
+	}
+	if rn := h.runner("fc-done"); rn.Phase != agentapi.PhaseTerminated {
+		t.Fatalf("clean-up starved behind registrations: fc-done is %s", rn.Phase)
+	}
+}
+
+// blockingSession never answers anything but the long poll.
+type blockingSession struct{ *fakeSession }
+
+func (blockingSession) DeleteMessage(ctx context.Context, _ int) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (blockingSession) Close(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestSessionCallsOtherThanTheLongPollAreBounded(t *testing.T) {
+	b := boundedSession{session: blockingSession{newFakeSession(0)}, timeout: 20 * time.Millisecond}
+	start := time.Now()
+	if err := b.DeleteMessage(context.WithoutCancel(context.Background()), 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("DeleteMessage: %v", err)
+	}
+	if err := b.Close(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close: %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("unbounded")
 	}
 }
