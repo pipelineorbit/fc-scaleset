@@ -139,6 +139,15 @@ const (
 	DesiredStopped = "stopped"
 )
 
+// Runner phases an agent sees. Runners before starting aren't assigned.
+const (
+	PhaseStarting   = "starting"
+	PhaseIdle       = "idle"
+	PhaseBusy       = "busy"
+	PhaseStopping   = "stopping"
+	PhaseTerminated = "terminated"
+)
+
 // Status is the server's full state, every time.
 type Status struct {
 	Seq                int64     `json:"seq"`

@@ -1,0 +1,616 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
+)
+
+// Intervals of the agent's loops.
+const (
+	reconcileInterval = 5 * time.Second
+	pollWait          = 50 * time.Second
+	minReportGap      = time.Second
+	// shutdownTimeout bounds stopping every microVM when the agent stops.
+	shutdownTimeout = 60 * time.Second
+	// lastReportTimeout bounds the last report.
+	lastReportTimeout = 5 * time.Second
+)
+
+// runtime is one run's loops: it watches the assignments, makes the
+// microVMs match them, and reports.
+type runtime struct {
+	agent    *Agent
+	session  *Session
+	launcher Launcher
+	host     HostView
+	logger   *slog.Logger
+
+	// Tests shorten these.
+	reconcileEvery time.Duration
+	pollWait       time.Duration
+	minReportGap   time.Duration
+
+	// launches holds a token for each launch in progress.
+	launches chan struct{}
+	// microVMs counts the goroutines that launch, watch and stop microVMs.
+	microVMs sync.WaitGroup
+
+	reconcileWake chan struct{}
+	reportWake    chan struct{}
+
+	// mu guards everything below. Reports are read under it, and each
+	// assignments answer is applied under it, so a report never claims a
+	// revision without the runners that came with it.
+	mu sync.Mutex
+	// vms is every runner the agent took or refused in this run.
+	vms map[string]*vm
+	// controller and revision are what the agent has applied: the
+	// controller's instance ID and its revision.
+	controller string
+	revision   int64
+	// full makes the next poll ask for every assignment.
+	full          bool
+	seq           int64
+	noDiagnostics bool
+	shuttingDown  bool
+}
+
+// vm is one runner the agent took or refused.
+type vm struct {
+	spec      VMSpec
+	resources Resources
+	state     string
+	listening bool
+	exit      string
+	err       string
+	since     time.Time
+	// deadline is the stop time on the monotonic clock; zero is none.
+	deadline time.Time
+	// wantStopped: the controller wants it stopped, or no longer assigns it.
+	wantStopped bool
+	// started is set once a launch begins; a runner boots at most once.
+	started       bool
+	handle        VM
+	stopRequested bool
+	tail          string
+	// tailPending: tail hasn't been in an accepted report yet.
+	tailPending bool
+	// done: the controller is finished with it, so it's no longer reported.
+	done bool
+	// terminated: the runner is terminated, or a full list left it out, so
+	// it can't come back. Once done too, the agent forgets it.
+	terminated bool
+}
+
+func (a *Agent) newRuntime(s *Session, launcher Launcher, host HostView) *runtime {
+	return &runtime{
+		agent:          a,
+		session:        s,
+		launcher:       launcher,
+		host:           host,
+		logger:         a.logger,
+		reconcileEvery: reconcileInterval,
+		pollWait:       pollWait,
+		minReportGap:   minReportGap,
+		launches:       make(chan struct{}, a.cfg.MaxParallelLaunches),
+		reconcileWake:  make(chan struct{}, 1),
+		reportWake:     make(chan struct{}, 1),
+		vms:            map[string]*vm{},
+		full:           true,
+	}
+}
+
+// Run runs the session's loops until ctx ends or the controller says the
+// agent must stop (agentapi.Fatal). Either way, it stops every microVM
+// before it returns, and unless the error is fatal, sends a last report.
+func (a *Agent) Run(ctx context.Context, s *Session, launcher Launcher, host HostView) error {
+	return a.newRuntime(s, launcher, host).run(ctx)
+}
+
+func (r *runtime) run(ctx context.Context) error {
+	loopCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errs := make(chan error, 3)
+	for _, loop := range []func(context.Context) error{r.watch, r.reportLoop, r.reconcileLoop} {
+		go func() { errs <- loop(loopCtx) }()
+	}
+	var err error
+	for range 3 {
+		if e := <-errs; e != nil && err == nil {
+			err = e
+			cancel()
+		}
+	}
+	r.shutdown()
+	if err == nil || !agentapi.Fatal(err) {
+		ctx, cancel := context.WithTimeout(context.Background(), lastReportTimeout)
+		defer cancel()
+		if rerr := r.report(ctx); rerr != nil {
+			r.logger.Warn("failed to send the last report", "error", rerr)
+		}
+	}
+	return err
+}
+
+func wake(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
+// watch long-polls the assignments and applies each answer.
+func (r *runtime) watch(ctx context.Context) error {
+	for attempt := 0; ; {
+		r.mu.Lock()
+		since := r.revision
+		if r.full {
+			since = 0
+		}
+		observed := r.controller
+		r.mu.Unlock()
+		a, controller, err := r.session.Client.Assignments(ctx, since, r.pollWait)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			if err := r.handleError(ctx, "watch", err); err != nil {
+				return err
+			}
+			if err := r.agent.sleep(ctx, agentapi.Backoff(attempt, r.agent.jitter())); err != nil {
+				return nil
+			}
+			attempt++
+			continue
+		}
+		attempt = 0
+		// A new controller instance may have restarted from a backup: apply
+		// nothing from it until its full list.
+		if controller != observed && !a.Full {
+			r.mu.Lock()
+			r.full = true
+			r.mu.Unlock()
+			continue
+		}
+		r.apply(a, controller)
+	}
+}
+
+// handleError deals with an error from the controller: a fatal one is
+// returned, and reconnect_required connects the run again. Anything else is
+// logged, for the caller to retry.
+func (r *runtime) handleError(ctx context.Context, request string, err error) error {
+	if agentapi.Fatal(err) {
+		return err
+	}
+	if agentapi.HasCode(err, agentapi.CodeReconnectRequired) {
+		_, _, cerr := r.session.Client.Connect(ctx, agentapi.ConnectRequest{AgentVersion: r.agent.version})
+		if cerr == nil {
+			r.logger.Info("connected again, as the controller asked")
+			r.mu.Lock()
+			r.full = true
+			r.mu.Unlock()
+			return nil
+		}
+		if agentapi.Fatal(cerr) {
+			return cerr
+		}
+		err = cerr
+	}
+	r.logger.Warn("failed to reach the controller; retrying", "request", request, "error", err)
+	return nil
+}
+
+// apply takes in one assignments answer.
+func (r *runtime) apply(a agentapi.Assignments, controller string) {
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if a.Full {
+		listed := make(map[string]bool, len(a.Runners))
+		for _, ra := range a.Runners {
+			listed[ra.Name] = true
+		}
+		for name, v := range r.vms {
+			if !listed[name] {
+				v.terminated = true
+				r.endLocked(v, "no longer assigned to this server", now)
+			}
+		}
+	}
+	for _, ra := range a.Runners {
+		r.applyOneLocked(ra, now)
+	}
+	r.controller, r.revision = controller, a.Revision
+	// Only a full list answers a resync; a poll that was already waiting
+	// when one was asked for doesn't.
+	if a.Full {
+		r.full = false
+	}
+	r.forgetLocked()
+	wake(r.reconcileWake)
+	wake(r.reportWake)
+}
+
+func (r *runtime) applyOneLocked(ra agentapi.Assignment, now time.Time) {
+	ended := ra.Phase == agentapi.PhaseTerminated || ra.Desired == agentapi.DesiredStopped
+	v := r.vms[ra.Name]
+	if v == nil {
+		// Nothing to do for a runner that's over, and nothing to boot one
+		// with whose JIT config the controller lost: it ends it.
+		if ended || ra.JITConfig == "" {
+			return
+		}
+		v = &vm{
+			spec: VMSpec{
+				Name: ra.Name, Image: ra.Image, VCPUs: ra.VCPUs, MemoryMiB: ra.MemoryMiB, DiskGiB: ra.DiskGiB,
+				BootArgs: ra.BootArgs, JITConfig: ra.JITConfig, CACerts: ra.CACerts,
+			},
+			resources: Resources{VCPUs: ra.VCPUs, MemoryMiB: ra.MemoryMiB, DiskGiB: ra.DiskGiB, MicroVMs: 1},
+			state:     agentapi.VMPreparing,
+			since:     now,
+		}
+		if reason := r.refusalLocked(ra, v.resources); reason != "" {
+			v.state, v.err, v.spec.JITConfig, v.spec.CACerts = agentapi.VMRefused, reason, "", ""
+			r.logger.Warn("refused a runner", "runner", ra.Name, "reason", reason)
+		} else {
+			r.logger.Info("took a runner", "runner", ra.Name, "scaleSet", ra.ScaleSet)
+		}
+		r.vms[ra.Name] = v
+	}
+	if ra.Phase == agentapi.PhaseTerminated {
+		v.terminated = true
+	}
+	if ended {
+		r.endLocked(v, "stopped before it booted", now)
+	}
+	// The earliest deadline worked out for a runner stands, so a repeat
+	// can't push it back.
+	if ra.StopIn != nil {
+		d := now.Add(time.Duration(max(*ra.StopIn, 0)) * time.Second)
+		if v.deadline.IsZero() || d.Before(v.deadline) {
+			v.deadline = d
+		}
+	}
+}
+
+// endLocked marks a runner wanted stopped, and fails it at once if it
+// hasn't begun to boot.
+func (r *runtime) endLocked(v *vm, reason string, now time.Time) {
+	v.wantStopped = true
+	if v.state == agentapi.VMPreparing && !v.started {
+		v.state, v.err, v.since = agentapi.VMFailed, reason, now
+		v.spec.JITConfig, v.spec.CACerts = "", ""
+	}
+}
+
+// refusalLocked says why the agent can't take a runner, or "" if it can:
+// it must fit next to everything the server holds, and its image must be
+// ready at its disk size.
+func (r *runtime) refusalLocked(ra agentapi.Assignment, need Resources) string {
+	if ra.Name == "" || ra.Image == "" || need.VCPUs < 1 || need.MemoryMiB < 1 || need.DiskGiB < 1 {
+		return "the assignment is incomplete"
+	}
+	alloc := r.host.Allocatable()
+	var used Resources
+	for _, v := range r.vms {
+		if !agentapi.Over(v.state) {
+			used.VCPUs += v.resources.VCPUs
+			used.MemoryMiB += v.resources.MemoryMiB
+			used.DiskGiB += v.resources.DiskGiB
+			used.MicroVMs++
+		}
+	}
+	for _, c := range []struct {
+		what             string
+		need, alloc, use int
+	}{
+		{"vCPUs", need.VCPUs, alloc.VCPUs, used.VCPUs},
+		{"MiB of memory", need.MemoryMiB, alloc.MemoryMiB, used.MemoryMiB},
+		{"GiB of disk", need.DiskGiB, alloc.DiskGiB, used.DiskGiB},
+		{"microVM slots", 1, alloc.MicroVMs, used.MicroVMs},
+	} {
+		if c.use+c.need > c.alloc {
+			return fmt.Sprintf("needs %d %s, %d free", c.need, c.what, max(c.alloc-c.use, 0))
+		}
+	}
+	if !r.host.ImageReady(ra.Image, ra.DiskGiB) {
+		return fmt.Sprintf("image %s isn't ready here at %d GiB", ra.Image, ra.DiskGiB)
+	}
+	return ""
+}
+
+// forgetLocked drops runners the controller is done with and that can't
+// come back.
+func (r *runtime) forgetLocked() {
+	maps.DeleteFunc(r.vms, func(_ string, v *vm) bool { return v.done && v.terminated })
+}
+
+func (r *runtime) reconcileLoop(ctx context.Context) error {
+	t := time.NewTicker(r.reconcileEvery)
+	defer t.Stop()
+	for {
+		r.reconcile(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		case <-r.reconcileWake:
+		}
+	}
+}
+
+// reconcile boots what's taken and stops what should stop.
+func (r *runtime) reconcile(ctx context.Context) {
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.shuttingDown {
+		return
+	}
+	changed := false
+	for _, v := range r.vms {
+		passed := !v.deadline.IsZero() && !now.Before(v.deadline)
+		switch {
+		case v.state == agentapi.VMPreparing && !v.started:
+			if passed {
+				v.state, v.err, v.since = agentapi.VMFailed, "its stop time passed before it booted", now
+				v.spec.JITConfig, v.spec.CACerts = "", ""
+				changed = true
+				continue
+			}
+			select {
+			case r.launches <- struct{}{}:
+			default:
+				// Waiting for a launch slot isn't a reason to refuse.
+				continue
+			}
+			v.started = true
+			r.microVMs.Add(1)
+			go r.launch(ctx, v)
+		case v.state == agentapi.VMRunning && !v.stopRequested && (v.wantStopped || passed):
+			v.stopRequested = true
+			v.state, v.since = agentapi.VMStopping, now
+			changed = true
+			r.microVMs.Add(1)
+			go r.stop(v.handle, v.spec.Name)
+		}
+	}
+	if changed {
+		wake(r.reportWake)
+	}
+}
+
+// launch boots a runner's microVM and follows it until it's gone.
+func (r *runtime) launch(ctx context.Context, v *vm) {
+	defer r.microVMs.Done()
+	r.mu.Lock()
+	v.state, v.since = agentapi.VMBooting, time.Now()
+	spec := v.spec
+	// The agent keeps the JIT config only until the microVM has it.
+	v.spec.JITConfig, v.spec.CACerts = "", ""
+	r.mu.Unlock()
+	wake(r.reportWake)
+
+	h, err := r.launcher.Launch(ctx, spec)
+	<-r.launches
+	r.mu.Lock()
+	if err != nil {
+		v.state, v.since = agentapi.VMFailed, time.Now()
+		v.err = sanitize(err.Error(), agentapi.MaxErrorBytes)
+		var t interface{ ConsoleTail() string }
+		if errors.As(err, &t) {
+			v.tail = sanitize(t.ConsoleTail(), agentapi.MaxConsoleTailBytes)
+			v.tailPending = v.tail != ""
+		}
+		r.mu.Unlock()
+		r.logger.Warn("failed to boot a runner", "runner", spec.Name, "error", err)
+		wake(r.reportWake)
+		return
+	}
+	v.handle = h
+	v.state, v.since = agentapi.VMRunning, time.Now()
+	// shutdown didn't see it: it was still booting.
+	if r.shuttingDown {
+		v.stopRequested = true
+		v.state = agentapi.VMStopping
+		r.microVMs.Add(1)
+		go r.stop(h, spec.Name)
+	}
+	r.mu.Unlock()
+	wake(r.reportWake)
+	// It may have been stopped, or reached its stop time, while it booted.
+	wake(r.reconcileWake)
+
+	select {
+	case <-h.Listening():
+		if err := h.ClearMetadata(context.WithoutCancel(ctx)); err != nil {
+			r.logger.Warn("failed to clear the runner's metadata", "runner", spec.Name, "error", err)
+		}
+		r.mu.Lock()
+		v.listening = true
+		r.mu.Unlock()
+		r.logger.Info("runner listening", "runner", spec.Name)
+		wake(r.reportWake)
+		<-h.Done()
+	case <-h.Done():
+	}
+	exit := h.Exit()
+	r.mu.Lock()
+	v.state, v.exit, v.since = agentapi.VMExited, exit, time.Now()
+	// The console says why a runner ended before it was listening, or
+	// crashed.
+	if !v.listening || v.exit == agentapi.ExitCrashed {
+		v.tail = sanitize(h.ConsoleTail(), agentapi.MaxConsoleTailBytes)
+		v.tailPending = v.tail != ""
+	}
+	r.mu.Unlock()
+	r.logger.Info("microVM exited", "runner", spec.Name, "exit", exit)
+	wake(r.reportWake)
+}
+
+func (r *runtime) stop(h VM, name string) {
+	defer r.microVMs.Done()
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := h.Stop(ctx); err != nil {
+		r.logger.Warn("failed to stop a microVM", "runner", name, "error", err)
+	}
+}
+
+// shutdown stops every microVM, busy ones too, and waits for them.
+func (r *runtime) shutdown() {
+	now := time.Now()
+	r.mu.Lock()
+	r.shuttingDown = true
+	for _, v := range r.vms {
+		switch {
+		case v.state == agentapi.VMPreparing && !v.started:
+			v.state, v.err, v.since = agentapi.VMFailed, "the agent stopped before it booted", now
+			v.spec.JITConfig, v.spec.CACerts = "", ""
+		case v.state == agentapi.VMRunning && !v.stopRequested:
+			v.stopRequested = true
+			v.state, v.since = agentapi.VMStopping, now
+			r.microVMs.Add(1)
+			go r.stop(v.handle, v.spec.Name)
+		}
+	}
+	r.mu.Unlock()
+	// Launches in progress finish and are stopped by the agent's next run,
+	// which kills every leftover microVM: wait for those that are known.
+	done := make(chan struct{})
+	go func() {
+		r.microVMs.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(shutdownTimeout):
+		r.logger.Warn("gave up waiting for microVMs to stop")
+	}
+}
+
+func (r *runtime) reportLoop(ctx context.Context) error {
+	t := time.NewTimer(0)
+	defer t.Stop()
+	var last time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		case <-r.reportWake:
+		}
+		// Within a second of a change, but at most one report a second.
+		if gap := r.minReportGap - time.Since(last); gap > 0 {
+			if err := r.agent.sleep(ctx, gap); err != nil {
+				return nil
+			}
+		}
+		last = time.Now()
+		next := r.session.ReportInterval
+		if err := r.report(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if err := r.handleError(ctx, "status", err); err != nil {
+				return err
+			}
+			var apiErr *agentapi.Error
+			if errors.As(err, &apiErr) {
+				next = max(next, apiErr.RetryAfter)
+			}
+		}
+		if !t.Stop() {
+			select {
+			case <-t.C:
+			default:
+			}
+		}
+		t.Reset(next)
+	}
+}
+
+// report sends the server's full state.
+func (r *runtime) report(ctx context.Context) error {
+	st, tails := r.snapshot()
+	resp, _, err := r.session.Client.Status(ctx, st)
+	if err != nil {
+		var apiErr *agentapi.Error
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusRequestEntityTooLarge {
+			r.mu.Lock()
+			r.noDiagnostics = true
+			r.mu.Unlock()
+		}
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, name := range tails {
+		if v := r.vms[name]; v != nil {
+			v.tailPending = false
+		}
+	}
+	for _, name := range resp.Done {
+		// A running microVM is never done, and a tail is delivered first.
+		if v := r.vms[name]; v != nil && agentapi.Over(v.state) && !v.tailPending {
+			v.done = true
+		}
+	}
+	if resp.Resync {
+		r.full = true
+	}
+	r.forgetLocked()
+	return nil
+}
+
+// snapshot is the next report, and the runners whose console tails are in
+// it.
+func (r *runtime) snapshot() (agentapi.Status, []string) {
+	host, _ := json.Marshal(r.host.Host())
+	images, _ := json.Marshal(r.host.Images())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq++
+	st := agentapi.Status{
+		Seq:                r.seq,
+		ObservedController: r.controller,
+		ObservedRevision:   r.revision,
+		AgentTime:          time.Now().UTC(),
+		Host:               host,
+		Images:             images,
+		MicroVMs:           []agentapi.MicroVM{},
+	}
+	diagnostics := !r.noDiagnostics
+	r.noDiagnostics = false
+	budget := agentapi.MaxDiagnosticsBytes
+	var tails []string
+	for _, name := range slices.Sorted(maps.Keys(r.vms)) {
+		v := r.vms[name]
+		if v.done {
+			continue
+		}
+		m := agentapi.MicroVM{Name: name, State: v.state, Listening: v.listening, Exit: v.exit, Since: v.since.UTC()}
+		if diagnostics && v.err != "" && len(v.err) <= budget {
+			m.Error = v.err
+			budget -= len(v.err)
+		}
+		if diagnostics && v.tailPending && len(v.tail) <= budget {
+			m.ConsoleTail = v.tail
+			budget -= len(v.tail)
+			tails = append(tails, name)
+		}
+		st.MicroVMs = append(st.MicroVMs, m)
+	}
+	return st, tails
+}
