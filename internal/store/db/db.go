@@ -198,6 +198,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.pendingRunnersStmt, err = db.PrepareContext(ctx, pendingRunners); err != nil {
 		return nil, fmt.Errorf("error preparing query PendingRunners: %w", err)
 	}
+	if q.recordRegistrationStmt, err = db.PrepareContext(ctx, recordRegistration); err != nil {
+		return nil, fmt.Errorf("error preparing query RecordRegistration: %w", err)
+	}
 	if q.scaleSetSamplesStmt, err = db.PrepareContext(ctx, scaleSetSamples); err != nil {
 		return nil, fmt.Errorf("error preparing query ScaleSetSamples: %w", err)
 	}
@@ -577,6 +580,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing pendingRunnersStmt: %w", cerr)
 		}
 	}
+	if q.recordRegistrationStmt != nil {
+		if cerr := q.recordRegistrationStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing recordRegistrationStmt: %w", cerr)
+		}
+	}
 	if q.scaleSetSamplesStmt != nil {
 		if cerr := q.scaleSetSamplesStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing scaleSetSamplesStmt: %w", cerr)
@@ -814,6 +822,7 @@ type Queries struct {
 	markVMGoneStmt                *sql.Stmt
 	nextRevisionStmt              *sql.Stmt
 	pendingRunnersStmt            *sql.Stmt
+	recordRegistrationStmt        *sql.Stmt
 	scaleSetSamplesStmt           *sql.Stmt
 	scheduleLookupStmt            *sql.Stmt
 	serverAllocationsStmt         *sql.Stmt
@@ -906,6 +915,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		markVMGoneStmt:                q.markVMGoneStmt,
 		nextRevisionStmt:              q.nextRevisionStmt,
 		pendingRunnersStmt:            q.pendingRunnersStmt,
+		recordRegistrationStmt:        q.recordRegistrationStmt,
 		scaleSetSamplesStmt:           q.scaleSetSamplesStmt,
 		scheduleLookupStmt:            q.scheduleLookupStmt,
 		serverAllocationsStmt:         q.serverAllocationsStmt,

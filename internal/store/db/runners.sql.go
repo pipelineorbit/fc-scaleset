@@ -760,6 +760,26 @@ func (q *Queries) PendingRunners(ctx context.Context) ([]Runner, error) {
 	return items, nil
 }
 
+const recordRegistration = `-- name: RecordRegistration :execrows
+UPDATE runners SET registration = 'registered', github_runner_id = ?1, next_lookup_at = NULL
+WHERE name = ?2 AND registration = 'unknown'
+`
+
+type RecordRegistrationParams struct {
+	GitHubRunnerID int64
+	Name           string
+}
+
+// A lookup found an unknown registration: its ID is kept, so removing it
+// needn't wait on another lookup.
+func (q *Queries) RecordRegistration(ctx context.Context, arg RecordRegistrationParams) (int64, error) {
+	result, err := q.exec(ctx, q.recordRegistrationStmt, recordRegistration, arg.GitHubRunnerID, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const scheduleLookup = `-- name: ScheduleLookup :exec
 UPDATE runners SET next_lookup_at = ?1, lookups = lookups + 1 WHERE name = ?2
 `

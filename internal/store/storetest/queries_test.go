@@ -959,3 +959,29 @@ func TestStopOverrunRunnerKeepsTheEndReason(t *testing.T) {
 	assert.Equal(t, "completed", r.EndReason)
 	assert.Equal(t, int64(0), stop(), "once")
 }
+
+func TestRecordRegistrationOnlyFillsAnUnknownOne(t *testing.T) {
+	f := newFixture(t)
+	f.addServer("s1")
+	f.addRunner("fc-1", 1)
+	f.register("fc-1", "s1")
+	record := func() int64 {
+		var n int64
+		f.write(func(q *db.Queries) error {
+			var err error
+			n, err = q.RecordRegistration(f.ctx, db.RecordRegistrationParams{GitHubRunnerID: 77, Name: "fc-1"})
+			return err
+		})
+		return n
+	}
+	assert.Equal(t, int64(0), record(), "no registration requested yet")
+	f.write(func(q *db.Queries) error {
+		_, err := q.MarkRegistrationRequested(f.ctx, db.MarkRegistrationRequestedParams{NextLookupAt: f.ms(), Name: "fc-1"})
+		return err
+	})
+	assert.Equal(t, int64(1), record())
+	r := f.runner("fc-1")
+	assert.Equal(t, "registered", r.Registration)
+	assert.Equal(t, int64(77), r.GitHubRunnerID)
+	assert.Nil(t, r.NextLookupAt)
+}

@@ -886,3 +886,57 @@ func TestWorkerStopsACompletedRunnerKeptPastItsStopTime(t *testing.T) {
 		t.Fatalf("%s desired %s, ended %q", rn.Phase, rn.Desired, rn.EndReason)
 	}
 }
+
+func TestAMixedBacklogStillCleansUpHealthyRunners(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	// In this order: removals and clean-ups that never answer around a
+	// healthy one.
+	names := []string{"fc-1-boot", "fc-2-ok", "fc-3-boot", "fc-4-blocked"}
+	for _, name := range names {
+		h.registering(a, name)
+	}
+	h.live(0)
+	h.reconcile()
+	r.send(vm("fc-1-boot", agentapi.VMBooting), vm("fc-2-ok", agentapi.VMExited), vm("fc-3-boot", agentapi.VMBooting), vm("fc-4-blocked", agentapi.VMExited))
+	h.now = h.now.Add(bootTimeout)
+	h.gh.mu.Lock()
+	for _, name := range []string{"fc-1-boot", "fc-3-boot", "fc-4-blocked"} {
+		h.gh.removeBlocks[h.gh.runners[name]] = true
+	}
+	h.gh.mu.Unlock()
+	h.w.passBudget = 60 * time.Millisecond
+	for range 8 {
+		h.w.reconcile(context.Background())
+	}
+	if rn := h.runner("fc-2-ok"); rn.Phase != agentapi.PhaseTerminated {
+		t.Fatalf("fc-2-ok is %s behind removals that never answer", rn.Phase)
+	}
+}
+
+func TestAFoundRegistrationIsRemovedLaterWithoutAnotherLookup(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-lost")
+	h.live(1)
+	h.gh.jitErr = errors.New("the answer was lost")
+	h.reconcile()
+	h.gh.mu.Lock()
+	h.gh.jitErr = nil
+	h.gh.runners["fc-lost"] = 555
+	// A lookup and a removal don't both fit in one pass's budget.
+	h.gh.delay = 45 * time.Millisecond
+	h.gh.mu.Unlock()
+	h.w.passBudget = 60 * time.Millisecond
+	h.now = h.now.Add(time.Minute)
+	for range 6 {
+		h.w.reconcile(context.Background())
+	}
+	if rn := h.runner("fc-lost"); rn.Phase != agentapi.PhaseTerminated || !slices.Contains(h.gh.removed, 555) {
+		t.Fatalf("fc-lost is %s, removed %v, after %d lookups", rn.Phase, h.gh.removed, len(h.gh.lookups))
+	}
+	if n := len(h.gh.lookups); n != 1 {
+		t.Fatalf("looked up %d times", n)
+	}
+}

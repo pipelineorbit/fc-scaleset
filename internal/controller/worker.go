@@ -80,6 +80,7 @@ type worker struct {
 	// gitHubPassBudget; tests shorten them. passes turns the phases.
 	callTimeout, passBudget time.Duration
 	passes                  int
+	cursors                 cursors
 	// failPublish, if set, makes publishing a registered runner fail: for
 	// tests.
 	failPublish func() error
@@ -497,15 +498,21 @@ func (w *worker) jobParams(j scaleset.JobMessageBase, runner, result string, now
 	}
 }
 
-// rotated returns items starting at a point that moves each pass, so an
-// item that keeps failing, and taking its share of the GitHub budget,
-// isn't always first.
-func rotated[T any](items []T, pass int) []T {
+// turn returns items starting at the queue's cursor, so an item that keeps
+// failing, and taking its share of the GitHub budget, isn't always first.
+// The caller moves the cursor past the items it tried.
+func turn[T any](items []T, cursor int) []T {
 	if len(items) < 2 {
 		return items
 	}
-	k := pass % len(items)
+	k := cursor % len(items)
 	return slices.Concat(items[k:], items[:k])
+}
+
+// cursors are where each queue of GitHub work starts next pass, moved on
+// by the work each pass tried. Only the reconcile loop uses them.
+type cursors struct {
+	register, remove, lookUp, cleanUp int
 }
 
 // removal is a runner to end through GitHub first.
@@ -722,15 +729,22 @@ func (w *worker) register(ctx, gh context.Context, runners []db.Runner) error {
 	w.mu.Lock()
 	scaleSetID := w.scaleSetID
 	w.mu.Unlock()
+	// Registering needs a live listener, which nobody else's has.
+	if !w.listening() || scaleSetID == 0 {
+		return nil
+	}
+	var todo []db.Runner
+	for _, rn := range runners {
+		if rn.Phase == "registering" && rn.Registration == "none" {
+			todo = append(todo, rn)
+		}
+	}
 	var errs []error
-	for _, rn := range rotated(runners, w.passes) {
-		if rn.Phase != "registering" || rn.Registration != "none" || gh.Err() != nil {
-			continue
+	for _, rn := range turn(todo, w.cursors.register) {
+		if gh.Err() != nil || !w.listening() {
+			break
 		}
-		// Registering needs a live listener, which nobody else's has.
-		if !w.listening() || scaleSetID == 0 {
-			continue
-		}
+		w.cursors.register++
 		errs = append(errs, w.registerOne(ctx, gh, rn, scaleSetID))
 	}
 	return errors.Join(errs...)
@@ -838,10 +852,11 @@ func (w *worker) markRemoved(ctx context.Context, name string) {
 // refuses to remove has just taken a job, and stays.
 func (w *worker) remove(ctx, gh context.Context, removals []removal) error {
 	var errs []error
-	for _, r := range rotated(removals, w.passes) {
+	for _, r := range turn(removals, w.cursors.remove) {
 		if gh.Err() != nil {
 			break
 		}
+		w.cursors.remove++
 		err := w.removeRegistration(gh, r.runner.GitHubRunnerID)
 		if errors.Is(err, scaleset.JobStillRunningError) {
 			continue
@@ -873,11 +888,18 @@ func (w *worker) lookUpDue(ctx, gh context.Context) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, rn := range rotated(due, w.passes) {
-		if rn.ScaleSet != w.name || rn.Phase == "registering" || gh.Err() != nil {
-			continue
+	var todo []db.Runner
+	for _, rn := range due {
+		if rn.ScaleSet == w.name && rn.Phase != "registering" {
+			todo = append(todo, rn)
 		}
+	}
+	var errs []error
+	for _, rn := range turn(todo, w.cursors.lookUp) {
+		if gh.Err() != nil {
+			break
+		}
+		w.cursors.lookUp++
 		errs = append(errs, w.lookUp(ctx, gh, rn))
 	}
 	return errors.Join(errs...)
@@ -887,20 +909,30 @@ func (w *worker) lookUpDue(ctx, gh context.Context) error {
 // terminates runners with nothing left.
 func (w *worker) cleanUp(ctx, gh context.Context, runners []db.Runner) error {
 	var errs []error
-	for _, rn := range rotated(runners, w.passes) {
+	var registered []db.Runner
+	for _, rn := range runners {
 		if rn.Phase != agentapi.PhaseStopping || rn.VMGoneAt == nil {
 			continue
 		}
 		if rn.Registration == "registered" {
-			if gh.Err() != nil {
-				continue
-			}
-			if err := w.removeRegistration(gh, rn.GitHubRunnerID); err != nil {
-				errs = append(errs, fmt.Errorf("failed to remove runner %s: %w", rn.Name, err))
-				continue
-			}
-			w.markRemoved(ctx, rn.Name)
+			registered = append(registered, rn)
+			continue
 		}
+		// Nothing on GitHub: no call needed.
+		if err := w.terminate(ctx, rn); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, rn := range turn(registered, w.cursors.cleanUp) {
+		if gh.Err() != nil {
+			break
+		}
+		w.cursors.cleanUp++
+		if err := w.removeRegistration(gh, rn.GitHubRunnerID); err != nil {
+			errs = append(errs, fmt.Errorf("failed to remove runner %s: %w", rn.Name, err))
+			continue
+		}
+		w.markRemoved(ctx, rn.Name)
 		if err := w.terminate(ctx, rn); err != nil {
 			errs = append(errs, err)
 		}
@@ -920,6 +952,14 @@ func (w *worker) lookUp(ctx, gh context.Context, rn db.Runner) error {
 		return fmt.Errorf("failed to look up runner %s: %w", rn.Name, err)
 	}
 	if err == nil && ref != nil {
+		// Kept, so if removing it runs out of time, a later clean-up does
+		// it without looking it up again.
+		if err := w.store.Tx(ctx, func(q *db.Queries) error {
+			_, err := q.RecordRegistration(ctx, db.RecordRegistrationParams{GitHubRunnerID: int64(ref.ID), Name: rn.Name})
+			return err
+		}); err != nil {
+			return err
+		}
 		if err := w.removeRegistration(gh, int64(ref.ID)); err != nil {
 			return fmt.Errorf("failed to remove runner %s: %w", rn.Name, err)
 		}

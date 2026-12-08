@@ -123,6 +123,12 @@ WHERE name = sqlc.arg(name) AND phase = 'pending';
 UPDATE runners SET vm_gone_at = CAST(sqlc.arg(now) AS INTEGER)
 WHERE name = sqlc.arg(name) AND vm_gone_at IS NULL AND phase IN ('registering', 'starting', 'idle', 'busy', 'stopping');
 
+-- name: RecordRegistration :execrows
+-- A lookup found an unknown registration: its ID is kept, so removing it
+-- needn't wait on another lookup.
+UPDATE runners SET registration = 'registered', github_runner_id = sqlc.arg(github_runner_id), next_lookup_at = NULL
+WHERE name = sqlc.arg(name) AND registration = 'unknown';
+
 -- name: MarkRegistrationRemoved :execrows
 -- GitHub removed the registration, or says there's none by that name.
 UPDATE runners SET registration = 'removed', next_lookup_at = NULL
