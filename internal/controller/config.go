@@ -437,24 +437,33 @@ func bothOrNeither(what, cert, key string) error {
 
 func readable(what, path string) error {
 	if !filepath.IsAbs(path) {
-		// Not quoted: a secret pasted where its file's path belongs would
-		// otherwise end up in the logs.
 		return fmt.Errorf("%s must be an absolute path to a file", what)
 	}
 	// A regular file only: opening a FIFO would block, and a device could
 	// be read forever.
 	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+		return fileError(what, err)
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s %q isn't a regular file", what, path)
+		return fmt.Errorf("%s isn't a regular file", what)
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+		return fileError(what, err)
 	}
 	return f.Close()
+}
+
+// fileError describes a failure to use a file named in the configuration
+// without its path: a secret pasted where the path belongs, even one that
+// starts with a slash, never reaches the logs. The field names the file.
+func fileError(what string, err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("%s: failed to %s it: %w", what, pe.Op, pe.Err)
+	}
+	return fmt.Errorf("%s: %w", what, err)
 }
 
 // secretFile checks a file that holds a secret: readable by the
@@ -465,10 +474,10 @@ func secretFile(what, path string) error {
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+		return fileError(what, err)
 	}
 	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return fmt.Errorf("%s %s is mode %#o: a secret must be readable only by the controller's user (chmod 600)", what, path, perm)
+		return fmt.Errorf("%s is mode %#o: a secret must be readable only by the controller's user (chmod 600)", what, perm)
 	}
 	return nil
 }
@@ -481,12 +490,12 @@ func checkCAFile(what, path string) error {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+		return fileError(what, err)
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxCABytes+1))
 	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+		return fileError(what, err)
 	}
 	if len(raw) > maxCABytes {
 		return fmt.Errorf("%s is larger than %d bytes, too big for a guest's metadata", what, maxCABytes)

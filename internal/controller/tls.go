@@ -141,7 +141,7 @@ func (c *certFiles) get() (*tls.Certificate, error) {
 			if c.loaded != nil {
 				return c.loaded, nil
 			}
-			return nil, fmt.Errorf("failed to load the agent API's certificate: %w", err)
+			return nil, fileError("the agent API's certificate", err)
 		}
 		now[i] = info
 	}
@@ -155,7 +155,7 @@ func (c *certFiles) get() (*tls.Certificate, error) {
 			// one, and try again at the next handshake.
 			return c.loaded, nil
 		}
-		return nil, fmt.Errorf("failed to load the agent API's certificate: %w", err)
+		return nil, fileError("the agent API's certificate", err)
 	}
 	c.loaded, c.seen = &cert, now
 	return c.loaded, nil

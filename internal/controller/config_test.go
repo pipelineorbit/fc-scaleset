@@ -198,15 +198,20 @@ func TestSecretFilesMustBePrivate(t *testing.T) {
 
 func TestConfigErrorsDontQuoteSecrets(t *testing.T) {
 	const secret = "ghp_notarealtoken0123456789"
+	// base64 can start with a slash, and then looks like an absolute path.
+	const slashed = "/u9Zx+notarealtoken0123456789=="
 	base := config(files(t))
 	for name, raw := range map[string]string{
 		"a token in place of its file":  strings.Replace(base, "tokenFile: ", "tokenFile: "+secret+" #", 1),
 		"a token where a number goes":   strings.Replace(base, "installationID: 42", "installationID: "+secret, 1),
 		"a token where a duration goes": strings.Replace(base, "idleTimeout: 30m", "idleTimeout: "+secret, 1),
+		"a slashed token as a file":     strings.Replace(base, "tokenFile: ", "tokenFile: "+slashed+" #", 1),
+		"a slashed metrics token":       base + "web: {listen: '127.0.0.1:8080', passwordFile: " + slashed + ", metricsTokenFile: " + slashed + "}\n",
 	} {
 		_, err := ParseConfig([]byte(raw), known)
 		require.Error(t, err, name)
 		// yaml quotes the first 7 characters of a long value.
 		assert.NotContains(t, err.Error(), secret[:7], name)
+		assert.NotContains(t, err.Error(), "notarealtoken", name)
 	}
 }
