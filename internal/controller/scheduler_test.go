@@ -607,16 +607,32 @@ func TestADiskLoweredBelowTheImageMakesAScaleSetUnschedulable(t *testing.T) {
 }
 
 func TestImagesForSkipAnImageTooBigForItsDisk(t *testing.T) {
-	h := newSchedHarness(t, "spread")
-	h.scaleSet("linux", nil, "sha256:1")
-	h.tx(func(q *db.Queries, _ int64) error {
-		return q.SetScaleSetImage(context.Background(), db.SetScaleSetImageParams{ImageDigest: "sha256:1", ImageRootfsBytes: 21 << 30, RecentDigests: `["sha256:1"]`, Name: "linux"})
-	})
-	a, _ := h.server("fsn1-01", roomy())
-	server, _ := h.st.Read.GetServer(context.Background(), a.id)
-	got, err := h.s.imagesFor(context.Background(), server)
-	if err != nil || len(got) != 0 {
-		t.Fatalf("agents asked to prepare an image that can't fit: %+v, %v", got, err)
+	ctx := context.Background()
+	for name, state := range map[string]func(q *db.Queries) error{
+		"active": func(*db.Queries) error { return nil },
+		"paused": func(q *db.Queries) error {
+			_, err := q.SetScaleSetPaused(ctx, db.SetScaleSetPausedParams{Paused: 1, Name: "linux"})
+			return err
+		},
+		"removed": func(q *db.Queries) error {
+			_, err := q.MarkScaleSetRemoved(ctx, db.MarkScaleSetRemovedParams{Now: 1, Name: "linux"})
+			return err
+		},
+	} {
+		h := newSchedHarness(t, "spread")
+		h.scaleSet("linux", nil, "sha256:1")
+		h.tx(func(q *db.Queries, _ int64) error {
+			if err := q.SetScaleSetImage(ctx, db.SetScaleSetImageParams{ImageDigest: "sha256:1", ImageRootfsBytes: 21 << 30, RecentDigests: `["sha256:1"]`, Name: "linux"}); err != nil {
+				return err
+			}
+			return state(q)
+		})
+		a, _ := h.server("fsn1-01", roomy())
+		server, _ := h.st.Read.GetServer(ctx, a.id)
+		got, err := h.s.imagesFor(ctx, server)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("%s: agents asked to prepare an image that can't fit: %+v, %v", name, got, err)
+		}
 	}
 }
 
