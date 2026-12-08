@@ -245,7 +245,9 @@ func TestBackup(t *testing.T) {
 		return err
 	}))
 
-	out := t.TempDir()
+	// A quote in the path must neither break nor inject into the SQL.
+	out := filepath.Join(t.TempDir(), "controller's backups")
+	require.NoError(t, os.Mkdir(out, 0o700))
 	for name, backup := range map[string]func(string) error{
 		"from the store": func(path string) error { return s.Backup(ctx, path) },
 		// controller backup, run next to a controller that holds the lock

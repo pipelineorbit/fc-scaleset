@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"syscall"
 	"time"
 
@@ -328,10 +327,7 @@ func vacuumInto(ctx context.Context, conn *sql.DB, path string) error {
 		return err
 	}
 	tmp := filepath.Join(tmpDir, "backup.db")
-	if strings.ContainsAny(tmp, "'\x00") {
-		return fmt.Errorf("backup path %q can't contain quotes", tmp)
-	}
-	if _, err := conn.ExecContext(ctx, "VACUUM INTO '"+tmp+"'"); err != nil {
+	if _, err := conn.ExecContext(ctx, "VACUUM INTO ?", tmp); err != nil {
 		return fmt.Errorf("failed to write the backup: %w", err)
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
