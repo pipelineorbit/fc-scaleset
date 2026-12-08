@@ -93,6 +93,9 @@ type worker struct {
 	// failRecord, if set, fails recording job messages: for tests.
 	afterSnapshot func()
 	failRecord    func() error
+	// afterScaleCheck, if set, runs once scaling has seen a live session:
+	// for tests.
+	afterScaleCheck func()
 
 	// sessionMu is held for reading while a runner is published, and for
 	// writing while the session ends, so a runner is only published while
@@ -669,12 +672,19 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 // scale adds or cancels pending runners to meet the desired count, and
 // returns the idle runners to remove for it.
 func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[string]bool) ([]db.Runner, error) {
+	// Held through the writes, so the session can't end between the check
+	// and them: only the scale set's live listener scales it.
+	w.sessionMu.RLock()
+	defer w.sessionMu.RUnlock()
 	w.mu.Lock()
 	stats, live := w.stats, w.sess != nil
 	w.mu.Unlock()
 	if !live || stats == nil {
 		// Without a session the counts are stale: change nothing.
 		return nil, nil
+	}
+	if w.afterScaleCheck != nil {
+		w.afterScaleCheck()
 	}
 	desired := min(w.cfg.MaxRunners, w.cfg.MinRunners+stats.TotalAssignedJobs)
 	// Scale-up counts every active runner, including ones being removed

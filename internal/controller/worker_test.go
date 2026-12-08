@@ -1048,3 +1048,27 @@ func TestAMessageThatFailsToRecordLeavesTheStatisticsAlone(t *testing.T) {
 		t.Fatalf("the failed message's statistics were kept: %d assigned jobs", assigned)
 	}
 }
+
+func TestTheSessionEndsOnlyAfterScalingWrites(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.live(2)
+	ended := make(chan struct{})
+	h.w.afterScaleCheck = func() {
+		h.w.afterScaleCheck = nil
+		// The listener stops while scaling decides.
+		go func() {
+			h.w.endSession()
+			close(ended)
+		}()
+		select {
+		case <-ended:
+			t.Error("the session ended between scaling's check and its writes")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	h.reconcile()
+	<-ended
+	if p := h.phases(); p["pending"] != 2 {
+		t.Fatalf("phases %v", p)
+	}
+}
