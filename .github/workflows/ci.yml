@@ -71,18 +71,27 @@ jobs:
 
   network:
     name: Network rules
-    # host/network-up's guest isolation, in network namespaces.
+    # The guests' isolation, in network namespaces: host/network-up's rules
+    # and the agent's.
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
       - name: Install nftables and ping
         run: |
           if ! command -v nft >/dev/null || ! command -v ping >/dev/null; then
             sudo apt-get update -q
             sudo apt-get install -y -q --no-install-recommends nftables iputils-ping
           fi
-      - run: sudo host/test-network-up.sh
+      - name: host/network-up
+        run: sudo host/test-network-up.sh
+      - name: The agent's rules
+        run: |
+          go build -o "$RUNNER_TEMP/fc-scaleset" .
+          sudo host/test-network-up.sh --agent "$RUNNER_TEMP/fc-scaleset"
 
   lint:
     name: Lint

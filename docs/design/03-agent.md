@@ -99,7 +99,8 @@ given ([Controller](02-controller.md#servers)).
 ## Network rules
 
 The rules are today's `host/network-up` with four additions, as a template
-in the agent (`fc-scaleset agent network print` shows them):
+in the agent (`fc-scaleset agent network print` shows them, and
+`fc-scaleset agent network apply` applies them):
 
 - Guests reach the internet through NAT out of the uplink, so the network
   only sees the server's own MAC and IP address.

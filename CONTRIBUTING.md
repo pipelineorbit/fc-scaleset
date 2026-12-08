@@ -50,8 +50,10 @@ sqlc diff && sqlc vet
 ```
 
 If you change `host/network-up`, also run `sudo host/test-network-up.sh` on
-Linux with nftables. It checks the guests' isolation in network namespaces
-and leaves the machine's own network alone. CI also boots the published guest
+Linux with nftables; if you change the agent's rules
+(`internal/agent/netrules.go`), build the binary and run
+`sudo host/test-network-up.sh --agent ./fc-scaleset`. Both check the guests'
+isolation in network namespaces and leave the machine's own network alone. CI also boots the published guest
 image in a microVM (the `smoke` job).
 
 ## Making a change
@@ -88,7 +90,8 @@ These parts keep guests isolated and credentials safe. A change to them keeps
 the existing tests passing, adds tests for what's new, and says in the pull
 request what it changes for security:
 
-- `host/network-up` and `host/test-network-up.sh`: what guests can reach.
+- `host/network-up`, `internal/agent/netrules.go` and
+  `host/test-network-up.sh`: what guests can reach.
 - `internal/firecracker` and `host.go`: jailer, UIDs, chroots, the kernel
   command line and the metadata.
 - `internal/image`: pulling and preparing images, which are untrusted input.

@@ -44,10 +44,12 @@ type actions struct {
 	pull   func(context.Context, PullConfig) error
 	push   func(context.Context, PushConfig) error
 	smoke  func(context.Context, SmokeConfig) error
+
+	agentNetwork func(context.Context, AgentNetworkConfig) error
 }
 
 func defaultActions() actions {
-	return actions{run: run, delete: deleteScaleSet, pull: pullImage, push: pushImage, smoke: smoke}
+	return actions{run: run, delete: deleteScaleSet, pull: pullImage, push: pushImage, smoke: smoke, agentNetwork: agentNetwork}
 }
 
 // DeleteConfig is the configuration of the delete command.
@@ -163,7 +165,7 @@ func newCommand(a actions) *cobra.Command {
 	flags.DurationVar(&cfg.IdleTimeout, "idle-timeout", 10*time.Minute, "Remove runners above the desired count once they have been idle this long (0: never)")
 	markRequired(cmd, "url", "name")
 
-	cmd.AddCommand(newDeleteCommand(a), newImageCommand(a), newSmokeCommand(a))
+	cmd.AddCommand(newDeleteCommand(a), newImageCommand(a), newSmokeCommand(a), newAgentCommand(a))
 	return cmd
 }
 

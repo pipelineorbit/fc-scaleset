@@ -271,7 +271,9 @@ KVM, it runs `host/setup.sh` and `fc-scaleset smoke` with the published
 Ubuntu 24.04 image. The `network` job runs
 [host/test-network-up.sh](host/test-network-up.sh), which checks
 `host/network-up`'s guest isolation, forged source addresses included, in
-network namespaces; it needs root but leaves the machine's own network alone.
+network namespaces, and then the rules of the coming agent
+([design](docs/design/03-agent.md#network-rules)) the same way; it needs root
+but leaves the machine's own network alone.
 
 | Path | Contains |
 |------|----------|

@@ -181,8 +181,8 @@ func (c *Config) Validate() error {
 		add(absolute("firecracker.jailerBin", fc.JailerBin))
 	}
 	add(network.ValidateTapPrefix(c.Network.TapPrefix))
-	if u := c.Network.Uplink; u != "" && (len(u) > 15 || strings.ContainsAny(u, "/ \t\n")) {
-		add(fmt.Errorf("network.uplink %q isn't an interface name", u))
+	if c.Network.Uplink != "" {
+		add(validInterfaceName(c.Network.Uplink))
 	}
 	subnet, err := c.Subnet()
 	add(err)

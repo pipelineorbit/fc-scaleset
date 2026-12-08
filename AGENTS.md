@@ -55,8 +55,10 @@ actionlint
 ```
 
 - After changing `host/network-up`: `sudo host/test-network-up.sh` (Linux,
-  root, nftables). It works in network namespaces and leaves the machine's
-  network alone.
+  root, nftables). After changing the agent's rules
+  (`internal/agent/netrules.go`): `go build -o fc-scaleset . && sudo
+  host/test-network-up.sh --agent ./fc-scaleset`. Both work in network
+  namespaces and leave the machine's network alone.
 - After changing `internal/store/queries` or `internal/store/migrations`:
   `sqlc generate` with the sqlc version in `versions.env`, and commit the
   generated `internal/store/db`. CI runs `sqlc diff` and `sqlc vet`. Never

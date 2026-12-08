@@ -263,3 +263,23 @@ func TestResultScanner(t *testing.T) {
 	assert.Equal(t, smokePassLine, r.get())
 	assert.Contains(t, out.String(), "Restarting system")
 }
+
+func TestAgentNetworkCommands(t *testing.T) {
+	var got []AgentNetworkConfig
+	a := defaultActions()
+	a.agentNetwork = func(_ context.Context, c AgentNetworkConfig) error { got = append(got, c); return nil }
+
+	for _, args := range [][]string{
+		{"agent", "network", "print"},
+		{"agent", "network", "apply", "--config", "/tmp/agent.yaml"},
+	} {
+		cmd := newCommand(a)
+		cmd.SetArgs(args)
+		require.NoError(t, cmd.Execute())
+	}
+	require.Len(t, got, 2)
+	assert.Equal(t, "/etc/fc-scaleset/agent.yaml", got[0].ConfigFile)
+	assert.False(t, got[0].Apply)
+	assert.Equal(t, "/tmp/agent.yaml", got[1].ConfigFile)
+	assert.True(t, got[1].Apply)
+}
