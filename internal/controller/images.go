@@ -54,6 +54,8 @@ type imageResolver struct {
 	now    func() time.Time
 	// rolledOut, if set, is told when a scale set has a new digest.
 	rolledOut func(scaleSet string)
+	// every is resolveEvery; tests shorten it.
+	every time.Duration
 }
 
 // rejection is a digest that failed the image check, kept in the scale
@@ -180,7 +182,11 @@ func (r *imageResolver) reject(ctx context.Context, scaleSet string, row db.Scal
 // run resolves every scale set's image now and then every hour, and
 // whenever a reload asks.
 func (r *imageResolver) run(ctx context.Context, scaleSets func() []ScaleSetConfig, again <-chan struct{}) {
-	tick := time.NewTicker(resolveEvery)
+	every := r.every
+	if every <= 0 {
+		every = resolveEvery
+	}
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		for _, cfg := range scaleSets() {

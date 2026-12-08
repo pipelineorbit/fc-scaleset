@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -248,4 +249,64 @@ func TestARejectionIsRecordedOncePerDigest(t *testing.T) {
 	if !strings.Contains(h.rejected().Reason, "kernel") {
 		t.Fatalf("the stored reason isn't the latest: %q", h.rejected().Reason)
 	}
+}
+
+func TestTheResolverRunsAtStartOnRequestAndPeriodically(t *testing.T) {
+	h := newResolverHarness(t)
+	var mu sync.Mutex
+	digests := map[string]bool{}
+	h.r.rolledOut = func(string) {
+		mu.Lock()
+		digests[h.row().ImageDigest] = true
+		mu.Unlock()
+	}
+	waitFor := func(d string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			ok := digests[d]
+			mu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("%s never rolled out", d)
+	}
+	var regMu sync.Mutex
+	set := func(d string) { regMu.Lock(); h.reg.digest = d; regMu.Unlock() }
+	h.r.fetch = func(ctx context.Context, ref string) (ocispec.Descriptor, *image.Manifest, error) {
+		regMu.Lock()
+		defer regMu.Unlock()
+		return h.reg.fetch(ctx, ref)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	again := make(chan struct{}, 1)
+	done := make(chan struct{})
+
+	// On request: an hour between passes otherwise.
+	h.r.every = time.Hour
+	go func() {
+		h.r.run(ctx, func() []ScaleSetConfig { return []ScaleSetConfig{h.cfg} }, again)
+		close(done)
+	}()
+	waitFor(sha('a')) // at start
+	set(sha('b'))
+	again <- struct{}{}
+	waitFor(sha('b'))
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("run didn't stop when its context ended")
+	}
+
+	// Periodically, with nobody asking.
+	h.r.every = 20 * time.Millisecond
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	go h.r.run(ctx, func() []ScaleSetConfig { return []ScaleSetConfig{h.cfg} }, nil)
+	set(sha('c'))
+	waitFor(sha('c'))
 }
