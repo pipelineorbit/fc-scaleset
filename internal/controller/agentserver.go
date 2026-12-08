@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
@@ -58,6 +59,10 @@ type agentServer struct {
 	reports func(ctx context.Context, server db.Server, st agentapi.Status) (agentapi.StatusResponse, error)
 
 	joinLimit, reportLimit *limiter
+
+	// closing is set at shutdown: polls answer at once instead of waiting,
+	// including ones that arrive after the waiting ones were woken.
+	closing atomic.Bool
 
 	// beforeLock, if set, runs before a request takes a server's apply
 	// lock: tests use it to change things in between.
@@ -264,6 +269,19 @@ type serverFacts struct {
 	Usage       agentapi.Usage             `json:"usage"`
 }
 
+// validVersion checks an agent's version, which goes into logs and the UI.
+func validVersion(v string) bool {
+	if len(v) > 64 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] <= ' ' || v[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
+
 // errTaken rolls back a join whose name is taken, giving its use back.
 var errTaken = errors.New("the name is taken")
 
@@ -381,6 +399,10 @@ func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, agentapi.MaxJoinBytes, &req) {
 		return
 	}
+	if !validVersion(req.AgentVersion) {
+		agentapi.WriteError(w, http.StatusBadRequest, agentapi.CodeBadRequest, "agentVersion must be at most 64 printable ASCII characters", 0)
+		return
+	}
 	ctx := r.Context()
 	st := s.state(server.ID)
 	if s.beforeLock != nil {
@@ -484,6 +506,10 @@ func (s *agentServer) assignments(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		server, st = cur, locked
+		// The wake channels are taken before the poll shows as registered
+		// and before the answer is read, so no change after either is
+		// missed.
+		changed, everyone := s.notify.server(server.ID)
 		s.mu.Lock()
 		// A newer poll closes mine under s.mu. A replaced poll answers and
 		// never takes the slot back, so the slot never holds a closed
@@ -501,14 +527,13 @@ func (s *agentServer) assignments(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.mu.Unlock()
-		changed, everyone := s.notify.server(server.ID)
 		answer, err := s.answer(ctx, server, since)
 		st.apply.Unlock()
 		if err != nil {
 			s.unavailable(w, "assignments", err)
 			return
 		}
-		if final || replaced || answer.Full || len(answer.Runners) > 0 {
+		if final || replaced || s.closing.Load() || answer.Full || len(answer.Runners) > 0 {
 			writeJSON(w, answer)
 			return
 		}
@@ -718,5 +743,6 @@ func (s *agentServer) leaseRenewed(serverID string) (time.Time, bool) {
 // shutdown ends every waiting poll at once, so a restart doesn't wait for
 // them.
 func (s *agentServer) shutdown() {
+	s.closing.Store(true)
 	s.notify.changedAll()
 }

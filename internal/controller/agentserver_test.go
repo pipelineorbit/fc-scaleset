@@ -390,6 +390,15 @@ func TestRequestsNeedTheCurrentRun(t *testing.T) {
 	}
 }
 
+func TestConnectRefusesAStrangeVersion(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("fsn1-01")
+	for _, v := range []string{"0.4.0\nforged log line", strings.Repeat("9", 65)} {
+		_, _, err := h.as(a, run1).Connect(context.Background(), agentapi.ConnectRequest{AgentVersion: v})
+		wantCode(t, err, agentapi.CodeBadRequest)
+	}
+}
+
 func TestConnectFromANewRunStopsTheOldRunsRunners(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
@@ -586,8 +595,7 @@ func (h *harness) waitPolling(serverID string) {
 		polling := st != nil && st.poll != nil
 		h.srv.mu.Unlock()
 		if polling {
-			// Past registering; give it a moment to reach the wait.
-			time.Sleep(50 * time.Millisecond)
+			// It took its wake channels before registering.
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -638,6 +646,11 @@ func TestANewPollEndsThePrevious(t *testing.T) {
 	h.srv.shutdown()
 	if r := waitFor(t, second); r.err != nil {
 		t.Fatalf("shutdown: %v", r.err)
+	}
+	// A poll that arrives after shutdown began doesn't wait either.
+	rev2, _ := h.st.Read.CurrentRevision(context.Background())
+	if r := waitFor(t, poll(c, rev2, 30*time.Second)); r.err != nil || r.in > 5*time.Second {
+		t.Fatalf("a poll after shutdown: %v after %s", r.err, r.in)
 	}
 }
 
