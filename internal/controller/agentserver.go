@@ -100,11 +100,15 @@ type serverState struct {
 	latest *latestReport
 }
 
-// latestReport is what a server last reported about itself.
+// latestReport is what a server last reported about itself, and whether
+// that report refused a runner, which holds the server until the next one.
+// They're published together, so the scheduler never pairs one report's
+// figures with another's hold.
 type latestReport struct {
 	host   agentapi.Host
 	images []agentapi.ImageStatus
 	at     time.Time
+	held   bool
 }
 
 func newAgentServer(st *store.Store, logger *slog.Logger) *agentServer {
@@ -688,9 +692,6 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 	}{host, images})
 	host.Usage = usage
 	facts := string(stable)
-	// Before the fleet sees the report, so a hold it clears never exposes
-	// older figures.
-	st.latest = &latestReport{host: host, images: images, at: now}
 	touch := now.Sub(st.touched) >= touchEvery
 	changed := facts != st.lastFacts && now.Sub(st.wrote) >= factsEvery
 	s.mu.Unlock()
@@ -726,11 +727,15 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 		st.wrote, st.lastFacts = now, facts
 		s.mu.Unlock()
 	}
-	resp, err := s.fleet.report(ctx, server, report)
+	resp, refused, err := s.fleet.report(ctx, server, report)
 	if err != nil {
 		s.unavailable(w, "status", err)
 		return
 	}
+	// Published once applied: the report's figures and its hold together.
+	s.mu.Lock()
+	st.latest = &latestReport{host: host, images: images, at: now, held: refused}
+	s.mu.Unlock()
 	writeJSON(w, resp)
 }
 

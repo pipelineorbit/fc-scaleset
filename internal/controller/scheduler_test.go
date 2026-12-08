@@ -460,3 +460,35 @@ func TestSchedulerLimitsLaunchesPerServer(t *testing.T) {
 		t.Fatalf("reason %q", why)
 	}
 }
+
+func TestSchedulerReadsAReportAndItsHoldTogether(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	a, r := h.server("fsn1-01", roomy(), "sha256:1")
+	h.place(a, "fc-0", nil)
+	rev, _ := h.st.Read.CurrentRevision(context.Background())
+	status := func(alloc agentapi.Allocatable, vms ...agentapi.MicroVM) {
+		host, _ := json.Marshal(agentapi.Host{CPUs: 16, Allocatable: alloc, Usage: agentapi.Usage{DiskFreeGiB: 500}})
+		r.seq++
+		if _, _, err := r.c.Status(context.Background(), agentapi.Status{
+			Seq: r.seq, ObservedController: h.srv.instance, ObservedRevision: rev, Host: host,
+			Images: json.RawMessage(`[{"digest":"sha256:1","diskGiB":20,"state":"ready"}]`), MicroVMs: vms,
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+	status(roomy(), vm("fc-0", agentapi.VMRefused))
+	// The next report, with no room, lands while a pass is reading the
+	// refusal report's figures.
+	full := roomy()
+	full.MemoryMiB = 1024
+	h.s.afterRead = func(string) {
+		h.s.afterRead = nil
+		status(full, vm("fc-0", agentapi.VMRefused))
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if server, why := h.placedOn("fc-1"); server != "" {
+		t.Fatalf("placed by the refusal report's figures once its hold was gone (%s)", why)
+	}
+}

@@ -160,11 +160,11 @@ func TestARefusalHoldsTheServerUntilItsNextReport(t *testing.T) {
 	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endRefused || rn.VMGoneAt == nil {
 		t.Fatalf("refused runner: %s, %q", rn.Phase, rn.EndReason)
 	}
-	if !h.srv.fleet.isHeld(a.id) {
+	if l, _ := h.srv.latest(a.id); !l.held {
 		t.Fatal("the server isn't held after a refusal")
 	}
 	r.send()
-	if h.srv.fleet.isHeld(a.id) {
+	if l, _ := h.srv.latest(a.id); l.held {
 		t.Fatal("the server is still held after a fresh report")
 	}
 }

@@ -56,6 +56,9 @@ type scheduler struct {
 	placed func(scaleSet string)
 
 	wakeCh chan struct{}
+	// afterRead, if set, runs after a server's latest report is read: for
+	// tests.
+	afterRead func(serverID string)
 
 	// cursor is the scale set that got the last placement: the next pass
 	// starts after it, so turns carry over between passes.
@@ -231,6 +234,9 @@ func (s *scheduler) serverViews(ctx context.Context) ([]*serverView, error) {
 		// Only a report from the agent's current run counts, and its
 		// figures are the ones placement uses.
 		latest, ok := s.srv.latest(srv.ID)
+		if s.afterRead != nil {
+			s.afterRead(srv.ID)
+		}
 		switch {
 		case !ok || now.Sub(latest.at) > readyWithin:
 			sv.notReady = "no report in the last " + readyWithin.String()
@@ -251,7 +257,7 @@ func (s *scheduler) serverViews(ctx context.Context) ([]*serverView, error) {
 			sv.excluded = fmt.Sprintf("low on disk (%d GiB free)", latest.host.Usage.DiskFreeGiB)
 		case srv.Cordoned != 0:
 			sv.excluded = "cordoned"
-		case s.srv.fleet.isHeld(srv.ID):
+		case ok && latest.held:
 			sv.excluded = "held after refusing a runner"
 		}
 		out = append(out, sv)
