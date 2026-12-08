@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -98,9 +100,18 @@ func TestTheTapPrefixMustNotMatchHostInterfaces(t *testing.T) {
 	_, err := r.Render()
 	assert.ErrorContains(t, err, "the uplink eth0 starts with the tap prefix")
 
-	assert.NoError(t, checkTapPrefix("fcs", []string{"lo", "enp34s0", "docker0", "fcs0", "fcs17"}))
-	assert.ErrorContains(t, checkTapPrefix("fcs", []string{"enp34s0", "fcs0", "fcsvlan"}), "the interface fcsvlan starts with")
-	assert.ErrorContains(t, checkTapPrefix("en", []string{"enp34s0"}), "enp34s0")
+	// A fake /sys/class/net: a NIC, a bond, a VLAN, and the agent's taps.
+	sys := t.TempDir()
+	for _, dir := range []string{"eth0/device", "eth1", "bond0/bonding", "eth1.100", "fcs0", "fcs17", "lo"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(sys, dir), 0o755))
+	}
+	require.NoError(t, os.Symlink("../eth1", filepath.Join(sys, "eth1.100", "lower_eth1")))
+
+	assert.NoError(t, checkTapPrefix("fcs", []string{"lo", "eth0", "bond0", "fcs0", "fcs17"}, sys))
+	assert.ErrorContains(t, checkTapPrefix("fcs", []string{"eth0", "fcs0", "fcsvlan"}, sys), "the interface fcsvlan starts with")
+	assert.ErrorContains(t, checkTapPrefix("eth", []string{"eth0"}, sys), "eth0", "a NIC with a number, like a tap's")
+	assert.ErrorContains(t, checkTapPrefix("bond", []string{"bond0"}, sys), "bond0")
+	assert.ErrorContains(t, checkTapPrefix("eth", []string{"eth1.100"}, sys), "eth1.100")
 }
 
 func TestDefaultRouteInterface(t *testing.T) {

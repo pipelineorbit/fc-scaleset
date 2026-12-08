@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/template"
@@ -177,12 +178,27 @@ func isBlocked(a netip.Addr) bool {
 	return false
 }
 
-// checkTapPrefix refuses a host interface, other than a guest's tap, whose
-// name starts with the tap prefix: the rules would treat its traffic as a
-// guest's, which could cut the host off.
-func checkTapPrefix(prefix string, interfaces []string) error {
+// checkTapPrefix refuses a host interface whose name starts with the tap
+// prefix: the rules would treat its traffic as a guest's, which could cut
+// the host off. A guest's tap is named <prefix><slot>, and it's none of
+// what sysfs (under sysClassNet) shows a host's interfaces to be: a NIC
+// (device), a bond, a bridge, or a VLAN or macvlan on another interface
+// (lower_*). A name alone isn't enough: eth0 matches the prefix eth.
+func checkTapPrefix(prefix string, interfaces []string, sysClassNet string) error {
 	for _, name := range interfaces {
-		if strings.HasPrefix(name, prefix) && !network.IsSlotTap(prefix, name) {
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		bad := !network.IsSlotTap(prefix, name)
+		for _, mark := range []string{"device", "bonding", "bridge"} {
+			if _, err := os.Stat(filepath.Join(sysClassNet, name, mark)); err == nil {
+				bad = true
+			}
+		}
+		if lower, _ := filepath.Glob(filepath.Join(sysClassNet, name, "lower_*")); len(lower) > 0 {
+			bad = true
+		}
+		if bad {
 			return fmt.Errorf("the interface %s starts with the tap prefix %q, so the rules would treat it as a guest's: set network.tapPrefix", name, prefix)
 		}
 	}
@@ -295,7 +311,7 @@ func ApplyNetworkRules(ctx context.Context, r NetworkRules) error {
 	for i, iface := range ifaces {
 		names[i] = iface.Name
 	}
-	if err := checkTapPrefix(r.TapPrefix, names); err != nil {
+	if err := checkTapPrefix(r.TapPrefix, names, "/sys/class/net"); err != nil {
 		return err
 	}
 	// The rules first: if they fail, forwarding is never turned on without
