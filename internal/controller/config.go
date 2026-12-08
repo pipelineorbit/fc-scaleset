@@ -504,7 +504,13 @@ func checkCAFile(what, path string) error {
 		if i := bytes.IndexByte(rest[end+1:], '\n'); i >= 0 {
 			blockEnd = end + 1 + i + 1
 		}
-		block, tail := pem.Decode(rest[:blockEnd])
+		// One BEGIN, at the start: otherwise Decode could skip an
+		// unfinished outer block and return one nested in it.
+		one := rest[:blockEnd]
+		if bytes.Count(one, []byte("-----BEGIN ")) != 1 {
+			return fmt.Errorf("%s has a malformed PEM block", what)
+		}
+		block, tail := pem.Decode(one)
 		if block == nil || len(bytes.TrimSpace(tail)) > 0 {
 			return fmt.Errorf("%s has a malformed PEM block", what)
 		}

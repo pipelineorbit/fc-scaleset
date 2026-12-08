@@ -146,12 +146,13 @@ func TestCAFileHoldsOnlyCertificates(t *testing.T) {
 		content string
 		ok      bool
 	}{
-		"one certificate":            {cert, true},
-		"two, with blank lines":      {"\n" + cert + "\n\n" + cert + "\n", true},
-		"text before a certificate":  {"secret=hunter2\n" + cert, false},
-		"a malformed block first":    {"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n" + cert, false},
-		"text after the certificate": {cert + "secret=hunter2\n", false},
-		"nothing":                    {"\n", false},
+		"one certificate":                          {cert, true},
+		"two, with blank lines":                    {"\n" + cert + "\n\n" + cert + "\n", true},
+		"text before a certificate":                {"secret=hunter2\n" + cert, false},
+		"a malformed block first":                  {"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n" + cert, false},
+		"text after the certificate":               {cert + "secret=hunter2\n", false},
+		"a certificate inside an unfinished block": {"-----BEGIN PRIVATE KEY-----\nsecret\n" + cert, false},
+		"nothing": {"\n", false},
 	} {
 		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
 		require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o644))
