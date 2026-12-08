@@ -179,6 +179,10 @@ func (c *Config) Validate() error {
 	} else if fc.FirecrackerBin != "" {
 		add(absolute("firecracker.firecrackerBin", fc.FirecrackerBin))
 		add(absolute("firecracker.jailerBin", fc.JailerBin))
+		// Jails and the cleanup of leftovers go by this name.
+		if filepath.Base(fc.FirecrackerBin) != "firecracker" {
+			add(fmt.Errorf("firecracker.firecrackerBin %q must be named firecracker, which jails and cleanup go by", fc.FirecrackerBin))
+		}
 	}
 	add(network.ValidateTapPrefix(c.Network.TapPrefix))
 	if c.Network.Uplink != "" {

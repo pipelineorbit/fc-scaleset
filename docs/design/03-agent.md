@@ -305,7 +305,9 @@ that names the problem: upgrade the agent, or pin a release it knows.
 
 To install Firecracker by other means, such as a package, set
 `firecracker.firecrackerBin` and `firecracker.jailerBin`. The agent then uses
-those and reports their version.
+those and reports their version. The first must be named `firecracker`, like
+the releases the agent installs, and both must run, or the server isn't
+ready.
 
 ## Stop times and clocks
 
