@@ -134,6 +134,31 @@ func TestTxRollsBackOnError(t *testing.T) {
 	assert.Zero(t, current)
 }
 
+func TestTxReleasesTheWriterAfterAPanic(t *testing.T) {
+	s := open(t, t.TempDir(), Options{})
+	ctx := context.Background()
+
+	func() {
+		defer func() { assert.Equal(t, "boom", recover()) }()
+		_ = s.Tx(ctx, func(q *db.Queries) error {
+			if _, err := q.NextRevision(ctx); err != nil {
+				return err
+			}
+			panic("boom")
+		})
+	}()
+
+	// With the transaction still open, this would wait forever for the only
+	// writer connection.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, s.Tx(ctx, func(q *db.Queries) error {
+		rev, err := q.NextRevision(ctx)
+		assert.Equal(t, int64(1), rev, "the panicking transaction was rolled back")
+		return err
+	}))
+}
+
 func TestReadersCantWrite(t *testing.T) {
 	s := open(t, t.TempDir(), Options{})
 	_, err := s.reader.Exec("UPDATE counters SET value = 7 WHERE name = 'revision'")

@@ -212,8 +212,15 @@ func (s *Store) migrate(ctx context.Context) error {
 
 func (s *Store) backupBeforeMigrating(ctx context.Context, version int64) (string, error) {
 	dir := filepath.Join(s.dir, BackupDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return "", err
+		}
+		// The backup must survive a power cut right after the migration, so
+		// the new directory's entry is made durable too.
+		if err := syncDir(s.dir); err != nil {
+			return "", err
+		}
 	}
 	path := filepath.Join(dir, fmt.Sprintf("before-migration-%d-%s.db", version, s.now().UTC().Format("20060102T150405Z")))
 	return path, BackupFile(ctx, s.dir, path)
@@ -258,8 +265,11 @@ func (s *Store) Tx(ctx context.Context, fn func(q *db.Queries) error) error {
 	if err != nil {
 		return fmt.Errorf("failed to begin a transaction: %w", err)
 	}
+	// Releases the only writer connection even if fn panics; after Commit it
+	// does nothing.
+	defer func() { _ = tx.Rollback() }()
 	if err := fn(db.New(tx)); err != nil {
-		if rerr := tx.Rollback(); rerr != nil {
+		if rerr := tx.Rollback(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) {
 			return errors.Join(err, fmt.Errorf("failed to roll back: %w", rerr))
 		}
 		return err
@@ -327,9 +337,30 @@ func vacuumInto(ctx context.Context, conn *sql.DB, path string) error {
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		return err
 	}
+	// VACUUM INTO doesn't promise the copy is on disk: sync it, then its
+	// directory entry, before saying it's done.
+	if err := syncFile(tmp); err != nil {
+		return err
+	}
 	// Link fails if path appeared meanwhile, rather than replacing it.
 	if err := os.Link(tmp, path); err != nil {
 		return fmt.Errorf("failed to write the backup: %w", err)
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+func syncFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+func syncDir(dir string) error {
+	if err := syncFile(dir); err != nil {
+		return fmt.Errorf("failed to sync %s: %w", dir, err)
 	}
 	return nil
 }
