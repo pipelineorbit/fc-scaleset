@@ -50,6 +50,7 @@ type fakeController struct {
 	reports map[string][]agentapi.Status
 	// failNext answers the next requests to a path with this error.
 	failNext map[string][]fakeError
+	seen     map[string][]time.Time
 }
 
 type fakeRunner struct {
@@ -58,8 +59,9 @@ type fakeRunner struct {
 }
 
 type fakeError struct {
-	status int
-	code   string
+	status     int
+	code       string
+	retryAfter time.Duration
 }
 
 type fakeJoinToken struct {
@@ -87,7 +89,7 @@ func newFakeController(t *testing.T) *fakeController {
 		t: t, ca: ca, instance: "c1",
 		joinTokens: map[string]*fakeJoinToken{}, servers: map[string]*fakeServer{},
 		runners: map[string]*fakeRunner{}, changed: make(chan struct{}),
-		reports: map[string][]agentapi.Status{}, failNext: map[string][]fakeError{},
+		reports: map[string][]agentapi.Status{}, failNext: map[string][]fakeError{}, seen: map[string][]time.Time{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+agentapi.PathJoin, f.join)
@@ -259,9 +261,20 @@ func (f *fakeController) restart(instance string) {
 }
 
 func (f *fakeController) fail(path string, status int, code string) {
+	f.failAfter(path, status, code, 0)
+}
+
+func (f *fakeController) failAfter(path string, status int, code string, retryAfter time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.failNext[path] = append(f.failNext[path], fakeError{status, code})
+	f.failNext[path] = append(f.failNext[path], fakeError{status, code, retryAfter})
+}
+
+// requests is when each request to a path arrived.
+func (f *fakeController) requests(path string) []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.seen[path])
 }
 
 // lastReport is the last report accepted from a server.
@@ -284,9 +297,10 @@ func (f *fakeController) allReports(serverID string) []agentapi.Status {
 // authLocked checks a request's server token and run, as every request
 // after connect is checked, and answers the error itself.
 func (f *fakeController) authLocked(w http.ResponseWriter, r *http.Request) *fakeServer {
+	f.seen[r.URL.Path] = append(f.seen[r.URL.Path], time.Now())
 	if errs := f.failNext[r.URL.Path]; len(errs) > 0 {
 		f.failNext[r.URL.Path] = errs[1:]
-		agentapi.WriteError(w, errs[0].status, errs[0].code, "test", 0)
+		agentapi.WriteError(w, errs[0].status, errs[0].code, "test", errs[0].retryAfter)
 		return nil
 	}
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")

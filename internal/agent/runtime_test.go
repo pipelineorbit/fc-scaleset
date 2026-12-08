@@ -62,6 +62,10 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec VMSpec) (VM, error) {
 		select {
 		case <-block:
 		case <-ctx.Done():
+			l.mu.Lock()
+			l.active--
+			l.mu.Unlock()
+			return nil, ctx.Err()
 		}
 	}
 	l.mu.Lock()
@@ -169,6 +173,7 @@ func start(t *testing.T, alloc Resources, configure ...func(*runtime)) *harness 
 	}
 	r := a.newRuntime(s, h.launcher, h.host)
 	r.reconcileEvery = 10 * time.Millisecond
+	r.emptyWait = 20 * time.Millisecond
 	r.pollWait = 200 * time.Millisecond
 	r.minReportGap = 0
 	for _, c := range configure {
@@ -534,4 +539,62 @@ func TestSnapshotKeepsDiagnosticsInBudget(t *testing.T) {
 	st, tails := r.snapshot()
 	assert.Len(t, st.MicroVMs, 20, "microVMs are never left out to make room")
 	assert.Len(t, tails, agentapi.MaxDiagnosticsBytes/agentapi.MaxConsoleTailBytes)
+}
+
+func TestAStopDuringBootCancelsTheLaunch(t *testing.T) {
+	h := start(t, roomy)
+	block := make(chan struct{})
+	h.launcher.mu.Lock()
+	h.launcher.block = block
+	h.launcher.mu.Unlock()
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.reportedAs("fc-1", agentapi.VMBooting)
+	h.f.update("fc-1", func(a *agentapi.Assignment) { a.Desired = agentapi.DesiredStopped; a.Phase = agentapi.PhaseStopping })
+	h.reportedAs("fc-1", agentapi.VMFailed)
+	assert.Equal(t, "stopped before it booted", h.vmState("fc-1").Error)
+	assert.Nil(t, h.launcher.vm("fc-1"), "the launch was cancelled")
+	close(block)
+}
+
+func TestTheWatchWaitsAsTheControllerSays(t *testing.T) {
+	h := start(t, roomy)
+	h.eventually("watching", func() bool { return len(h.f.requests(agentapi.PathAssignments)) > 1 })
+	h.f.failAfter(agentapi.PathAssignments, 429, agentapi.CodeTooManyRequests, 2*time.Second)
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.reportedAs("fc-1", agentapi.VMRunning)
+	reqs := h.f.requests(agentapi.PathAssignments)
+	for i := 1; i < len(reqs); i++ {
+		if reqs[i].Sub(reqs[i-1]) >= 2*time.Second {
+			return
+		}
+	}
+	t.Fatalf("no gap of 2 seconds after the 429 between %d requests", len(reqs))
+}
+
+func TestReportsWaitAsTheControllerSays(t *testing.T) {
+	h := start(t, roomy)
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.reportedAs("fc-1", agentapi.VMRunning)
+	h.f.failAfter(agentapi.PathStatus, 429, agentapi.CodeTooManyRequests, 2*time.Second)
+	h.eventually("the 429", func() bool {
+		h.f.mu.Lock()
+		defer h.f.mu.Unlock()
+		return len(h.f.failNext[agentapi.PathStatus]) == 0
+	})
+	refused := time.Now()
+	// A change right after doesn't hurry the next report.
+	h.launcher.vm("fc-1").end(agentapi.ExitGuestReboot)
+	h.reportedAs("fc-1", agentapi.VMExited)
+	reqs := h.f.requests(agentapi.PathStatus)
+	assert.GreaterOrEqual(t, reqs[len(reqs)-1].Sub(refused), 1900*time.Millisecond)
+}
+
+func TestAnEmptyControllerIsntPolledInALoop(t *testing.T) {
+	h := start(t, roomy, func(r *runtime) { r.emptyWait = 200 * time.Millisecond })
+	time.Sleep(time.Second)
+	n := len(h.f.requests(agentapi.PathAssignments))
+	assert.LessOrEqual(t, n, 7, "about one full list every 200ms at revision 0, not a busy loop")
+	assert.GreaterOrEqual(t, n, 2)
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.reportedAs("fc-1", agentapi.VMRunning)
 }

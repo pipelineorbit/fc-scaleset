@@ -19,7 +19,9 @@ import (
 const (
 	reconcileInterval = 5 * time.Second
 	pollWait          = 50 * time.Second
-	minReportGap      = time.Second
+	// emptyControllerWait paces full lists from a controller at revision 0.
+	emptyControllerWait = 5 * time.Second
+	minReportGap        = time.Second
 	// shutdownTimeout bounds stopping every microVM when the agent stops.
 	shutdownTimeout = 60 * time.Second
 	// lastReportTimeout bounds the last report.
@@ -36,6 +38,7 @@ type runtime struct {
 	logger   *slog.Logger
 
 	// Tests shorten these.
+	emptyWait      time.Duration
 	reconcileEvery time.Duration
 	pollWait       time.Duration
 	minReportGap   time.Duration
@@ -79,7 +82,10 @@ type vm struct {
 	// wantStopped: the controller wants it stopped, or no longer assigns it.
 	wantStopped bool
 	// started is set once a launch begins; a runner boots at most once.
-	started       bool
+	started bool
+	// cancelLaunch ends a launch in progress; cancelReason says why.
+	cancelLaunch  context.CancelFunc
+	cancelReason  string
 	handle        VM
 	stopRequested bool
 	tail          string
@@ -99,6 +105,7 @@ func (a *Agent) newRuntime(s *Session, launcher Launcher, host HostView) *runtim
 		launcher:       launcher,
 		host:           host,
 		logger:         a.logger,
+		emptyWait:      emptyControllerWait,
 		reconcileEvery: reconcileInterval,
 		pollWait:       pollWait,
 		minReportGap:   minReportGap,
@@ -167,13 +174,27 @@ func (r *runtime) watch(ctx context.Context) error {
 			if err := r.handleError(ctx, "watch", err); err != nil {
 				return err
 			}
-			if err := r.agent.sleep(ctx, agentapi.Backoff(attempt, r.agent.jitter())); err != nil {
+			wait := agentapi.Backoff(attempt, r.agent.jitter())
+			var apiErr *agentapi.Error
+			if errors.As(err, &apiErr) {
+				wait = max(wait, apiErr.RetryAfter)
+			}
+			if err := r.agent.sleep(ctx, wait); err != nil {
 				return nil
 			}
 			attempt++
 			continue
 		}
 		attempt = 0
+		// Revisions start at 1, so a full list at 0 is from a controller
+		// with nothing yet: asking again at once would be a busy loop.
+		if a.Full && a.Revision == 0 {
+			r.apply(a, controller)
+			if err := r.agent.sleep(ctx, r.emptyWait); err != nil {
+				return nil
+			}
+			continue
+		}
 		// A new controller instance may have restarted from a backup: apply
 		// nothing from it until its full list.
 		if controller != observed && !a.Full {
@@ -376,8 +397,17 @@ func (r *runtime) reconcile(ctx context.Context) {
 				continue
 			}
 			v.started = true
+			launchCtx, cancel := context.WithCancel(ctx)
+			v.cancelLaunch = cancel
 			r.microVMs.Add(1)
-			go r.launch(ctx, v)
+			go r.launch(launchCtx, v)
+		case v.state == agentapi.VMBooting && v.cancelReason == "" && (v.wantStopped || passed):
+			// Booting still, which can take a while: stop it there.
+			v.cancelReason = "stopped before it booted"
+			if passed {
+				v.cancelReason = "its stop time passed before it booted"
+			}
+			v.cancelLaunch()
 		case v.state == agentapi.VMRunning && !v.stopRequested && (v.wantStopped || passed):
 			v.stopRequested = true
 			v.state, v.since = agentapi.VMStopping, now
@@ -405,7 +435,18 @@ func (r *runtime) launch(ctx context.Context, v *vm) {
 	h, err := r.launcher.Launch(ctx, spec)
 	<-r.launches
 	r.mu.Lock()
+	v.cancelLaunch()
+	if err == nil && v.cancelReason != "" {
+		// The launch finished as it was cancelled: stop what it booted.
+		r.mu.Unlock()
+		_ = h.Stop(context.WithoutCancel(ctx))
+		r.mu.Lock()
+		err = errors.New(v.cancelReason)
+	}
 	if err != nil {
+		if v.cancelReason != "" {
+			err = errors.New(v.cancelReason)
+		}
 		v.state, v.since = agentapi.VMFailed, time.Now()
 		v.err = sanitize(err.Error(), agentapi.MaxErrorBytes)
 		var t interface{ ConsoleTail() string }
@@ -503,7 +544,7 @@ func (r *runtime) shutdown() {
 func (r *runtime) reportLoop(ctx context.Context) error {
 	t := time.NewTimer(0)
 	defer t.Stop()
-	var last time.Time
+	var last, notBefore time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -511,8 +552,10 @@ func (r *runtime) reportLoop(ctx context.Context) error {
 		case <-t.C:
 		case <-r.reportWake:
 		}
-		// Within a second of a change, but at most one report a second.
-		if gap := r.minReportGap - time.Since(last); gap > 0 {
+		// Within a second of a change, but at most one report a second, and
+		// never before the controller's Retry-After: changes meanwhile go in
+		// the report after it.
+		if gap := max(r.minReportGap-time.Since(last), time.Until(notBefore)); gap > 0 {
 			if err := r.agent.sleep(ctx, gap); err != nil {
 				return nil
 			}
@@ -527,8 +570,9 @@ func (r *runtime) reportLoop(ctx context.Context) error {
 				return err
 			}
 			var apiErr *agentapi.Error
-			if errors.As(err, &apiErr) {
+			if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
 				next = max(next, apiErr.RetryAfter)
+				notBefore = time.Now().Add(apiErr.RetryAfter)
 			}
 		}
 		if !t.Stop() {
