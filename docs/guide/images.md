@@ -35,8 +35,11 @@ The artifact type, `application/vnd.pipelineorbit.firecracker.image.v1`, says
 which version of the contract the image meets. The kernel and root file system
 layers each declare their size uncompressed in the annotation
 `vnd.pipelineorbit.firecracker.uncompressed-size`. fc-scaleset refuses an
-image without it, and stops a layer that decompresses to more than it
-declares, so an image can't fill a server's disk.
+image without it, or whose compressed layers are bigger than their declared
+sizes can explain, and stops a layer that decompresses to more than it
+declares. That bounds what a pull writes to what the image says up front,
+which may still be large (a root file system may declare up to 16 TiB), so
+make sure the disk has room for the images you pull.
 
 You rarely build this by hand: `fc-scaleset image push` and fc-runner-images'
 `build.sh push` both make it from a directory.
