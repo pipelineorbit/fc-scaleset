@@ -17,7 +17,7 @@ come before everything else.
 - **What runs today** is a single service, one scale set per process: the
   root `*.go` files, `internal/` and `host/`. [README.md](README.md) and
   [host/README.md](host/README.md) describe it.
-- **[docs/design](docs/README.md)** proposes splitting it into a controller
+- **[docs/design](docs/design/index.md)** proposes splitting it into a controller
   and agents. It isn't implemented: never describe it as current behavior.
   Code for it follows the build order in
   [11-migration-and-plan.md](docs/design/11-migration-and-plan.md#build-order),
@@ -38,7 +38,7 @@ come before everything else.
 | `internal/image` | Pulling OCI artifacts, preparing root file systems |
 | `host/` | Server setup, the guests' firewall (`network-up`) and its test, the systemd unit |
 | `versions.env` | Pinned versions and SHA-256 hashes of downloads |
-| `docs/design/` | The proposed design |
+| `docs/` | The documentation site (VitePress): `guide/`, `design/` (the proposed design), `.vitepress/` |
 | `docs/diagrams/` | SVGs generated from `docs/diagrams/src/diagrams/*.mjs` |
 
 ## Commands
@@ -56,8 +56,10 @@ actionlint
 - After changing `host/network-up`: `sudo host/test-network-up.sh` (Linux,
   root, nftables). It works in network namespaces and leaves the machine's
   network alone.
-- After changing a diagram's `.mjs`: `cd docs/diagrams/src && npm ci && npm run build`,
+- After changing a diagram's `.mjs`: `cd docs && npm ci && npm run diagrams`,
   then commit the `.mjs` and `.svg` together. Never edit an SVG by hand.
+- After changing anything in `docs/`: `cd docs && npm run build`, which fails
+  on dead links. The site is published from `main` to GitHub Pages.
 - Don't run `host/setup.sh`, `host/network-up`, `fc-scaleset run` or
   `fc-scaleset smoke` unless asked: they need root and KVM, and change the
   machine's packages, firewall and routing. CI runs them.

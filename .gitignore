@@ -6,3 +6,6 @@ node_modules/
 # Personal AI agent settings and instructions.
 CLAUDE.local.md
 .claude/settings.local.json
+# The docs site build.
+docs/.vitepress/dist/
+docs/.vitepress/cache/

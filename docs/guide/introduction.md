@@ -1,0 +1,48 @@
+# Introduction
+
+fc-scaleset runs GitHub Actions jobs on your own servers, each job in a fresh
+[Firecracker](https://firecracker-microvm.github.io/) microVM that's thrown
+away afterwards, the way GitHub-hosted runners behave. It talks to GitHub
+through the [runner scale set API](https://github.com/actions/scaleset): it
+listens for jobs, registers one ephemeral runner per job, and boots a microVM
+for each.
+
+![The controller, the servers and GitHub](../diagrams/architecture.svg)
+
+## Why microVMs
+
+Self-hosted runners usually run jobs on a long-lived machine or in containers
+that share the host's kernel. A job can then leave things behind for the
+next one, or reach the host. A microVM gives each job:
+
+- **Its own kernel**, so a job with root (jobs get passwordless `sudo`, as on
+  GitHub-hosted runners) is still contained.
+- **A clean disk**: a copy of the image's root file system, deleted with the
+  microVM.
+- **Its own network slot**, behind firewall rules that keep it away from the
+  host, other jobs and your private network.
+- **Docker inside the guest**, so container actions and `services:` work as on
+  GitHub-hosted runners, without a shared Docker daemon.
+
+Firecracker boots a microVM in well under a second, so the cost is mostly the
+copy of the root file system and the runner's own start-up.
+
+## Where the project is
+
+::: warning Work in progress
+fc-scaleset is being rebuilt from a single service, which runs one scale set
+on one server, into a **controller** that runs many scale sets and **agents**
+that run the microVMs on many servers. The [design](/design/) describes the
+new version, and the [roadmap](./roadmap) shows how far it's got. Until it's
+done, the [README](../../README.md) describes the single service you can run
+today.
+:::
+
+## Read on
+
+- [Concepts](./concepts): scale sets, runners, servers, the controller and
+  agents, and how a job flows through them.
+- [The design](/design/): the controller, agents, protocol, storage, UI,
+  failures and security in detail.
+- [Runner images](/design/09-runner-images): the contract any guest image
+  meets.

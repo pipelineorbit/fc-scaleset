@@ -1,0 +1,36 @@
+/* Colors from the diagrams: Firecracker orange, microVM teal. */
+:root {
+  --vp-c-brand-1: #c2410c;
+  --vp-c-brand-2: #ea580c;
+  --vp-c-brand-3: #f97316;
+  --vp-c-brand-soft: rgba(234, 88, 12, 0.14);
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #ea580c 30%, #0c8599);
+  --vp-home-hero-image-background-image: linear-gradient(-45deg, #ffd8a8 50%, #c3fae8 50%);
+  --vp-home-hero-image-filter: blur(56px);
+}
+
+.dark {
+  --vp-c-brand-1: #fb923c;
+  --vp-c-brand-2: #f97316;
+  --vp-c-brand-3: #ea580c;
+}
+
+/* The diagrams carry their own paper background, so they read the same in dark mode. */
+.vp-doc img[src*='diagrams/'] {
+  display: block;
+  margin: 1.5rem auto;
+  border-radius: 14px;
+  box-shadow: 0 2px 18px rgba(0, 0, 0, 0.08);
+}
+
+.vp-doc img[src*='screenshots/'] {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.12);
+}
+
+.vp-doc table {
+  display: table;
+  width: 100%;
+}

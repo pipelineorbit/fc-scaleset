@@ -21,7 +21,7 @@ works with `--image`.
 
 > Status: early. It runs one scale set per process on one server, keeps its
 > state in memory (plus a small journal for cleanup after a crash) and has no
-> UI. Test it with private repositories first. A [design](docs/README.md) for a
+> UI. Test it with private repositories first. A [design](https://pipelineorbit.github.io/fc-scaleset/design/) for a
 > controller that runs many scale sets on many servers is proposed.
 
 ```mermaid
@@ -278,4 +278,4 @@ network namespaces; it needs root but leaves the machine's own network alone.
 | [internal/image](internal/image) | Pulling OCI artifacts, preparing root file systems |
 | [host](host) | Server setup, networking, systemd unit |
 | [versions.env](versions.env) | The Firecracker release `host/setup.sh` installs, and its SHA-256 |
-| [docs](docs/README.md) | The proposed design for a controller and agents |
+| [docs](docs/README.md) | The [documentation site](https://pipelineorbit.github.io/fc-scaleset/), with the proposed design for a controller and agents |

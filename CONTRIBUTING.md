@@ -15,7 +15,7 @@ welcome. This page says how to get a change in. AI coding agents also follow
 - **Features and larger changes**: open an issue first, so we can agree on
   the approach before you spend time on it. Small fixes can go straight to a
   pull request.
-- **The design** in [docs/design](docs/README.md) is a proposal for a
+- **The design** in [docs/design](docs/design/index.md) is a proposal for a
   controller and agents, not what the code does today. Issues and pull
   requests on it are welcome. Code for it follows the build order in the
   [plan](docs/design/11-migration-and-plan.md#build-order), a step at a time.
@@ -68,6 +68,9 @@ image in a microVM (the `smoke` job).
 - **Versions** are pinned in [versions.env](versions.env), with the SHA-256
   of anything downloaded, and Renovate proposes updates. Never verify a
   download against a checksum fetched from the same place.
+- **Docs** are a [VitePress](https://vitepress.dev) site in `docs/`, published
+  to <https://pipelineorbit.github.io/fc-scaleset/>. Preview it with
+  `cd docs && npm ci && npm run dev`; `npm run build` fails on dead links.
 - **Diagrams** are drawn by code: edit `docs/diagrams/src/diagrams/<name>.mjs`,
   rebuild as [its README](docs/diagrams/src/README.md) says, and commit the
   `.mjs` and the `.svg` together.
