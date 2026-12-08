@@ -16,6 +16,17 @@
   --vp-c-brand-3: #ea580c;
 }
 
+/* White text on the brand buttons needs at least 4.5:1, in both themes. */
+:root,
+.dark {
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-bg: #c2410c;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-hover-bg: #9a3412;
+  --vp-button-brand-active-text: #ffffff;
+  --vp-button-brand-active-bg: #7c2d12;
+}
+
 /* The diagrams carry their own paper background, so they read the same in dark mode. */
 .vp-doc img[src*='diagrams/'] {
   display: block;

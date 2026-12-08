@@ -46,8 +46,10 @@ jobs:
       - name: Diagrams match their sources
         run: |
           npm run diagrams
-          if ! git diff --quiet -- diagrams; then
-            git diff --stat -- diagrams
+          # --porcelain also lists new SVGs whose sources were committed
+          # without them.
+          if [[ -n $(git status --porcelain -- diagrams) ]]; then
+            git status --short -- diagrams
             echo "::error::docs/diagrams/*.svg don't match their sources: run 'npm run diagrams' in docs/ and commit the result"
             exit 1
           fi

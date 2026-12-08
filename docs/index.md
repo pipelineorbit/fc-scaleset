@@ -25,17 +25,21 @@ features:
     details: Each job runs in its own Firecracker microVM under jailer, with a copy of the root file system, its own UID and its own network slot, like GitHub-hosted runners.
   - icon: 🧭
     title: One controller, many servers
-    details: The controller runs every scale set and places runners where there's room. Agents on your servers connect out to it; servers need no open ports.
+    details: "Coming: the controller runs every scale set and places runners where there's room. Agents on your servers connect out to it; servers need no open ports."
+    link: /guide/roadmap
+    linkText: See the roadmap
   - icon: 🛡️
     title: Isolation first
-    details: Guests reach the internet through NAT only. They can't reach the host, each other, private addresses or the controller, or send from another address.
+    details: Guests reach the internet through NAT only. They can't reach the host, each other or private addresses, or send from another address.
   - icon: 🏢
     title: Any GitHub
-    details: github.com, GHE.com or GitHub Enterprise Server, decided by each scale set's URL. GitHub Apps or personal access tokens.
+    details: github.com, GHE.com or GitHub Enterprise Server, decided by the scale set's URL, with a GitHub App or a personal access token.
   - icon: 📦
     title: Bring your own image
     details: Any OCI artifact that meets the runner contract boots. Start from the stock Ubuntu images or build your own.
   - icon: 📈
     title: See what runs where
-    details: An optional web UI shows servers, scale sets, runners and jobs, with health, history and Prometheus metrics.
+    details: "Coming: an optional web UI that shows servers, scale sets, runners and jobs, with health, history and Prometheus metrics."
+    link: /guide/roadmap
+    linkText: See the roadmap
 ---
