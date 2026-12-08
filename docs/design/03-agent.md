@@ -40,7 +40,7 @@ reserved:                   # kept back for the host
   memoryMiB: 4096
   vcpus: 0
 cpuOvercommit: 1.0          # allocatable vCPUs = cores x this - reserved
-diskOvercommit: 1.0         # allocatable disk = (file system - headroom - images) x this
+diskOvercommit: 1.0         # allocatable disk = (file system - headroom - images) x this; headroom is 10 GiB or 5%, whichever is more
 maxMicroVMs: 0              # 0: as many as fit
 maxParallelLaunches: 4      # root file system copies compete for the disk on ext4
 firecracker:                # optional: use these instead of installing the pinned release
@@ -252,8 +252,9 @@ server has ready, with the disk sizes to prepare. For each, the agent pulls the 
 digest (today's `image.Store`), and prepares a copy of the root file system
 grown to each disk size. It reports every image as `pulling`, `ready` or
 `failed` (with the error), and deletes images that no longer appear in the
-list and that no microVM uses. A failed pull is retried with backoff. The
-scheduler only uses images reported `ready`.
+list and that no microVM uses. A failed pull is retried with backoff: after a
+minute, then two, doubling up to 30. The scheduler only uses images reported
+`ready`.
 
 - **Unprivileged preparation.** `e2fsck` and `resize2fs` parse the image's
   file system, which comes from a registry. The agent runs them, and the copy
@@ -397,8 +398,8 @@ one to copy ([Controller](02-controller.md#installing-and-upgrading)). The unit
 keeps today's settings: `KillMode=mixed`, so `SIGTERM` reaches only the agent,
 which stops its microVMs in order; `TimeoutStopSec=90`;
 `Restart=on-failure`; and a high `LimitNOFILE`. Its `RestartPreventExitStatus`
-lists the exit statuses for `identity_revoked` and `run_superseded`, which
-need a person rather than a restart.
+lists the exit statuses for `identity_revoked` (3) and `run_superseded`
+(4), which need a person rather than a restart.
 
 ## Commands that stay
 

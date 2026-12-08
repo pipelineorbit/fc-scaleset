@@ -72,7 +72,10 @@ export default defineConfig({
         },
         {
           text: 'Using it',
-          items: [{ text: 'Runner images', link: '/guide/images' }],
+          items: [
+            { text: 'Runner images', link: '/guide/images' },
+            { text: 'The agent (preview)', link: '/guide/agent' },
+          ],
         },
         {
           text: 'Project',

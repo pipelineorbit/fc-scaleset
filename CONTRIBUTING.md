@@ -53,7 +53,20 @@ If you change `host/network-up`, also run `sudo host/test-network-up.sh` on
 Linux with nftables; if you change the agent's rules
 (`internal/agent/netrules.go`), build the binary and run
 `sudo host/test-network-up.sh --agent ./fc-scaleset`. Both check the guests'
-isolation in network namespaces and leave the machine's own network alone. CI also boots the published guest
+isolation in network namespaces and leave the machine's own network alone.
+
+The agent has a manual test that CI never builds: the real agent, with
+KVM, Firecracker, a published image and a real runner, against the fake
+controller its tests use. It needs a Linux server you can use as root, the
+`fcs-image` user, and a JIT config for a runner, which is a secret: pass it
+in the environment, never on a command line.
+
+```sh
+GOOS=linux GOARCH=amd64 go test -c -tags manual -o agent.test ./internal/agent
+sudo FCS_TEST_JITCONFIG=... FCS_TEST_IMAGE=ghcr.io/...@sha256:... \
+  FCS_TEST_FIRECRACKER_SHA256=<FIRECRACKER_SHA256 from versions.env> \
+  ./agent.test -test.run TestServeOnARealServer -test.v
+``` CI also boots the published guest
 image in a microVM (the `smoke` job).
 
 ## Making a change
