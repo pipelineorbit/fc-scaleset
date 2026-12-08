@@ -1,8 +1,9 @@
 /* Colors from the diagrams: Firecracker orange, microVM teal. */
 :root {
+  /* Text colors: links (1) and hovered links (2) need 4.5:1 on white. */
   --vp-c-brand-1: #c2410c;
-  --vp-c-brand-2: #ea580c;
-  --vp-c-brand-3: #f97316;
+  --vp-c-brand-2: #9a3412;
+  --vp-c-brand-3: #c2410c;
   --vp-c-brand-soft: rgba(234, 88, 12, 0.14);
   --vp-home-hero-name-color: transparent;
   --vp-home-hero-name-background: linear-gradient(120deg, #ea580c 30%, #0c8599);
@@ -39,9 +40,4 @@
   border: 1px solid var(--vp-c-divider);
   border-radius: 10px;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.12);
-}
-
-.vp-doc table {
-  display: table;
-  width: 100%;
 }
