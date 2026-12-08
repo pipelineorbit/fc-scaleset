@@ -130,6 +130,9 @@ func ParseCA(certPEM, keyPEM []byte) (*CA, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse the CA key: %w", err)
 	}
+	if !cert.IsCA || !cert.BasicConstraintsValid || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return nil, errors.New("the CA certificate isn't a CA that can sign certificates")
+	}
 	if !key.PublicKey.Equal(cert.PublicKey) {
 		return nil, errors.New("the CA key doesn't match its certificate")
 	}

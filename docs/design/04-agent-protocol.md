@@ -391,6 +391,7 @@ might return, is retried like a network error.
 | `409 reconnect_required` | Sends connect again with the same run. Nothing is stopped. |
 | `413` | Sends its next report without diagnostics. |
 | `429` | Waits as `Retry-After` says. |
+| `403 join_refused` or `409 name_taken` on join | The join token is unknown, expired or used up, or another server has the name. The agent exits with the error; a retry can't fix either ([Joining](#joining)). |
 | `426 version_unsupported` on connect | The controller doesn't support this agent's version; the message says which ones it does. The agent retries every minute, so upgrading either side fixes it. |
 
 Timeouts: the agent's HTTP client allows 70 seconds for a long poll and 15 for

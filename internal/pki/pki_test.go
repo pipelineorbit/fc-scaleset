@@ -1,7 +1,9 @@
 package pki
 
 import (
+	"crypto/ecdsa"
 	"crypto/x509"
+	"encoding/pem"
 	"testing"
 	"time"
 
@@ -52,4 +54,15 @@ func TestParseCA(t *testing.T) {
 	assert.ErrorContains(t, err, "doesn't match")
 	_, err = ParseCA([]byte("junk"), keyPEM)
 	assert.Error(t, err)
+
+	// A serving certificate and its key aren't a CA.
+	leaf, err := ca.Issue([]string{"ctl"}, now, time.Hour)
+	require.NoError(t, err)
+	leafKey, err := x509.MarshalECPrivateKey(leaf.PrivateKey.(*ecdsa.PrivateKey))
+	require.NoError(t, err)
+	_, err = ParseCA(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Leaf.Raw}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafKey}),
+	)
+	assert.ErrorContains(t, err, "isn't a CA")
 }

@@ -206,16 +206,16 @@ func Backoff(attempt int, jitter float64) time.Duration {
 	return d - time.Duration(float64(d)*0.2*jitter)
 }
 
-// Retryable reports whether the agent should try a request again later: any
-// error but a fatal one, an unsupported version (retried every minute), or a
-// controller refusal of a join.
+// Retryable reports whether the agent should try a request again later:
+// anything but a fatal error or a refused join. A code the protocol doesn't
+// list, which a proxy could send, is retried.
 func Retryable(err error) bool {
 	var e *Error
 	if !errors.As(err, &e) {
 		return true
 	}
 	switch e.Code {
-	case CodeIdentityRevoked, CodeRunSuperseded, CodeJoinRefused, CodeNameTaken, CodeBadRequest:
+	case CodeIdentityRevoked, CodeRunSuperseded, CodeJoinRefused, CodeNameTaken:
 		return false
 	}
 	return true

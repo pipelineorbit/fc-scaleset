@@ -181,6 +181,8 @@ func TestClientErrors(t *testing.T) {
 		})
 	}
 	assert.True(t, Retryable(errors.New("connection refused")), "network errors are retried")
+	assert.True(t, Retryable(&Error{Status: 400, Code: CodeBadRequest}), "a proxy could send any code")
+	assert.False(t, Retryable(&Error{Status: 403, Code: CodeJoinRefused}))
 }
 
 func TestPEMPool(t *testing.T) {
