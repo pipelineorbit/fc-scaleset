@@ -116,10 +116,14 @@ CREATE TABLE jobs (
   queued_at          INTEGER,
   runner_assigned_at INTEGER,
   finished_at        INTEGER,
+  -- When the controller first heard of the job, whichever message came
+  -- first: lists and retention go by it, since GitHub's times may be missing.
+  seen_at            INTEGER NOT NULL,
   PRIMARY KEY (scale_set, runner_request_id)
 ) STRICT;
-CREATE INDEX jobs_scale_set_queued ON jobs (scale_set, queued_at);
-CREATE INDEX jobs_repository_queued ON jobs (repository, queued_at);
+CREATE INDEX jobs_seen ON jobs (seen_at);
+CREATE INDEX jobs_scale_set_seen ON jobs (scale_set, seen_at);
+CREATE INDEX jobs_repository_seen ON jobs (repository, seen_at);
 CREATE INDEX jobs_runner ON jobs (runner_name);
 
 -- What happened, for the UI. IDs are ULIDs, so they sort by time.

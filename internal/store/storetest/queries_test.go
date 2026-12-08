@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -189,11 +190,11 @@ func TestRunnerLifecycle(t *testing.T) {
 	assert.Greater(t, r.Revision, assigned, "every change agents see takes a new revision")
 
 	assert.Equal(t, int64(1), f.busy("fc-1"))
-	assert.Equal(t, int64(1), f.stop("fc-1", "completed"))
+	assert.Equal(t, int64(1), f.stop("fc-1", "operator"))
 	r = f.runner("fc-1")
 	assert.Equal(t, "stopping", r.Phase)
 	assert.Equal(t, "stopped", r.Desired)
-	assert.Equal(t, "completed", r.EndReason)
+	assert.Equal(t, "operator", r.EndReason)
 
 	assert.Zero(t, f.terminate("fc-1"), "its microVM is still there")
 	assert.Equal(t, int64(1), f.vmGone("fc-1"))
@@ -207,6 +208,42 @@ func TestRunnerLifecycle(t *testing.T) {
 	for name, at := range map[string]*int64{"registering": r.RegisteringAt, "starting": r.StartingAt, "idle": r.IdleAt, "busy": r.BusyAt, "stopping": r.StoppingAt, "terminated": r.TerminatedAt} {
 		assert.NotNil(t, at, name)
 	}
+}
+
+func TestJobCompletedGivesTheGuestTimeToExit(t *testing.T) {
+	f := newFixture(t)
+	f.addServer("s1")
+	f.addRunner("fc-1", 2)
+	f.place("fc-1", "s1")
+	require.Equal(t, int64(1), f.busy("fc-1"))
+	before := f.runner("fc-1").Revision
+
+	complete := func(stopAt int64) int64 {
+		return f.rows(func(q *db.Queries, rev int64) (int64, error) {
+			return q.CompleteRunner(f.ctx, db.CompleteRunnerParams{StopAt: stopAt, Now: f.ms(), Revision: rev, Name: "fc-1"})
+		})
+	}
+	require.Equal(t, int64(1), complete(f.ms()+30_000))
+	r := f.runner("fc-1")
+	assert.Equal(t, "stopping", r.Phase)
+	assert.Equal(t, "running", r.Desired, "the agent doesn't stop it before its stop time")
+	assert.Equal(t, "removed", r.Registration)
+	assert.Equal(t, "completed", r.EndReason)
+	assert.Equal(t, f.ms()+30_000, *r.StopAt, "30 seconds, sooner than its lifetime")
+	assert.Greater(t, r.Revision, before, "agents see the new stop time")
+	assert.Zero(t, complete(f.ms()+10_000), "a repeated JobCompleted changes nothing")
+
+	// A stop time that's already sooner stands.
+	f.addRunner("fc-2", 2)
+	f.place("fc-2", "s1")
+	f.write(func(q *db.Queries) error {
+		_, err := q.SetStopAt(f.ctx, db.SetStopAtParams{StopAt: f.ms() + 5_000, Revision: f.runner("fc-2").Revision, Name: "fc-2"})
+		return err
+	})
+	require.Equal(t, int64(1), f.rows(func(q *db.Queries, rev int64) (int64, error) {
+		return q.CompleteRunner(f.ctx, db.CompleteRunnerParams{StopAt: f.ms() + 30_000, Now: f.ms(), Revision: rev, Name: "fc-2"})
+	}))
+	assert.Equal(t, f.ms()+5_000, *f.runner("fc-2").StopAt)
 }
 
 func TestPhasesOnlyMoveForward(t *testing.T) {
@@ -612,9 +649,11 @@ func TestScaleSets(t *testing.T) {
 func TestJobMessagesMergeInAnyOrder(t *testing.T) {
 	f := newFixture(t)
 	upsert := func(p db.UpsertJobParams) {
-		p.ScaleSet, p.RunnerRequestID = "linux", 9
+		p.ScaleSet, p.RunnerRequestID, p.Now = "linux", 9, f.ms()
 		f.write(func(q *db.Queries) error { return q.UpsertJob(f.ctx, p) })
+		f.advance(time.Second)
 	}
+	first := f.ms()
 	// JobCompleted arrives first, then JobAvailable, then JobStarted.
 	upsert(db.UpsertJobParams{Result: "succeeded", RunnerName: "fc-1", FinishedAt: ptr(f.ms() + 3000)})
 	upsert(db.UpsertJobParams{JobID: "j", Repository: "acme/app", WorkflowRef: "acme/app/.github/workflows/ci.yml@refs/heads/main", JobDisplayName: "build", EventName: "push", RunURL: "https://github.com/acme/app/actions/runs/1", QueuedAt: ptr(f.ms())})
@@ -626,19 +665,60 @@ func TestJobMessagesMergeInAnyOrder(t *testing.T) {
 	assert.Equal(t, "acme/app", j.Repository)
 	assert.Equal(t, "https://github.com/acme/app/actions/runs/1", j.RunURL)
 	assert.Equal(t, "fc-1", j.RunnerName)
-	assert.Equal(t, f.ms(), *j.QueuedAt)
-	assert.Equal(t, f.ms()+1000, *j.RunnerAssignedAt)
-	assert.Equal(t, f.ms()+3000, *j.FinishedAt)
+	assert.Equal(t, first+1000, *j.QueuedAt)
+	assert.Equal(t, first+3000, *j.RunnerAssignedAt)
+	assert.Equal(t, first+3000, *j.FinishedAt)
+	assert.Equal(t, first, j.SeenAt, "when the first message arrived")
 
 	byRunner, err := f.s.Read.GetJobByRunner(f.ctx, "fc-1")
 	require.NoError(t, err)
 	assert.Equal(t, int64(9), byRunner.RunnerRequestID)
 
 	for scaleSet, want := range map[string]int{"": 1, "linux": 1, "other": 0} {
-		jobs, err := f.s.Read.ListJobs(f.ctx, db.ListJobsParams{ScaleSet: scaleSet, Before: f.ms() + 1, PageSize: 10})
+		jobs, err := f.s.Read.ListJobs(f.ctx, db.ListJobsParams{ScaleSet: scaleSet, AfterSeenAt: math.MaxInt64, PageSize: 10})
 		require.NoError(t, err)
 		assert.Len(t, jobs, want, scaleSet)
 	}
+}
+
+func TestJobPagesDontSkipTies(t *testing.T) {
+	f := newFixture(t)
+	f.write(func(q *db.Queries) error {
+		for _, id := range []int64{1, 2, 3} {
+			if err := q.UpsertJob(f.ctx, db.UpsertJobParams{ScaleSet: "linux", RunnerRequestID: id, Now: f.ms()}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	var got []int64
+	after := db.ListJobsParams{AfterSeenAt: math.MaxInt64, PageSize: 2}
+	for range 3 {
+		page, err := f.s.Read.ListJobs(f.ctx, after)
+		require.NoError(t, err)
+		for _, j := range page {
+			got = append(got, j.RunnerRequestID)
+		}
+		if len(page) == 0 {
+			break
+		}
+		last := page[len(page)-1]
+		after.AfterSeenAt, after.AfterScaleSet, after.AfterRequestID = last.SeenAt, last.ScaleSet, last.RunnerRequestID
+	}
+	assert.Equal(t, []int64{3, 2, 1}, got, "three jobs in the same millisecond, two to a page")
+}
+
+func TestAJobWithOnlyItsCompletionIsDeletedInTime(t *testing.T) {
+	f := newFixture(t)
+	f.write(func(q *db.Queries) error {
+		return q.UpsertJob(f.ctx, db.UpsertJobParams{ScaleSet: "linux", RunnerRequestID: 1, Result: "succeeded", Now: f.ms()})
+	})
+	f.advance(time.Hour)
+	f.write(func(q *db.Queries) error {
+		n, err := q.DeleteJobs(f.ctx, db.DeleteJobsParams{Before: f.ms(), Batch: 10})
+		assert.Equal(t, int64(1), n, "no queued_at, and still deleted")
+		return err
+	})
 }
 
 func TestEvents(t *testing.T) {
@@ -680,7 +760,7 @@ func TestRetentionDeletesInBatches(t *testing.T) {
 			if err := q.SetConsoleTail(f.ctx, db.SetConsoleTailParams{ConsoleTail: "boot log", Name: name}); err != nil {
 				return err
 			}
-			if err := q.UpsertJob(f.ctx, db.UpsertJobParams{ScaleSet: "linux", RunnerRequestID: int64(i), QueuedAt: ptr(f.ms())}); err != nil {
+			if err := q.UpsertJob(f.ctx, db.UpsertJobParams{ScaleSet: "linux", RunnerRequestID: int64(i), QueuedAt: ptr(f.ms()), Now: f.ms()}); err != nil {
 				return err
 			}
 			if err := q.InsertEvent(f.ctx, db.InsertEventParams{ID: fmt.Sprintf("e%d", i), At: f.ms(), Severity: "info", Kind: "k"}); err != nil {

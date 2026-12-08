@@ -36,6 +36,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.clearConsoleTailsStmt, err = db.PrepareContext(ctx, clearConsoleTails); err != nil {
 		return nil, fmt.Errorf("error preparing query ClearConsoleTails: %w", err)
 	}
+	if q.completeRunnerStmt, err = db.PrepareContext(ctx, completeRunner); err != nil {
+		return nil, fmt.Errorf("error preparing query CompleteRunner: %w", err)
+	}
 	if q.connectServerStmt, err = db.PrepareContext(ctx, connectServer); err != nil {
 		return nil, fmt.Errorf("error preparing query ConnectServer: %w", err)
 	}
@@ -290,6 +293,11 @@ func (q *Queries) Close() error {
 	if q.clearConsoleTailsStmt != nil {
 		if cerr := q.clearConsoleTailsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing clearConsoleTailsStmt: %w", cerr)
+		}
+	}
+	if q.completeRunnerStmt != nil {
+		if cerr := q.completeRunnerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing completeRunnerStmt: %w", cerr)
 		}
 	}
 	if q.connectServerStmt != nil {
@@ -720,6 +728,7 @@ type Queries struct {
 	assignmentsSinceStmt          *sql.Stmt
 	cancelPendingRunnerStmt       *sql.Stmt
 	clearConsoleTailsStmt         *sql.Stmt
+	completeRunnerStmt            *sql.Stmt
 	connectServerStmt             *sql.Stmt
 	countRunnersByPhaseStmt       *sql.Stmt
 	currentRevisionStmt           *sql.Stmt
@@ -807,6 +816,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		assignmentsSinceStmt:          q.assignmentsSinceStmt,
 		cancelPendingRunnerStmt:       q.cancelPendingRunnerStmt,
 		clearConsoleTailsStmt:         q.clearConsoleTailsStmt,
+		completeRunnerStmt:            q.completeRunnerStmt,
 		connectServerStmt:             q.connectServerStmt,
 		countRunnersByPhaseStmt:       q.countRunnersByPhaseStmt,
 		currentRevisionStmt:           q.currentRevisionStmt,

@@ -10,7 +10,7 @@ import (
 )
 
 const deleteJobs = `-- name: DeleteJobs :execrows
-DELETE FROM jobs WHERE rowid IN (SELECT j.rowid FROM jobs j WHERE j.queued_at < CAST(?1 AS INTEGER) LIMIT ?2)
+DELETE FROM jobs WHERE rowid IN (SELECT j.rowid FROM jobs j WHERE j.seen_at < CAST(?1 AS INTEGER) LIMIT ?2)
 `
 
 type DeleteJobsParams struct {
@@ -27,7 +27,7 @@ func (q *Queries) DeleteJobs(ctx context.Context, arg DeleteJobsParams) (int64, 
 }
 
 const getJob = `-- name: GetJob :one
-SELECT scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at FROM jobs WHERE scale_set = ? AND runner_request_id = ?
+SELECT scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at FROM jobs WHERE scale_set = ? AND runner_request_id = ?
 `
 
 type GetJobParams struct {
@@ -52,12 +52,13 @@ func (q *Queries) GetJob(ctx context.Context, arg GetJobParams) (Job, error) {
 		&i.QueuedAt,
 		&i.RunnerAssignedAt,
 		&i.FinishedAt,
+		&i.SeenAt,
 	)
 	return i, err
 }
 
 const getJobByRunner = `-- name: GetJobByRunner :one
-SELECT scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at FROM jobs WHERE runner_name = ? ORDER BY queued_at DESC LIMIT 1
+SELECT scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at FROM jobs WHERE runner_name = ? ORDER BY seen_at DESC LIMIT 1
 `
 
 func (q *Queries) GetJobByRunner(ctx context.Context, runnerName string) (Job, error) {
@@ -77,26 +78,42 @@ func (q *Queries) GetJobByRunner(ctx context.Context, runnerName string) (Job, e
 		&i.QueuedAt,
 		&i.RunnerAssignedAt,
 		&i.FinishedAt,
+		&i.SeenAt,
 	)
 	return i, err
 }
 
 const listJobs = `-- name: ListJobs :many
-SELECT scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at FROM jobs
+SELECT scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at FROM jobs
 WHERE (CAST(?1 AS TEXT) = '' OR scale_set = ?1)
-  AND queued_at < CAST(?2 AS INTEGER)
-ORDER BY queued_at DESC LIMIT ?3
+  AND (seen_at < CAST(?2 AS INTEGER)
+       OR (seen_at = CAST(?2 AS INTEGER)
+           AND (scale_set < CAST(?3 AS TEXT)
+                OR (scale_set = CAST(?3 AS TEXT)
+                    AND runner_request_id < CAST(?4 AS INTEGER)))))
+ORDER BY seen_at DESC, scale_set DESC, runner_request_id DESC LIMIT ?5
 `
 
 type ListJobsParams struct {
-	ScaleSet string
-	Before   int64
-	PageSize int64
+	ScaleSet       string
+	AfterSeenAt    int64
+	AfterScaleSet  string
+	AfterRequestID int64
+	PageSize       int64
 }
 
-// Newest first, a page at a time; an empty scale set means every one.
+// Newest first, a page at a time; an empty scale set means every one. The
+// cursor is the last row's (seen_at, scale_set, runner_request_id), which is
+// unique, so a page that ends among jobs seen in the same millisecond loses
+// none of them. The first page starts after the largest values.
 func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, error) {
-	rows, err := q.query(ctx, q.listJobsStmt, listJobs, arg.ScaleSet, arg.Before, arg.PageSize)
+	rows, err := q.query(ctx, q.listJobsStmt, listJobs,
+		arg.ScaleSet,
+		arg.AfterSeenAt,
+		arg.AfterScaleSet,
+		arg.AfterRequestID,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +135,7 @@ func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, erro
 			&i.QueuedAt,
 			&i.RunnerAssignedAt,
 			&i.FinishedAt,
+			&i.SeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -134,11 +152,11 @@ func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, erro
 
 const upsertJob = `-- name: UpsertJob :exec
 INSERT INTO jobs (scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name,
-                  run_url, runner_name, result, queued_at, runner_assigned_at, finished_at)
+                  run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at)
 VALUES (?1, ?2, ?3, ?4,
         ?5, ?6, ?7, ?8,
         ?9, ?10, ?11, ?12,
-        ?13)
+        ?13, ?14)
 ON CONFLICT (scale_set, runner_request_id) DO UPDATE SET
   job_id             = CASE WHEN excluded.job_id != '' THEN excluded.job_id ELSE jobs.job_id END,
   repository         = CASE WHEN excluded.repository != '' THEN excluded.repository ELSE jobs.repository END,
@@ -167,6 +185,7 @@ type UpsertJobParams struct {
 	QueuedAt         *int64
 	RunnerAssignedAt *int64
 	FinishedAt       *int64
+	Now              int64
 }
 
 // One row per runner request, whatever order its messages arrive in: each
@@ -186,6 +205,7 @@ func (q *Queries) UpsertJob(ctx context.Context, arg UpsertJobParams) error {
 		arg.QueuedAt,
 		arg.RunnerAssignedAt,
 		arg.FinishedAt,
+		arg.Now,
 	)
 	return err
 }

@@ -175,6 +175,39 @@ func (q *Queries) ClearConsoleTails(ctx context.Context, before int64) (int64, e
 	return result.RowsAffected()
 }
 
+const completeRunner = `-- name: CompleteRunner :execrows
+UPDATE runners
+SET phase = 'stopping', registration = 'removed', end_reason = 'completed',
+    stop_at = CASE WHEN stop_at IS NULL OR stop_at > CAST(?1 AS INTEGER)
+                   THEN CAST(?1 AS INTEGER) ELSE stop_at END,
+    stopping_at = CAST(?2 AS INTEGER), revision = ?3
+WHERE name = ?4 AND phase IN ('starting', 'idle', 'busy')
+`
+
+type CompleteRunnerParams struct {
+	StopAt   int64
+	Now      int64
+	Revision int64
+	Name     string
+}
+
+// GitHub sent JobCompleted: the runner no longer counts, GitHub has removed
+// its registration (it's ephemeral), and the guest has until its stop time,
+// 30 seconds away or sooner, to exit by itself. desired stays running, so
+// its agent doesn't stop it before then.
+func (q *Queries) CompleteRunner(ctx context.Context, arg CompleteRunnerParams) (int64, error) {
+	result, err := q.exec(ctx, q.completeRunnerStmt, completeRunner,
+		arg.StopAt,
+		arg.Now,
+		arg.Revision,
+		arg.Name,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const countRunnersByPhase = `-- name: CountRunnersByPhase :many
 SELECT scale_set, phase, count(*) AS runners FROM runners WHERE phase != 'terminated' GROUP BY scale_set, phase
 `
@@ -784,8 +817,7 @@ type SetStopAtParams struct {
 	Name     string
 }
 
-// A job completed: the runner stops a short while later, or sooner if its
-// stop time comes first.
+// Brings a runner's stop time forward, never back.
 func (q *Queries) SetStopAt(ctx context.Context, arg SetStopAtParams) (int64, error) {
 	result, err := q.exec(ctx, q.setStopAtStmt, setStopAt, arg.StopAt, arg.Revision, arg.Name)
 	if err != nil {
@@ -841,8 +873,8 @@ type StopRunnerParams struct {
 	Name      string
 }
 
-// A job completed, the microVM ended, the agent restarted, an operator
-// stopped it, or it overran its stop time.
+// The microVM ended, the agent restarted, an operator stopped it, or it
+// overran its stop time: its agent stops it now.
 func (q *Queries) StopRunner(ctx context.Context, arg StopRunnerParams) (int64, error) {
 	result, err := q.exec(ctx, q.stopRunnerStmt, stopRunner,
 		arg.EndReason,

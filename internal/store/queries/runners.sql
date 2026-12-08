@@ -69,9 +69,21 @@ WHERE name = sqlc.arg(name) AND phase = 'starting';
 UPDATE runners SET phase = 'busy', busy_at = CAST(sqlc.arg(now) AS INTEGER), revision = sqlc.arg(revision)
 WHERE name = sqlc.arg(name) AND phase IN ('starting', 'idle');
 
+-- name: CompleteRunner :execrows
+-- GitHub sent JobCompleted: the runner no longer counts, GitHub has removed
+-- its registration (it's ephemeral), and the guest has until its stop time,
+-- 30 seconds away or sooner, to exit by itself. desired stays running, so
+-- its agent doesn't stop it before then.
+UPDATE runners
+SET phase = 'stopping', registration = 'removed', end_reason = 'completed',
+    stop_at = CASE WHEN stop_at IS NULL OR stop_at > CAST(sqlc.arg(stop_at) AS INTEGER)
+                   THEN CAST(sqlc.arg(stop_at) AS INTEGER) ELSE stop_at END,
+    stopping_at = CAST(sqlc.arg(now) AS INTEGER), revision = sqlc.arg(revision)
+WHERE name = sqlc.arg(name) AND phase IN ('starting', 'idle', 'busy');
+
 -- name: StopRunner :execrows
--- A job completed, the microVM ended, the agent restarted, an operator
--- stopped it, or it overran its stop time.
+-- The microVM ended, the agent restarted, an operator stopped it, or it
+-- overran its stop time: its agent stops it now.
 UPDATE runners
 SET phase = 'stopping', desired = 'stopped', end_reason = sqlc.arg(end_reason), error = sqlc.arg(error),
     stopping_at = CAST(sqlc.arg(now) AS INTEGER), revision = sqlc.arg(revision)
@@ -117,8 +129,7 @@ WHERE name = sqlc.arg(name) AND phase = 'stopping' AND vm_gone_at IS NOT NULL
   AND registration IN ('none', 'removed');
 
 -- name: SetStopAt :execrows
--- A job completed: the runner stops a short while later, or sooner if its
--- stop time comes first.
+-- Brings a runner's stop time forward, never back.
 UPDATE runners SET stop_at = CAST(sqlc.arg(stop_at) AS INTEGER), revision = sqlc.arg(revision)
 WHERE name = sqlc.arg(name) AND phase != 'terminated' AND (stop_at IS NULL OR stop_at > CAST(sqlc.arg(stop_at) AS INTEGER));
 

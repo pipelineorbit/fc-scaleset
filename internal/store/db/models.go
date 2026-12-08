@@ -40,6 +40,7 @@ type Job struct {
 	QueuedAt         *int64
 	RunnerAssignedAt *int64
 	FinishedAt       *int64
+	SeenAt           int64
 }
 
 type JoinToken struct {
