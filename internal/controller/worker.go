@@ -90,6 +90,26 @@ type worker struct {
 	stats      *scaleset.RunnerScaleSetStatistic
 	listenErr  string
 	lastErr    string
+	// labelsOnGitHub are the scale set's labels on GitHub when they differ
+	// from the configuration's.
+	labelsOnGitHub []string
+}
+
+// labelsDiffer reports whether two label sets have different names, in any
+// order.
+func labelsDiffer(have, want []scaleset.Label) bool {
+	a, b := labelNames(have), labelNames(want)
+	slices.Sort(a)
+	slices.Sort(b)
+	return !slices.Equal(a, b)
+}
+
+func labelNames(labels []scaleset.Label) []string {
+	names := make([]string, len(labels))
+	for i, l := range labels {
+		names[i] = l.Name
+	}
+	return names
 }
 
 type workerDeps struct {
@@ -297,6 +317,18 @@ func (w *worker) ensureScaleSet(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to look up the scale set: %w", err)
 	}
+	w.mu.Lock()
+	w.labelsOnGitHub = nil
+	w.mu.Unlock()
+	if rs != nil && labelsDiffer(rs.Labels, labels) {
+		// GitHub keeps the labels a scale set was created with, and routes
+		// jobs by them.
+		w.logger.Warn("the scale set's labels on GitHub differ from the configuration, and GitHub doesn't change an existing scale set's labels; jobs are routed by the labels on GitHub",
+			"labelsOnGitHub", labelNames(rs.Labels), "configuredLabels", labelNames(labels))
+		w.mu.Lock()
+		w.labelsOnGitHub = labelNames(rs.Labels)
+		w.mu.Unlock()
+	}
 	switch {
 	case rs == nil:
 		rs, err = w.gh.CreateRunnerScaleSet(callCtx, &scaleset.RunnerScaleSet{
@@ -452,6 +484,17 @@ func (w *worker) jobParams(j scaleset.JobMessageBase, runner, result string, now
 	}
 }
 
+// rotated returns items starting at a point that moves each pass, so an
+// item that keeps failing, and taking its share of the GitHub budget,
+// isn't always first.
+func rotated[T any](items []T, pass int) []T {
+	if len(items) < 2 {
+		return items
+	}
+	k := pass % len(items)
+	return slices.Concat(items[k:], items[:k])
+}
+
 // removal is a runner to end through GitHub first.
 type removal struct {
 	runner db.Runner
@@ -469,6 +512,7 @@ func (w *worker) reconcile(ctx context.Context) error {
 	}
 	now := w.now()
 	var removals []removal
+	var overrun []db.Runner
 
 	// Time out runners that never got to listening, and idle ones their
 	// agent kept past their stop time.
@@ -478,6 +522,25 @@ func (w *worker) reconcile(ctx context.Context) error {
 			removals = append(removals, removal{rn, endBootTimeout})
 		case rn.Phase == agentapi.PhaseIdle && rn.StopAt != nil && now.Sub(time.UnixMilli(*rn.StopAt)) >= overrunGrace:
 			removals = append(removals, removal{rn, endLifetime})
+		case rn.Phase == agentapi.PhaseBusy && rn.StopAt != nil && now.Sub(time.UnixMilli(*rn.StopAt)) >= overrunGrace:
+			overrun = append(overrun, rn)
+		}
+	}
+	// A busy runner its agent kept past its stop time is stopped now: its
+	// job has had its time, and GitHub fails it when the runner goes.
+	if len(overrun) > 0 {
+		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+			for _, rn := range overrun {
+				if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: endLifetime, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, rn := range overrun {
+			w.changed(rn.ServerID)
 		}
 	}
 
@@ -634,7 +697,7 @@ func (w *worker) register(ctx, gh context.Context, runners []db.Runner) error {
 	scaleSetID := w.scaleSetID
 	w.mu.Unlock()
 	var errs []error
-	for _, rn := range runners {
+	for _, rn := range rotated(runners, w.passes) {
 		if rn.Phase != "registering" || rn.Registration != "none" || gh.Err() != nil {
 			continue
 		}
@@ -741,7 +804,7 @@ func (w *worker) markRemoved(ctx context.Context, name string) {
 // refuses to remove has just taken a job, and stays.
 func (w *worker) remove(ctx, gh context.Context, removals []removal) error {
 	var errs []error
-	for _, r := range removals {
+	for _, r := range rotated(removals, w.passes) {
 		if gh.Err() != nil {
 			break
 		}
@@ -778,13 +841,13 @@ func (w *worker) cleanUp(ctx, gh context.Context, runners []db.Runner) error {
 	if err != nil {
 		return err
 	}
-	for _, rn := range due {
+	for _, rn := range rotated(due, w.passes) {
 		if rn.ScaleSet != w.name || rn.Phase == "registering" || gh.Err() != nil {
 			continue
 		}
 		errs = append(errs, w.lookUp(ctx, gh, rn))
 	}
-	for _, rn := range runners {
+	for _, rn := range rotated(runners, w.passes) {
 		if rn.Phase != agentapi.PhaseStopping || rn.VMGoneAt == nil {
 			continue
 		}
@@ -851,6 +914,8 @@ type workerStatus struct {
 	Phases     map[string]int64 `json:"phases"`
 	Listener   string           `json:"listenerError,omitempty"`
 	LastError  string           `json:"lastError,omitempty"`
+	// LabelsOnGitHub are set when they differ from the configuration's.
+	LabelsOnGitHub []string `json:"labelsOnGitHub,omitempty"`
 }
 
 func (w *worker) saveStatus(ctx context.Context) {
@@ -861,7 +926,7 @@ func (w *worker) saveStatus(ctx context.Context) {
 	w.mu.Lock()
 	st := workerStatus{
 		Listening: w.sess != nil && w.stats != nil, ScaleSetID: w.scaleSetID, Phases: map[string]int64{},
-		Listener: w.listenErr, LastError: w.lastErr,
+		Listener: w.listenErr, LastError: w.lastErr, LabelsOnGitHub: w.labelsOnGitHub,
 	}
 	if w.stats != nil {
 		st.Assigned = w.stats.TotalAssignedJobs

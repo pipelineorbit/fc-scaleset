@@ -31,13 +31,16 @@ type fakeGitHub struct {
 	jitErr    error
 	jitBlocks bool // JIT requests wait until their context ends
 	removeErr map[int]error
-	removed   []int
-	lookups   []string
-	sess      *fakeSession
+	// removeBlocks are runner IDs whose removal waits until its context
+	// ends.
+	removeBlocks map[int]bool
+	removed      []int
+	lookups      []string
+	sess         *fakeSession
 }
 
 func newFakeGitHub() *fakeGitHub {
-	return &fakeGitHub{scaleSets: map[string]*scaleset.RunnerScaleSet{}, runners: map[string]int{}, nextID: 100, removeErr: map[int]error{}}
+	return &fakeGitHub{scaleSets: map[string]*scaleset.RunnerScaleSet{}, runners: map[string]int{}, nextID: 100, removeErr: map[int]error{}, removeBlocks: map[int]bool{}}
 }
 
 func (g *fakeGitHub) GetRunnerGroupByName(_ context.Context, name string) (*scaleset.RunnerGroup, error) {
@@ -96,7 +99,14 @@ func (g *fakeGitHub) GetRunnerByName(_ context.Context, name string) (*scaleset.
 	return nil, nil
 }
 
-func (g *fakeGitHub) RemoveRunner(_ context.Context, id int64) error {
+func (g *fakeGitHub) RemoveRunner(ctx context.Context, id int64) error {
+	g.mu.Lock()
+	block := g.removeBlocks[int(id)]
+	g.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err := g.removeErr[int(id)]; err != nil {
@@ -658,5 +668,59 @@ func TestSessionCallsOtherThanTheLongPollAreBounded(t *testing.T) {
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Fatal("unbounded")
+	}
+}
+
+func TestARemovalThatKeepsFailingDoesntBlockTheOthers(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.w.passBudget = 90 * time.Millisecond
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	for _, name := range []string{"fc-1", "fc-2"} {
+		h.registering(a, name)
+	}
+	h.live(2)
+	h.reconcile()
+	r.send(vm("fc-1", agentapi.VMExited), vm("fc-2", agentapi.VMExited))
+	// Removing fc-1's registration never answers.
+	h.gh.mu.Lock()
+	h.gh.removeBlocks[h.gh.runners["fc-1"]] = true
+	h.gh.mu.Unlock()
+	for range 4 {
+		h.w.reconcile(context.Background())
+	}
+	if rn := h.runner("fc-2"); rn.Phase != agentapi.PhaseTerminated {
+		t.Fatalf("fc-2 is %s behind a removal that never answers", rn.Phase)
+	}
+}
+
+func TestDifferentLabelsOnGitHubAreReported(t *testing.T) {
+	h := newWorkerHarness(t, func(c *ScaleSetConfig) { c.Labels = []string{"linux"} })
+	h.gh.scaleSets["linux"] = &scaleset.RunnerScaleSet{ID: 42, Name: "linux", Labels: []scaleset.Label{{Name: "old"}}, RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}}
+	if _, err := h.w.ensureScaleSet(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile()
+	row, _ := h.st.Read.GetScaleSet(context.Background(), "linux")
+	var st workerStatus
+	if err := json.Unmarshal([]byte(row.Status), &st); err != nil || !slices.Equal(st.LabelsOnGitHub, []string{"old"}) {
+		t.Fatalf("status %s, %v", row.Status, err)
+	}
+}
+
+func TestWorkerStopsABusyRunnerKeptPastItsStopTime(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.reconcile()
+	h.tx(func(q *db.Queries, rev int64) error {
+		_, err := q.MarkBusy(context.Background(), db.MarkBusyParams{Now: h.now.UnixMilli(), Revision: rev, Name: "fc-1"})
+		return err
+	})
+	h.now = h.now.Add(6*time.Hour + overrunGrace)
+	h.reconcile()
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endLifetime || rn.Desired != agentapi.DesiredStopped {
+		t.Fatalf("%s %q desired %s", rn.Phase, rn.EndReason, rn.Desired)
 	}
 }
