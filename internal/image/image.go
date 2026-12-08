@@ -100,6 +100,27 @@ func (s *Store) mkdirStore() error {
 	return nil
 }
 
+// reachable lets User reach an image's directory and read its files,
+// whatever the umask they were made with. Without a User, modes stay as
+// the umask made them.
+func (s *Store) reachable(dir string) error {
+	if s.User == nil {
+		return nil
+	}
+	if err := os.Chmod(s.Dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		return err
+	}
+	for _, name := range []string{KernelFile, RootfsFile, InfoFile} {
+		if err := os.Chmod(filepath.Join(dir, name), 0o644); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 // execAs runs a command as user, as network.ExecRunner does as root.
 func execAs(ctx context.Context, user *syscall.Credential, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -295,6 +316,10 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 	// The directory only appears, by a rename, once the image is complete.
 	if _, err := os.Stat(img.Rootfs); err == nil {
 		s.logger().Info("Image is already in the store", slog.String("image", img.Source))
+		// It may have been pulled without a User, under another umask.
+		if err := s.reachable(dir); err != nil {
+			return nil, err
+		}
 		if err := readInfo(filepath.Join(dir, InfoFile), &img.Info); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
@@ -331,11 +356,8 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 			return nil, err
 		}
 	}
-	// Explicit modes, whatever the umask: Store.User reads these files.
-	for _, name := range []string{KernelFile, RootfsFile, InfoFile} {
-		if err := os.Chmod(filepath.Join(tmp, name), 0o644); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
+	if err := s.reachable(tmp); err != nil {
+		return nil, err
 	}
 	if err := os.Chmod(tmp, 0o755); err != nil {
 		return nil, err
@@ -416,6 +438,10 @@ func (s *Store) Prepare(ctx context.Context, img *Image, diskSize int64) (string
 		return "", fmt.Errorf("disk size %d is smaller than the image's root file system (%d bytes)", diskSize, info.Size())
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	// A local image's directory here is made by MkdirAll, under the umask.
+	if err := s.reachable(dir); err != nil {
 		return "", err
 	}
 	// A file of its own, so several sizes can be prepared at once.

@@ -398,3 +398,44 @@ func TestExecAsSwitchesUser(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "65534\n65534\n65534\n", string(out), "the user, its group, and no supplementary groups")
 }
+
+func TestModesWithoutAUserFollowTheUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	s := &Store{Dir: filepath.Join(t.TempDir(), "images")}
+	img, err := s.Pull(context.Background(), pushArtifact(t, validArtifact(t)), "x", "latest")
+	require.NoError(t, err)
+	info, err := os.Stat(img.Rootfs)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the single service keeps its umask")
+
+	// Later with a User, the cached image is made reachable.
+	s.User = &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}
+	again, err := s.Pull(context.Background(), pushArtifact(t, validArtifact(t)), "x", "latest")
+	require.NoError(t, err)
+	for path, want := range map[string]os.FileMode{s.Dir: 0o755, filepath.Dir(again.Rootfs): 0o755, again.Rootfs: 0o644, again.Kernel: 0o644} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, want, info.Mode().Perm(), path)
+	}
+}
+
+func TestPrepareALocalImageAsAUserWhateverTheUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	dir := t.TempDir()
+	s := &Store{
+		Dir:   filepath.Join(dir, "store"),
+		User:  &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())},
+		RunAs: func(context.Context, *syscall.Credential, string, ...string) ([]byte, error) { return nil, nil },
+	}
+	rootfs := filepath.Join(dir, RootfsFile)
+	require.NoError(t, os.WriteFile(rootfs, make([]byte, 4096), 0o644))
+	_, err := s.Prepare(context.Background(), &Image{Key: "local-abc", Rootfs: rootfs}, 1<<30)
+	require.NoError(t, err)
+	for _, path := range []string{s.Dir, filepath.Join(s.Dir, "local-abc")} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), path)
+	}
+}
