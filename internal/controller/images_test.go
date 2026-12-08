@@ -302,11 +302,24 @@ func TestTheResolverRunsAtStartOnRequestAndPeriodically(t *testing.T) {
 		t.Fatal("run didn't stop when its context ended")
 	}
 
-	// Periodically, with nobody asking.
-	h.r.every = 20 * time.Millisecond
+	// Periodically, with nobody asking: the new digest appears only after
+	// the start-up pass has fetched, so only the timer can find it.
+	fetched := func() int {
+		regMu.Lock()
+		defer regMu.Unlock()
+		return h.reg.calls
+	}
+	before := fetched()
+	h.r.every = 50 * time.Millisecond
 	ctx, cancel = context.WithCancel(context.Background())
 	defer cancel()
 	go h.r.run(ctx, func() []ScaleSetConfig { return []ScaleSetConfig{h.cfg} }, nil)
+	for deadline := time.Now().Add(5 * time.Second); fetched() == before; {
+		if time.Now().After(deadline) {
+			t.Fatal("the start-up pass never fetched")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	set(sha('c'))
 	waitFor(sha('c'))
 }
