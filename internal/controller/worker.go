@@ -637,33 +637,40 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[str
 		return nil, nil
 	}
 	desired := min(w.cfg.MaxRunners, w.cfg.MinRunners+stats.TotalAssignedJobs)
-	var active, pending, idle []db.Runner
+	// Scale-up counts every active runner, including ones being removed
+	// for a timeout, since their removal may yet fail; scale-down counts
+	// what they leave behind, so it doesn't remove more on top.
+	var exist, remain int
+	var pending, idle []db.Runner
 	for _, rn := range runners {
+		switch rn.Phase {
+		case "pending", "registering", agentapi.PhaseStarting, agentapi.PhaseIdle, agentapi.PhaseBusy:
+		default:
+			continue
+		}
+		exist++
 		if leaving[rn.Name] {
 			continue
 		}
+		remain++
 		switch rn.Phase {
 		case "pending":
 			pending = append(pending, rn)
-			active = append(active, rn)
-		case "registering", agentapi.PhaseStarting, agentapi.PhaseBusy:
-			active = append(active, rn)
 		case agentapi.PhaseIdle:
 			idle = append(idle, rn)
-			active = append(active, rn)
 		}
 	}
 	switch {
-	case len(active) < desired:
-		if err := w.addPending(ctx, desired-len(active)); err != nil {
+	case exist < desired:
+		if err := w.addPending(ctx, desired-exist); err != nil {
 			return nil, err
 		}
 		if w.wakeScheduler != nil {
 			w.wakeScheduler()
 		}
 		return nil, nil
-	case len(active) > desired:
-		excess := len(active) - desired
+	case remain > desired:
+		excess := remain - desired
 		// Pending runners cost nothing: newest first.
 		var cancelled int
 		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {

@@ -974,3 +974,18 @@ func TestTimeoutsAndScaleDownDontGoBelowTheMinimum(t *testing.T) {
 		t.Fatalf("fc-spare was removed too, leaving fewer than minRunners: %s %q", rn.Phase, rn.EndReason)
 	}
 }
+
+func TestAFailedTimeoutRemovalDoesntAddARunnerBeyondTheMaximum(t *testing.T) {
+	h := newWorkerHarness(t, func(c *ScaleSetConfig) { c.MinRunners, c.MaxRunners = 1, 1 })
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-slow")
+	h.live(0)
+	h.reconcile()
+	// It never listened, and GitHub refuses to remove it: it took a job.
+	h.gh.removeErr[h.gh.runners["fc-slow"]] = fmt.Errorf("refused: %w", scaleset.JobStillRunningError)
+	h.now = h.now.Add(bootTimeout)
+	h.reconcile()
+	if p := h.phases(); p["pending"] != 0 || p[agentapi.PhaseStarting] != 1 {
+		t.Fatalf("phases %v: a replacement was added while the timed-out runner stayed", p)
+	}
+}
