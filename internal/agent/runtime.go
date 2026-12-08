@@ -548,13 +548,27 @@ func (r *runtime) stop(v *vm) {
 	defer r.microVMs.Done()
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := v.handle.Stop(ctx); err != nil {
+	for attempt := 0; ; attempt++ {
+		err := v.handle.Stop(ctx)
+		if err == nil {
+			return
+		}
 		r.logger.Warn("failed to stop a microVM; trying again", "runner", v.spec.Name, "error", err)
-		// Still there: reconcile tries again.
 		r.mu.Lock()
-		v.stopRequested = false
+		shuttingDown := r.shuttingDown
+		if !shuttingDown {
+			v.stopRequested = false
+		}
 		r.mu.Unlock()
-		wake(r.reconcileWake)
+		if !shuttingDown {
+			// Still there: reconcile tries again.
+			wake(r.reconcileWake)
+			return
+		}
+		// Reconcile has ended: try again here, until shutdown gives up.
+		if err := r.agent.sleep(ctx, agentapi.Backoff(attempt, r.agent.jitter())); err != nil {
+			return
+		}
 	}
 }
 

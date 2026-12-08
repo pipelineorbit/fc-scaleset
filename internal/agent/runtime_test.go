@@ -750,3 +750,25 @@ func TestAFailedStopIsTriedAgain(t *testing.T) {
 	defer v.mu.Unlock()
 	assert.Equal(t, 2, v.stops)
 }
+
+func TestShutdownTriesAFailedStopAgain(t *testing.T) {
+	h := start(t, roomy)
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.reportedAs("fc-1", agentapi.VMRunning)
+	v := h.launcher.vm("fc-1")
+	v.mu.Lock()
+	v.failStops = 1
+	v.mu.Unlock()
+	h.cancel()
+	select {
+	case err := <-h.result:
+		require.NoError(t, err)
+		h.result <- nil
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent didn't stop")
+	}
+	v.mu.Lock()
+	assert.Equal(t, 2, v.stops)
+	v.mu.Unlock()
+	assert.Equal(t, agentapi.VMExited, h.vmState("fc-1").State)
+}
