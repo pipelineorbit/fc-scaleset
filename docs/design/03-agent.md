@@ -24,12 +24,13 @@ private network to the guests it runs.
 
 ```yaml
 controller: https://ctl.example.com:8443
+caFile: ""                  # PEM certificates to trust for the controller, if its own certificate comes from a private CA
 joinTokenFile: /etc/fc-scaleset/join-token   # read on the first start, then deleted
-name: ""                    # default: the host name
+name: ""                    # default: the host name, in lowercase
 stateDir: /var/lib/fc-scaleset
 network:
   uplink: ""                # default: the interface with the default route
-  subnet: 172.16.0.0/16     # one /30 per microVM
+  subnet: 172.16.0.0/16     # one /30 per microVM, inside 10/8, 100.64/10, 172.16/12 or 192.168/16
   tapPrefix: fcs
   dns: [185.12.64.1, 185.12.64.2]   # default 1.1.1.1 and 8.8.8.8
   allow: []                 # private addresses guests may reach, with a port where possible: [10.20.0.15:443]
@@ -46,6 +47,14 @@ firecracker:                # optional: use these instead of installing the pinn
   firecrackerBin: ""
   jailerBin: ""
 ```
+
+The agent reads the file strictly: a key it doesn't know is an error rather
+than ignored, and it lists every problem at once. A server's name is 1 to 63
+lowercase letters, digits, dots and hyphens, starting and ending with a
+letter or digit. A `network.dns` server or `network.allow` entry in a range
+guests can never reach (loopback, link-local, multicast, reserved, `0/8` or
+the guests' own subnet), or an entry that opens port 25, is refused when the
+file is read ([Network rules](#network-rules)).
 
 One agent runs every scale set's microVMs on its server, so a server has one
 state directory, one subnet, one tap prefix and one UID range, instead of one

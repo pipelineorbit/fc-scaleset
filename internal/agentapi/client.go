@@ -40,15 +40,10 @@ type Client struct {
 // caFile), the controller's certificate must chain to one of them and
 // nothing else; with nil, to the system's roots.
 func NewClient(baseURL string, roots *x509.CertPool) (*Client, error) {
-	u, err := url.Parse(baseURL)
+	u, err := ParseControllerURL(baseURL)
 	if err != nil {
-		// The parse error repeats the URL, which may hold a password.
-		return nil, errors.New("the controller URL must be https://<host>[:<port>]")
+		return nil, err
 	}
-	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("controller URL %q must be https://<host>[:<port>], without a user, query or fragment", u.Redacted())
-	}
-	u.Path = strings.TrimSuffix(u.Path, "/")
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsConfig
@@ -61,6 +56,21 @@ func NewClient(baseURL string, roots *x509.CertPool) (*Client, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil
+}
+
+// ParseControllerURL checks a controller URL: https, a host, and nothing
+// that doesn't belong in a base URL.
+func ParseControllerURL(s string) (*url.URL, error) {
+	u, err := url.Parse(s)
+	if err != nil {
+		// The parse error repeats the URL, which may hold a password.
+		return nil, errors.New("the controller URL must be https://<host>[:<port>]")
+	}
+	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("controller URL %q must be https://<host>[:<port>], without a user, query or fragment", u.Redacted())
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/")
+	return u, nil
 }
 
 // CAPool is a pool of just the CA certificate caDER, as a join token carries.

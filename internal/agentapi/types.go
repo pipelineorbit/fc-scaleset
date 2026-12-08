@@ -253,6 +253,25 @@ type StatusResponse struct {
 	Resync bool     `json:"resync"`
 }
 
+// MaxServerNameLength is the longest server name: a DNS label's length.
+const MaxServerNameLength = 63
+
+// ValidateServerName checks a server's name: lowercase letters, digits, dots
+// and hyphens, starting and ending with a letter or digit, so it reads the
+// same in logs, labels and URLs.
+func ValidateServerName(name string) error {
+	ok := len(name) > 0 && len(name) <= MaxServerNameLength
+	for i := 0; ok && i < len(name); i++ {
+		c := name[i]
+		alnum := c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+		ok = alnum || (c == '-' || c == '.') && i > 0 && i < len(name)-1
+	}
+	if !ok {
+		return fmt.Errorf("server name %q must be 1 to %d lowercase letters, digits, dots and hyphens, starting and ending with a letter or digit", name, MaxServerNameLength)
+	}
+	return nil
+}
+
 // Run is one start of an agent: a number that goes up with every start, and
 // a random ID.
 type Run struct {
