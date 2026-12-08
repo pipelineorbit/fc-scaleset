@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -214,25 +216,26 @@ func TestRefusesNewerDatabase(t *testing.T) {
 func TestBacksUpBeforeMigrating(t *testing.T) {
 	dir := t.TempDir()
 	now := func() time.Time { return time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC) }
-	initial, err := fs.ReadFile(migrations.FS, "00001_initial.sql")
+	// Every real migration, then test ones after them.
+	v1 := fstest.MapFS{}
+	real, err := fs.Glob(migrations.FS, "*.sql")
 	require.NoError(t, err)
-	v1 := fstest.MapFS{
-		"00001_initial.sql": {Data: initial},
-		"00002_a.sql":       {Data: []byte("-- +goose Up\nCREATE TABLE a (x INTEGER);\nINSERT INTO a VALUES (1);\n")},
+	for _, name := range real {
+		data, err := fs.ReadFile(migrations.FS, name)
+		require.NoError(t, err)
+		v1[name] = &fstest.MapFile{Data: data}
 	}
+	v1["90001_a.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE a (x INTEGER);\nINSERT INTO a VALUES (1);\n")}
 	s := open(t, dir, Options{Now: now, migrations: v1})
 	require.NoError(t, s.Close())
 	_, err = os.Stat(filepath.Join(dir, BackupDir))
 	require.ErrorIs(t, err, os.ErrNotExist, "a new database has nothing to back up")
 
-	v2 := fstest.MapFS{
-		"00001_initial.sql": v1["00001_initial.sql"],
-		"00002_a.sql":       v1["00002_a.sql"],
-		"00003_b.sql":       {Data: []byte("-- +goose Up\nCREATE TABLE b (y INTEGER);\n")},
-	}
+	v2 := maps.Clone(v1)
+	v2["90002_b.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE b (y INTEGER);\n")}
 	s = open(t, dir, Options{Now: now, migrations: v2})
 
-	backup := filepath.Join(dir, BackupDir, "before-migration-2-20261208T100000Z.db")
+	backup := filepath.Join(dir, BackupDir, "before-migration-90001-20261208T100000Z.db")
 	assert.Equal(t, os.FileMode(0o600), mode(t, backup))
 	b, err := sql.Open("sqlite", dsn(backup, reader))
 	require.NoError(t, err)
@@ -244,11 +247,11 @@ func TestBacksUpBeforeMigrating(t *testing.T) {
 
 	status, err := s.Status(context.Background())
 	require.NoError(t, err)
-	require.Len(t, status, 3)
+	require.Len(t, status, len(real)+2)
 	for _, m := range status {
 		assert.True(t, m.Applied, m.Name)
 	}
-	assert.Equal(t, "00003_b.sql", status[2].Name)
+	assert.Equal(t, "90002_b.sql", status[len(status)-1].Name)
 }
 
 func TestBackup(t *testing.T) {
@@ -326,4 +329,34 @@ func TestCloseWaitsForTransactions(t *testing.T) {
 	lock, err := lockDir(dir)
 	require.NoError(t, err)
 	lock.Close()
+}
+
+func TestJobsGetSeenAtFromGitHubsTimes(t *testing.T) {
+	dir := t.TempDir()
+	initial, err := fs.ReadFile(migrations.FS, "00001_initial.sql")
+	require.NoError(t, err)
+	// A database from before 00002, made without the store, whose queries
+	// need the new column.
+	old, err := sql.Open("sqlite", dsn(filepath.Join(dir, DatabaseFile), writer))
+	require.NoError(t, err)
+	p, err := goose.NewProvider(goose.DialectSQLite3, old, fstest.MapFS{"00001_initial.sql": {Data: initial}}, goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	_, err = p.Up(context.Background())
+	require.NoError(t, err)
+	_, err = old.Exec(`INSERT INTO jobs (scale_set, runner_request_id, queued_at, finished_at) VALUES
+		('linux', 1, 1000, 5000), ('linux', 2, NULL, 7000)`)
+	require.NoError(t, err)
+	require.NoError(t, old.Close())
+
+	s := open(t, dir, Options{})
+	rows, err := s.writer.Query("SELECT runner_request_id, seen_at FROM jobs ORDER BY runner_request_id")
+	require.NoError(t, err)
+	defer rows.Close()
+	got := map[int64]int64{}
+	for rows.Next() {
+		var id, seen int64
+		require.NoError(t, rows.Scan(&id, &seen))
+		got[id] = seen
+	}
+	assert.Equal(t, map[int64]int64{1: 1000, 2: 7000}, got)
 }

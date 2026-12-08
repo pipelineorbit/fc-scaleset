@@ -50,20 +50,19 @@ are two ways to set it up:
   host in `agents.url` and for `localhost`, `127.0.0.1` and `::1`, so an agent
   on the same machine can use `https://127.0.0.1:8443`. The serving
   certificate is valid for a year and renewed 30 days before it expires,
-  without a restart. Join tokens carry the CA's SHA-256 fingerprint.
+  without a restart. Join tokens carry the CA's certificate.
 - **Your own certificate**, from a public CA or your own: set `certFile` and
-  `keyFile`. Join tokens then carry no fingerprint, and agents check the
+  `keyFile`. Join tokens then carry no CA, and agents check the
   certificate against the system's roots, or `caFile` in their config. A
   reload picks up renewed files.
 
-The controller sends its CA certificate in the TLS handshake, after the
-serving certificate. When an agent joins, it checks, before sending anything:
-that the chain includes a CA whose SHA-256 matches the token's fingerprint,
-that this CA signed the serving certificate, that the certificate is valid
-now, and that it names the host in the controller URL. From then on it trusts
-only the CA it saved, with the usual hostname and expiry checks. It never
-falls back to anything weaker, and never follows a redirect. Nobody copies CA
-files around, and nobody needs an "insecure" flag.
+When an agent joins, it trusts only the CA certificate in its join token,
+and Go's standard TLS verification checks the controller against it, before
+anything is sent: a chain to that CA, valid now, naming the host in the
+controller URL. The agent saves that CA and trusts only it from then on. It
+never falls back to anything weaker, never follows a redirect, and has no
+certificate checking of its own to get wrong. Nobody copies CA files around,
+and nobody needs an "insecure" flag.
 
 Replacing the controller's CA means joining the agents again; that's rare
 enough not to automate in the first version.
@@ -78,10 +77,13 @@ response to take 65 seconds, for the long poll.
 
 ```sh
 $ sudo fc-scaleset ctl join-token create --labels pool=large,region=fsn1
-fcs1.k3v9q2.Zt0b8...Qw.2f6c1e...9a
+fcs1.k3v9q2.Zt0b8...Qw.MIIBnjCCAUSg...Aw
 ```
 
-A join token is `fcs1.<id>.<secret>.<CA fingerprint>`. The controller stores
+A join token is `fcs1.<id>.<secret>.<CA>`, where `<CA>` is the controller's
+CA certificate (DER, base64url), a few hundred characters with the
+controller's ECDSA P-256 key, or empty when the controller uses your own
+certificate. It's long, but it's copied as a file. The controller stores
 the id with a hash of the secret, the expiry, the uses left and the labels
 that servers joining with it get (with `--dedicated`, some of them can be
 [dedicated](02-controller.md#servers)). It's good for one join within an hour,
@@ -389,6 +391,7 @@ might return, is retried like a network error.
 | `409 reconnect_required` | Sends connect again with the same run. Nothing is stopped. |
 | `413` | Sends its next report without diagnostics. |
 | `429` | Waits as `Retry-After` says. |
+| `403 join_refused` or `409 name_taken` on join | The join token is unknown, expired or used up, or another server has the name. The agent exits with the error; a retry can't fix either ([Joining](#joining)). |
 | `426 version_unsupported` on connect | The controller doesn't support this agent's version; the message says which ones it does. The agent retries every minute, so upgrading either side fixes it. |
 
 Timeouts: the agent's HTTP client allows 70 seconds for a long poll and 15 for

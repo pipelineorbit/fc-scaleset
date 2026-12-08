@@ -9,9 +9,9 @@ Progress is tracked in
 | Step | What | Status |
 |---|---|---|
 | 0 | Foundations: this site, the guest's `listening` line | Done |
-| 1 | Store: SQLite, sqlc, goose | In progress |
+| 1 | Store: SQLite, sqlc, goose | Done |
 | 2 | Images: the runner contract checks, `image push` | Done |
-| 3 | Agent and protocol | Planned |
+| 3 | Agent and protocol | In progress: the protocol's types and the agent's client |
 | 4 | Controller core, first end-to-end run | Planned |
 | 5 | Failures and operations | Planned |
 | 6 | Web UI and metrics | Planned |
