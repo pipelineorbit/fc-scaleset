@@ -940,3 +940,37 @@ func TestAFoundRegistrationIsRemovedLaterWithoutAnotherLookup(t *testing.T) {
 		t.Fatalf("looked up %d times", n)
 	}
 }
+
+func TestTimeoutsAndScaleDownDontGoBelowTheMinimum(t *testing.T) {
+	h := newWorkerHarness(t, func(c *ScaleSetConfig) { c.MinRunners = 1 })
+	a := h.join("fsn1-01")
+	ctx := context.Background()
+	idle := func(name string, at time.Time) {
+		h.tx(func(q *db.Queries, rev int64) error {
+			_, err := q.MarkIdle(ctx, db.MarkIdleParams{Now: at.UnixMilli(), Revision: rev, Name: name})
+			return err
+		})
+	}
+	// fc-overrun's stop time and grace run out at later. Both runners are
+	// idle long enough for scale-down by then, fc-spare longer, so
+	// scale-down would pick it in the same pass that removes fc-overrun.
+	later := h.now.Add(6*time.Hour + overrunGrace)
+	h.registering(a, "fc-overrun")
+	h.live(0)
+	h.reconcile()
+	idle("fc-overrun", later.Add(-30*time.Minute))
+	h.now = later.Add(-10 * time.Minute)
+	h.registering(a, "fc-spare")
+	h.live(1)
+	h.reconcile()
+	idle("fc-spare", later.Add(-time.Hour))
+	h.now = later
+	h.live(0)
+	h.reconcile()
+	if rn := h.runner("fc-overrun"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endLifetime {
+		t.Fatalf("fc-overrun: %s %q", rn.Phase, rn.EndReason)
+	}
+	if rn := h.runner("fc-spare"); rn.Phase != agentapi.PhaseIdle {
+		t.Fatalf("fc-spare was removed too, leaving fewer than minRunners: %s %q", rn.Phase, rn.EndReason)
+	}
+}

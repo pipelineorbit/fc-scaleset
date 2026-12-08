@@ -583,7 +583,16 @@ func (w *worker) reconcile(ctx context.Context) error {
 		return err
 	}
 
-	scaleDown, err := w.scale(ctx, runners)
+	// Runners being removed for a timeout don't count as active: the count
+	// they leave behind is what's scaled.
+	leaving := map[string]bool{}
+	for _, r := range removals {
+		leaving[r.runner.Name] = true
+	}
+	for _, rn := range overrun {
+		leaving[rn.Name] = true
+	}
+	scaleDown, err := w.scale(ctx, runners, leaving)
 	if err != nil {
 		return err
 	}
@@ -619,7 +628,7 @@ func (w *worker) reconcile(ctx context.Context) error {
 
 // scale adds or cancels pending runners to meet the desired count, and
 // returns the idle runners to remove for it.
-func (w *worker) scale(ctx context.Context, runners []db.Runner) ([]db.Runner, error) {
+func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[string]bool) ([]db.Runner, error) {
 	w.mu.Lock()
 	stats, live := w.stats, w.sess != nil
 	w.mu.Unlock()
@@ -630,6 +639,9 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner) ([]db.Runner, e
 	desired := min(w.cfg.MaxRunners, w.cfg.MinRunners+stats.TotalAssignedJobs)
 	var active, pending, idle []db.Runner
 	for _, rn := range runners {
+		if leaving[rn.Name] {
+			continue
+		}
 		switch rn.Phase {
 		case "pending":
 			pending = append(pending, rn)
