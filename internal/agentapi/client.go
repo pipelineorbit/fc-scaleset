@@ -63,7 +63,6 @@ func NewClient(baseURL string, roots *x509.CertPool) (*Client, error) {
 	}, nil
 }
 
-// WithIdentity returns a client that authenticates as a server, in a run.
 // CAPool is a pool of just the CA certificate caDER, as a join token carries.
 func CAPool(caDER []byte) (*x509.CertPool, error) {
 	ca, err := x509.ParseCertificate(caDER)
@@ -85,6 +84,7 @@ func PEMPool(pemCerts []byte) (*x509.CertPool, error) {
 	return pool, nil
 }
 
+// WithIdentity returns a client that authenticates as a server, in a run.
 func (c *Client) WithIdentity(serverToken string, run Run) *Client {
 	cp := *c
 	cp.token = serverToken
