@@ -570,6 +570,11 @@ func checkCAFile(what, path string) error {
 		if block.Type != "CERTIFICATE" {
 			return fmt.Errorf("%s holds a %s, not only certificates", what, block.Type)
 		}
+		// Headers can carry any text, and x509.CertPool skips a certificate
+		// that has them.
+		if len(block.Headers) != 0 {
+			return fmt.Errorf("%s has a certificate with PEM headers", what)
+		}
 		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
