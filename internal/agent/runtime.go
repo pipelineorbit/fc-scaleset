@@ -474,16 +474,11 @@ func (r *runtime) launch(ctx context.Context, v *vm) {
 	<-r.launches
 	r.mu.Lock()
 	v.cancelLaunch()
-	var tail string
-	if err == nil && v.cancelReason != "" {
-		// The launch finished as it was cancelled: stop what it booted.
-		r.mu.Unlock()
-		_ = h.Stop(context.WithoutCancel(ctx))
-		tail = h.ConsoleTail()
-		r.mu.Lock()
-		err = errors.New(v.cancelReason)
-	}
+	// A launch that finished as it was cancelled booted all the same: it's
+	// tracked like any running microVM, and reconcile stops it, since it's
+	// wanted stopped or past its stop time.
 	if err != nil {
+		var tail string
 		var t interface{ ConsoleTail() string }
 		if errors.As(err, &t) {
 			tail = t.ConsoleTail()

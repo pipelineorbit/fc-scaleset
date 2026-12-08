@@ -53,15 +53,19 @@ type fakeLauncher struct {
 	// ready makes Launch return a microVM that has already listened and
 	// exited.
 	ready bool
+	// ignoreCancel makes a blocked Launch boot even once it's cancelled.
+	ignoreCancel bool
 }
 
 func (l *fakeLauncher) Launch(ctx context.Context, spec VMSpec) (VM, error) {
 	l.mu.Lock()
 	l.active++
 	l.maxActive = max(l.maxActive, l.active)
-	block := l.block
+	block, ignoreCancel := l.block, l.ignoreCancel
 	l.mu.Unlock()
-	if block != nil {
+	if block != nil && ignoreCancel {
+		<-block
+	} else if block != nil {
 		select {
 		case <-block:
 		case <-ctx.Done():
@@ -706,4 +710,22 @@ func TestRefusalReasonsAreCleaned(t *testing.T) {
 	e := h.reportedError("fc-1")
 	assert.NotContains(t, e, "\x1b")
 	assert.LessOrEqual(t, len(e), agentapi.MaxErrorBytes)
+}
+
+func TestALaunchThatBootsAsItsCancelledIsStoppedLikeAnyOther(t *testing.T) {
+	h := start(t, roomy)
+	block := make(chan struct{})
+	h.launcher.mu.Lock()
+	h.launcher.block = block
+	h.launcher.ignoreCancel = true
+	h.launcher.mu.Unlock()
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.reportedAs("fc-1", agentapi.VMBooting)
+	h.f.update("fc-1", func(a *agentapi.Assignment) { a.Desired = agentapi.DesiredStopped; a.Phase = agentapi.PhaseStopping })
+	time.Sleep(100 * time.Millisecond)
+	// The launch ignores the cancellation and boots.
+	close(block)
+	h.reportedAs("fc-1", agentapi.VMExited)
+	assert.Equal(t, agentapi.ExitStopped, h.vmState("fc-1").Exit)
+	assert.Equal(t, 1, h.launcher.vm("fc-1").stops)
 }
