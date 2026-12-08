@@ -154,6 +154,14 @@ func TestTailBuffer(t *testing.T) {
 	assert.Equal(t, "23456789", tb.String())
 }
 
+func TestStartErrorKeepsTheTailOutOfItsMessage(t *testing.T) {
+	err := error(&StartError{Err: errors.New("firecracker exited before its API socket appeared"), tail: "panic: no rootfs"})
+	assert.Equal(t, "firecracker exited before its API socket appeared", err.Error())
+	var withTail interface{ ConsoleTail() string }
+	require.ErrorAs(t, err, &withTail)
+	assert.Equal(t, "panic: no rootfs", withTail.ConsoleTail())
+}
+
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("broken") }

@@ -185,6 +185,7 @@ func (l *Launcher) Start(ctx context.Context, spec Spec) (*Machine, error) {
 			// The process started: its wait goroutine cleans up once it's gone.
 			m.Kill()
 			<-m.Done()
+			return nil, &StartError{Err: err, tail: m.ConsoleTail()}
 		}
 		return nil, err
 	}
@@ -545,6 +546,20 @@ func PruneLogs(dir string, maxAge time.Duration) error {
 	}
 	return errors.Join(errs...)
 }
+
+// StartError is a microVM that started but failed to boot. Its console tail
+// says why, and isn't in the message, so it doesn't end up in logs by
+// accident.
+type StartError struct {
+	Err  error
+	tail string
+}
+
+func (e *StartError) Error() string { return e.Err.Error() }
+func (e *StartError) Unwrap() error { return e.Err }
+
+// ConsoleTail is the end of the console when the boot failed.
+func (e *StartError) ConsoleTail() string { return e.tail }
 
 // tailBuffer keeps the last max bytes written to it. It never fails.
 type tailBuffer struct {
