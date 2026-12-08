@@ -114,7 +114,7 @@ query, so a broken query fails the build even when no other test calls it.
 | `join_tokens` | Unexpired join tokens | `id`, `secret_hash`, `labels`, `dedicated`, `expires_at`, `uses_left` |
 | `scale_sets` | Runtime state of each scale set, configured or still draining | `name`, `github_id`, `config` (as loaded, without secrets: enough to rebuild its GitHub client), `image_digest`, `recent_digests` (the last few, newest first, each with its manifest's version and source, so each server can keep the newest it has ready), `rejected_digest` (the newest digest that failed the image check, and why), `paused`, `removed_at`, `status` |
 | `runners` | Every runner, from `pending` until its row is deleted | `name`, `scale_set`, `server_id`, `phase`, `registration`, `github_runner_id`, `image`, `vcpus`, `memory_mib`, `disk_gib`, `desired`, `stop_at`, `assigned_revision`, `vm_gone_at`, `end_reason`, `error`, `console_tail`, `next_lookup_at`, a timestamp per phase, `revision` |
-| `jobs` | Every job message, one row per runner request | `scale_set` and `runner_request_id` (together the key), `job_id`, `repository`, `workflow_ref`, `job_display_name`, `event_name`, `run_url` (the workflow run on the GitHub the job ran on, built when it's recorded, so it stays right if the scale set's name is later used on another GitHub), `runner_name`, `result`, `queued_at`, `runner_assigned_at`, `finished_at` |
+| `jobs` | Every job message, one row per runner request | `scale_set` and `runner_request_id` (together the key), `job_id`, `repository`, `workflow_ref`, `job_display_name`, `event_name`, `run_url` (the workflow run on the GitHub the job ran on, built when it's recorded, so it stays right if the scale set's name is later used on another GitHub), `runner_name`, `result`, `queued_at`, `runner_assigned_at`, `finished_at`, and `seen_at` (when the controller first heard of the job, which lists and retention go by, since GitHub's times can be missing) |
 | `events` | What happened, for the UI | `id` (a ULID, so IDs sort by time), `at`, `severity`, `kind`, `object`, `reason`, `message` |
 | `server_samples` | One row per server per minute | `server_id`, `at`, `cpu_percent`, `memory_used_mib`, `disk_free_gib`, `load1`, `microvms` |
 | `scale_set_samples` | One row per scale set per minute | `scale_set`, `at`, `desired`, `pending`, `starting`, `idle`, `busy`, `assigned_jobs` |
@@ -137,7 +137,7 @@ Indexes:
 | `runners (scale_set, phase)` | Workers |
 | `runners (phase, created_at)` | The scheduler |
 | `runners (terminated_at)`, `events (at)`, `*_samples (at)` | The garbage collector |
-| `jobs (scale_set, queued_at)`, `jobs (repository, queued_at)`, `jobs (runner_name)` | The UI's job lists and stats |
+| `jobs (seen_at)`, `jobs (scale_set, seen_at)`, `jobs (repository, seen_at)`, `jobs (runner_name)` | The UI's job lists and stats, and retention |
 | `server_samples (server_id, at)`, `scale_set_samples (scale_set, at)` | Charts |
 
 ## Revisions and conditional updates

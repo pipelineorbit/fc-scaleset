@@ -10,3 +10,14 @@ sql:
         emit_prepared_queries: true
         emit_empty_slices: true
         emit_pointers_for_null_types: true
+        rename:
+          github_id: GitHubID
+          github_runner_id: GitHubRunnerID
+          vcpus: VCPUs
+          memory_mib: MemoryMiB
+          disk_gib: DiskGiB
+          vm_gone_at: VMGoneAt
+          memory_used_mib: MemoryUsedMiB
+          disk_free_gib: DiskFreeGiB
+          microvms: MicroVMs
+          run_url: RunURL

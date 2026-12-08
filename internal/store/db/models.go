@@ -34,12 +34,13 @@ type Job struct {
 	WorkflowRef      string
 	JobDisplayName   string
 	EventName        string
-	RunUrl           string
+	RunURL           string
 	RunnerName       string
 	Result           string
 	QueuedAt         *int64
 	RunnerAssignedAt *int64
 	FinishedAt       *int64
+	SeenAt           int64
 }
 
 type JoinToken struct {
@@ -59,16 +60,16 @@ type Runner struct {
 	ServerName       string
 	Phase            string
 	Registration     string
-	GithubRunnerID   int64
+	GitHubRunnerID   int64
 	Image            string
-	Vcpus            int64
-	MemoryMib        int64
-	DiskGib          int64
+	VCPUs            int64
+	MemoryMiB        int64
+	DiskGiB          int64
 	BootArgs         string
 	Desired          string
 	StopAt           *int64
 	AssignedRevision int64
-	VmGoneAt         *int64
+	VMGoneAt         *int64
 	EndReason        string
 	Error            string
 	ConsoleTail      string
@@ -86,7 +87,7 @@ type Runner struct {
 
 type ScaleSet struct {
 	Name           string
-	GithubID       int64
+	GitHubID       int64
 	Config         string
 	ImageDigest    string
 	RecentDigests  string
@@ -131,10 +132,10 @@ type ServerSample struct {
 	ServerID      string
 	At            int64
 	CpuPercent    float64
-	MemoryUsedMib int64
-	DiskFreeGib   int64
+	MemoryUsedMiB int64
+	DiskFreeGiB   int64
 	Load1         float64
-	Microvms      int64
+	MicroVMs      int64
 }
 
 type UiSession struct {
