@@ -492,3 +492,75 @@ func TestSchedulerReadsAReportAndItsHoldTogether(t *testing.T) {
 		t.Fatalf("placed by the refusal report's figures once its hold was gone (%s)", why)
 	}
 }
+
+// statusFn sends reports for a server with these figures and microVMs.
+func (h *schedHarness) statusFn(r *reporter) func(alloc agentapi.Allocatable, vms ...agentapi.MicroVM) {
+	return func(alloc agentapi.Allocatable, vms ...agentapi.MicroVM) {
+		rev, _ := h.st.Read.CurrentRevision(context.Background())
+		host, _ := json.Marshal(agentapi.Host{CPUs: 16, Allocatable: alloc, Usage: agentapi.Usage{DiskFreeGiB: 500}})
+		r.seq++
+		if _, _, err := r.c.Status(context.Background(), agentapi.Status{
+			Seq: r.seq, ObservedController: h.srv.instance, ObservedRevision: rev, Host: host,
+			Images: json.RawMessage(`[{"digest":"sha256:1","diskGiB":20,"state":"ready"}]`), MicroVMs: vms,
+		}); err != nil {
+			h.t.Error(err)
+		}
+	}
+}
+
+func TestSchedulerDropsAPlacementWhoseServerReportedMeanwhile(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	_, r := h.server("fsn1-01", roomy(), "sha256:1")
+	status := h.statusFn(r)
+	full := roomy()
+	full.MemoryMiB = 1024
+	h.s.afterRead = func(string) {
+		h.s.afterRead = nil
+		status(full)
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if server, _ := h.placedOn("fc-1"); server != "" {
+		t.Fatal("placed by figures a newer report had replaced")
+	}
+	h.pass()
+	if server, why := h.placedOn("fc-1"); server != "" || !strings.Contains(why, "room") {
+		t.Fatalf("the next pass: %q (%s)", server, why)
+	}
+}
+
+func TestSchedulerDropsAPlacementWhoseServerReconnectedMeanwhile(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	a, _ := h.server("fsn1-01", roomy(), "sha256:1")
+	h.s.afterRead = func(string) {
+		h.s.afterRead = nil
+		h.connect(a, agentapi.Run{Number: 2, ID: "bbbb"})
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if server, _ := h.placedOn("fc-1"); server != "" {
+		t.Fatal("placed by the old run's figures after a new run connected")
+	}
+}
+
+func TestAPassStartedByARefusalSeesItsHold(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	a, r := h.server("fsn1-01", roomy(), "sha256:1")
+	h.place(a, "fc-0", nil)
+	h.pending("linux", "fc-1", 4096)
+	done := make(chan error, 1)
+	h.srv.fleet.wake = func(string) {
+		h.srv.fleet.wake = nil
+		go func() { done <- h.s.pass(context.Background()) }()
+	}
+	h.statusFn(r)(roomy(), vm("fc-0", agentapi.VMRefused))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if server, why := h.placedOn("fc-1"); server != "" || !strings.Contains(why, "held") {
+		t.Fatalf("a pass woken by the refusal placed on %q (%s)", server, why)
+	}
+}

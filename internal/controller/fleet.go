@@ -47,6 +47,8 @@ type fleet struct {
 
 	// wake, if set, is told about a change that may free room or need a
 	// scale set's worker: a runner that stopped or whose microVM is gone.
+	// It's called once the report is published, so a pass it starts sees
+	// the report's figures and hold.
 	wake func(scaleSet string)
 
 	mu sync.Mutex
@@ -96,13 +98,23 @@ func assigned(phase string) bool {
 	return false
 }
 
+// applied is what applying a report did.
+type applied struct {
+	resp agentapi.StatusResponse
+	// refused says the server refused a runner: it's held until its next
+	// report.
+	refused bool
+	// woken are the scale sets whose runners stopped or freed room, to wake
+	// once the report is published.
+	woken []string
+}
+
 // report applies one accepted report from a server. Reports from a server
-// are applied one at a time (the agent server's apply lock). refused says
-// the server refused a runner: it's held until its next report.
-func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status) (resp agentapi.StatusResponse, refused bool, err error) {
+// are applied one at a time (the agent server's apply lock).
+func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status) (applied, error) {
 	runners, err := f.store.Read.ListServerRunners(ctx, &server.ID)
 	if err != nil {
-		return agentapi.StatusResponse{}, false, err
+		return applied{}, err
 	}
 	placed := make(map[string]db.Runner, len(runners))
 	for _, rn := range runners {
@@ -111,7 +123,8 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 		}
 	}
 
-	resp = agentapi.StatusResponse{Done: []string{}}
+	resp := agentapi.StatusResponse{Done: []string{}}
+	refused := false
 	var changes []change
 	var diags []diagnostics
 	// over are the ended microVMs: done once nothing is left to wait for,
@@ -169,7 +182,7 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 	if len(changes) > 0 {
 		terminated, err := f.apply(ctx, changes)
 		if err != nil {
-			return agentapi.StatusResponse{}, false, err
+			return applied{}, err
 		}
 		for _, c := range changes {
 			if c.reportedOver && terminated[c.runner.Name] {
@@ -187,20 +200,17 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 			resp.Done = append(resp.Done, m.Name)
 		}
 	}
+	out := applied{resp: resp, refused: refused}
 	if len(changes) == 0 {
-		return resp, refused, nil
+		return out, nil
 	}
 	f.notify.changed(server.ID)
-	if f.wake != nil {
-		woken := map[string]bool{}
-		for _, c := range changes {
-			if !c.idle && !woken[c.runner.ScaleSet] {
-				woken[c.runner.ScaleSet] = true
-				f.wake(c.runner.ScaleSet)
-			}
+	for _, c := range changes {
+		if !c.idle && !slices.Contains(out.woken, c.runner.ScaleSet) {
+			out.woken = append(out.woken, c.runner.ScaleSet)
 		}
 	}
-	return resp, refused, nil
+	return out, nil
 }
 
 // endReason is why a runner ends when its microVM is reported over.

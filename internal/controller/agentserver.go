@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,6 +96,9 @@ type serverState struct {
 	// poll is closed to end the server's waiting long poll when a new one
 	// arrives.
 	poll chan struct{}
+	// gen goes up whenever latest changes: a new report published or a new
+	// run. A placement made from an older generation is dropped.
+	gen uint64
 	// latest is the last report applied from this run, which the
 	// scheduler places by: the database's copy is written less often.
 	latest *latestReport
@@ -109,6 +113,7 @@ type latestReport struct {
 	images []agentapi.ImageStatus
 	at     time.Time
 	held   bool
+	gen    uint64
 }
 
 func newAgentServer(st *store.Store, logger *slog.Logger) *agentServer {
@@ -405,6 +410,7 @@ func (st *serverState) reset(run agentapi.Run, renewed time.Time) {
 	st.renewed, st.touched, st.wrote = renewed, time.Time{}, time.Time{}
 	st.lastFacts = ""
 	st.latest = nil
+	st.gen++
 }
 
 func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
@@ -727,15 +733,22 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 		st.wrote, st.lastFacts = now, facts
 		s.mu.Unlock()
 	}
-	resp, refused, err := s.fleet.report(ctx, server, report)
+	result, err := s.fleet.report(ctx, server, report)
 	if err != nil {
 		s.unavailable(w, "status", err)
 		return
 	}
 	// Published once applied: the report's figures and its hold together.
 	s.mu.Lock()
-	st.latest = &latestReport{host: host, images: images, at: now, held: refused}
+	st.gen++
+	st.latest = &latestReport{host: host, images: images, at: now, held: result.refused, gen: st.gen}
 	s.mu.Unlock()
+	if s.fleet.wake != nil {
+		for _, name := range result.woken {
+			s.fleet.wake(name)
+		}
+	}
+	resp := result.resp
 	writeJSON(w, resp)
 }
 
@@ -759,6 +772,34 @@ func (s *agentServer) latest(serverID string) (latestReport, bool) {
 		return latestReport{}, false
 	}
 	return *st.latest, true
+}
+
+// generation is a server's current generation: see serverState.gen.
+func (s *agentServer) generation(serverID string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st, ok := s.servers[serverID]; ok {
+		return st.gen
+	}
+	return 0
+}
+
+// lockServers takes the apply locks of servers, in order, so a placement
+// can be checked and written while no report is applied and no run
+// connects on them.
+func (s *agentServer) lockServers(ids []string) (unlock func()) {
+	ids = slices.Sorted(slices.Values(ids))
+	ids = slices.Compact(ids)
+	states := make([]*serverState, len(ids))
+	for i, id := range ids {
+		states[i] = s.state(id)
+		states[i].apply.Lock()
+	}
+	return func() {
+		for i := len(states) - 1; i >= 0; i-- {
+			states[i].apply.Unlock()
+		}
+	}
 }
 
 // shutdown ends every waiting poll at once, so a restart doesn't wait for

@@ -128,6 +128,7 @@ type serverView struct {
 	ready     map[string]bool // digest@diskGiB
 	notReady  string          // why it isn't ready, or ""
 	excluded  string          // cordoned, draining or held, or ""
+	gen       uint64          // the generation its figures are from
 
 	vcpus, memoryMiB, diskGiB, microVMs, launching int
 }
@@ -241,6 +242,7 @@ func (s *scheduler) serverViews(ctx context.Context) ([]*serverView, error) {
 		case !ok || now.Sub(latest.at) > readyWithin:
 			sv.notReady = "no report in the last " + readyWithin.String()
 		default:
+			sv.gen = latest.gen
 			sv.capacity = latest.host.Allocatable
 			sv.setImages(latest.images)
 			for _, c := range latest.host.Checks {
@@ -342,8 +344,29 @@ func (s *scheduler) pass(ctx context.Context) error {
 
 	placedSets := map[string]bool{}
 	if len(placements) > 0 {
+		// The placements are checked and written while no report is applied
+		// and no run connects on their servers. One whose server has
+		// reported or reconnected since its figures were read is dropped,
+		// and the scheduler runs again.
+		ids := make([]string, 0, len(placements))
+		for _, p := range placements {
+			ids = append(ids, p.server.ID)
+		}
+		unlock := s.srv.lockServers(ids)
+		stale := false
+		placements = slices.DeleteFunc(placements, func(p placement) bool {
+			if s.srv.generation(p.server.ID) != p.server.gen {
+				stale = true
+				reasons[p.runner.Name] = "its server reported again while it was being placed"
+				return true
+			}
+			return false
+		})
 		err := s.store.Tx(ctx, func(q *db.Queries) error {
 			clear(placedSets)
+			if len(placements) == 0 {
+				return nil
+			}
 			rev, err := q.NextRevision(ctx)
 			if err != nil {
 				return err
@@ -364,8 +387,12 @@ func (s *scheduler) pass(ctx context.Context) error {
 			}
 			return nil
 		})
+		unlock()
 		if err != nil {
 			return fmt.Errorf("failed to place runners: %w", err)
+		}
+		if stale {
+			s.wake()
 		}
 	}
 	s.mu.Lock()
