@@ -71,6 +71,26 @@ func (h *resolverHarness) row() db.ScaleSet {
 	return row
 }
 
+// eventsOf are the scale set's events of a kind: two in the same
+// millisecond can list in either order.
+func (h *resolverHarness) eventsOf(kind string) []db.Event {
+	h.t.Helper()
+	var out []db.Event
+	for _, e := range h.events() {
+		if e.Kind == kind {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (h *resolverHarness) rejected() rejection {
+	h.t.Helper()
+	var rej rejection
+	_ = json.Unmarshal([]byte(h.row().RejectedDigest), &rej)
+	return rej
+}
+
 func (h *resolverHarness) events() []db.Event {
 	h.t.Helper()
 	events, err := h.st.Read.ListEvents(context.Background(), db.ListEventsParams{Before: "~", Object: "scaleset/linux", PageSize: 100})
@@ -94,7 +114,7 @@ func TestANewDigestRollsOut(t *testing.T) {
 	default:
 		t.Fatal("agents weren't told about the new image")
 	}
-	if len(h.rolled) != 1 || len(h.events()) != 1 || h.events()[0].Kind != "image-rollout" || !strings.Contains(h.events()[0].Message, "20261208.1") {
+	if ev := h.eventsOf("image-rollout"); len(h.rolled) != 1 || len(ev) != 1 || !strings.Contains(ev[0].Message, "20261208.1") || h.row().ImageRootfsBytes != 1<<30 {
 		t.Fatalf("rolled out %v, events %+v", h.rolled, h.events())
 	}
 	// The same digest again changes nothing.
@@ -138,8 +158,8 @@ func TestAnImageThatFailsTheCheckIsntRolledOut(t *testing.T) {
 			if row.ImageDigest != sha('a') || rej.Digest != sha('b') || rej.Reason == "" {
 				t.Fatalf("digest %s, rejected %s", row.ImageDigest, row.RejectedDigest)
 			}
-			if ev := h.events(); len(ev) != 2 || ev[0].Kind != "image-rejected" || ev[0].Severity != "warning" {
-				t.Fatalf("events %+v: want one rejection", ev)
+			if ev := h.eventsOf("image-rejected"); len(ev) != 1 || ev[0].Severity != "warning" {
+				t.Fatalf("events %+v: want one rejection", h.events())
 			}
 		})
 	}
@@ -170,5 +190,62 @@ func TestAPinnedDigestIsntResolvedAgain(t *testing.T) {
 	h.reg.digest = sha('d')
 	if err := h.resolve(); err != nil || h.row().ImageDigest != sha('a') {
 		t.Fatalf("%v, digest %s", err, h.row().ImageDigest)
+	}
+}
+
+func TestARejectionIsClearedOnceTheConfigurationResolvesToTheCurrentImage(t *testing.T) {
+	h := newResolverHarness(t)
+	if err := h.resolve(); err != nil {
+		t.Fatal(err)
+	}
+	reject := func() {
+		h.reg.digest, h.reg.err = sha('b'), fmt.Errorf("x: %w", image.ErrNotRunnerImage)
+		if err := h.resolve(); err != nil || h.rejected().Digest != sha('b') {
+			t.Fatalf("%v, rejected %+v", err, h.rejected())
+		}
+		h.reg.digest, h.reg.err = sha('a'), nil
+	}
+	// The tag moves back to the running image.
+	reject()
+	if err := h.resolve(); err != nil || h.rejected().Digest != "" {
+		t.Fatalf("%v, rejected %+v", err, h.rejected())
+	}
+	// Or the configuration pins it, without fetching it again.
+	reject()
+	calls := h.reg.calls
+	h.cfg.Image = repo + "@" + sha('a')
+	if err := h.resolve(); err != nil || h.rejected().Digest != "" || h.reg.calls != calls {
+		t.Fatalf("%v, rejected %+v, fetched %d more", err, h.rejected(), h.reg.calls-calls)
+	}
+	if n := len(h.eventsOf("image-rollout")); n != 1 {
+		t.Fatalf("%d rollouts recorded", n)
+	}
+}
+
+func TestAPinThatTheRegistryAnswersWithTheCurrentImageIsRejected(t *testing.T) {
+	h := newResolverHarness(t)
+	if err := h.resolve(); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.Image = repo + "@" + sha('b')
+	if err := h.resolve(); err != nil || h.rejected().Digest != sha('a') || !strings.Contains(h.rejected().Reason, sha('b')) {
+		t.Fatalf("%v, rejected %+v", err, h.rejected())
+	}
+}
+
+func TestARejectionIsRecordedOncePerDigest(t *testing.T) {
+	h := newResolverHarness(t)
+	h.reg.digest = sha('b')
+	for _, missing := range []string{"kernel", "rootfs", "kernel"} {
+		h.reg.err = fmt.Errorf("no %s layer: %w", missing, image.ErrNotRunnerImage)
+		if err := h.resolve(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(h.eventsOf("image-rejected")); n != 1 {
+		t.Fatalf("%d rejection events for one digest", n)
+	}
+	if !strings.Contains(h.rejected().Reason, "kernel") {
+		t.Fatalf("the stored reason isn't the latest: %q", h.rejected().Reason)
 	}
 }

@@ -23,7 +23,7 @@ func (q *Queries) DeleteScaleSet(ctx context.Context, name string) (int64, error
 }
 
 const getScaleSet = `-- name: GetScaleSet :one
-SELECT name, github_id, config, image_digest, recent_digests, rejected_digest, paused, status, created_at, removed_at FROM scale_sets WHERE name = ?
+SELECT name, github_id, config, image_digest, recent_digests, rejected_digest, paused, status, created_at, removed_at, image_rootfs_bytes FROM scale_sets WHERE name = ?
 `
 
 func (q *Queries) GetScaleSet(ctx context.Context, name string) (ScaleSet, error) {
@@ -40,12 +40,13 @@ func (q *Queries) GetScaleSet(ctx context.Context, name string) (ScaleSet, error
 		&i.Status,
 		&i.CreatedAt,
 		&i.RemovedAt,
+		&i.ImageRootfsBytes,
 	)
 	return i, err
 }
 
 const listScaleSets = `-- name: ListScaleSets :many
-SELECT name, github_id, config, image_digest, recent_digests, rejected_digest, paused, status, created_at, removed_at FROM scale_sets ORDER BY name
+SELECT name, github_id, config, image_digest, recent_digests, rejected_digest, paused, status, created_at, removed_at, image_rootfs_bytes FROM scale_sets ORDER BY name
 `
 
 func (q *Queries) ListScaleSets(ctx context.Context) ([]ScaleSet, error) {
@@ -68,6 +69,7 @@ func (q *Queries) ListScaleSets(ctx context.Context) ([]ScaleSet, error) {
 			&i.Status,
 			&i.CreatedAt,
 			&i.RemovedAt,
+			&i.ImageRootfsBytes,
 		); err != nil {
 			return nil, err
 		}
@@ -115,19 +117,25 @@ func (q *Queries) SetScaleSetGitHubID(ctx context.Context, arg SetScaleSetGitHub
 }
 
 const setScaleSetImage = `-- name: SetScaleSetImage :exec
-UPDATE scale_sets SET image_digest = ?, recent_digests = ?, rejected_digest = '{}' WHERE name = ?
+UPDATE scale_sets SET image_digest = ?, image_rootfs_bytes = ?, recent_digests = ?, rejected_digest = '{}' WHERE name = ?
 `
 
 type SetScaleSetImageParams struct {
-	ImageDigest   string
-	RecentDigests string
-	Name          string
+	ImageDigest      string
+	ImageRootfsBytes int64
+	RecentDigests    string
+	Name             string
 }
 
 // A new digest passed the image check: it rolls out, and the previous ones
 // stay listed so each server can keep the newest it has ready.
 func (q *Queries) SetScaleSetImage(ctx context.Context, arg SetScaleSetImageParams) error {
-	_, err := q.exec(ctx, q.setScaleSetImageStmt, setScaleSetImage, arg.ImageDigest, arg.RecentDigests, arg.Name)
+	_, err := q.exec(ctx, q.setScaleSetImageStmt, setScaleSetImage,
+		arg.ImageDigest,
+		arg.ImageRootfsBytes,
+		arg.RecentDigests,
+		arg.Name,
+	)
 	return err
 }
 

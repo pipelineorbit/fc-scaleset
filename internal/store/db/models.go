@@ -86,16 +86,17 @@ type Runner struct {
 }
 
 type ScaleSet struct {
-	Name           string
-	GitHubID       int64
-	Config         string
-	ImageDigest    string
-	RecentDigests  string
-	RejectedDigest string
-	Paused         int64
-	Status         string
-	CreatedAt      int64
-	RemovedAt      *int64
+	Name             string
+	GitHubID         int64
+	Config           string
+	ImageDigest      string
+	RecentDigests    string
+	RejectedDigest   string
+	Paused           int64
+	Status           string
+	CreatedAt        int64
+	RemovedAt        *int64
+	ImageRootfsBytes int64
 }
 
 type ScaleSetSample struct {

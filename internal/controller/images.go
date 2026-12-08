@@ -84,9 +84,10 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 	if err != nil {
 		return err
 	}
+	pinned := pinnedDigest(cfg.Image)
 	// A digest is never resolved again once it's in use.
-	if pinned := pinnedDigest(cfg.Image); pinned != "" && pinned == row.ImageDigest {
-		return nil
+	if pinned != "" && pinned == row.ImageDigest {
+		return r.clearRejection(ctx, cfg.Name, row)
 	}
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
@@ -98,11 +99,13 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 		return fmt.Errorf("failed to resolve %s: %w", cfg.Image, err)
 	}
 	digest := desc.Digest.String()
-	if digest == row.ImageDigest {
-		return nil
-	}
-	if pinned := pinnedDigest(cfg.Image); pinned != "" && pinned != digest {
+	if pinned != "" && pinned != digest {
 		return r.reject(ctx, cfg.Name, row, digest, fmt.Sprintf("the registry returned %s for %s", digest, pinned))
+	}
+	if digest == row.ImageDigest {
+		// The configuration resolves to what's running: a rejection of
+		// something else no longer applies.
+		return r.clearRejection(ctx, cfg.Name, row)
 	}
 	if limit := int64(cfg.DiskGiB) << 30; m.Rootfs.Uncompressed > limit {
 		return r.reject(ctx, cfg.Name, row, digest, fmt.Sprintf("its root file system is %d bytes, more than the scale set's %d GiB disk", m.Rootfs.Uncompressed, cfg.DiskGiB))
@@ -116,7 +119,9 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 	raw, _ := json.Marshal(recent)
 	now := r.now()
 	if err := r.store.Tx(ctx, func(q *db.Queries) error {
-		if err := q.SetScaleSetImage(ctx, db.SetScaleSetImageParams{ImageDigest: digest, RecentDigests: string(raw), Name: cfg.Name}); err != nil {
+		if err := q.SetScaleSetImage(ctx, db.SetScaleSetImageParams{
+			ImageDigest: digest, ImageRootfsBytes: m.Rootfs.Uncompressed, RecentDigests: string(raw), Name: cfg.Name,
+		}); err != nil {
 			return err
 		}
 		msg := fmt.Sprintf("%s rolls out as %s", cfg.Image, digest)
@@ -136,7 +141,19 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 	return nil
 }
 
-// reject records a digest that failed the image check, once.
+// clearRejection forgets a rejection that no longer applies.
+func (r *imageResolver) clearRejection(ctx context.Context, scaleSet string, row db.ScaleSet) error {
+	if row.RejectedDigest == "{}" || row.RejectedDigest == "" {
+		return nil
+	}
+	return r.store.Tx(ctx, func(q *db.Queries) error {
+		return q.SetScaleSetRejectedDigest(ctx, db.SetScaleSetRejectedDigestParams{RejectedDigest: "{}", Name: scaleSet})
+	})
+}
+
+// reject records a digest that failed the image check. Its event is
+// recorded once per digest: the reason can vary between fetches, and the
+// stored one is kept current.
 func (r *imageResolver) reject(ctx context.Context, scaleSet string, row db.ScaleSet, digest, reason string) error {
 	var prev rejection
 	_ = json.Unmarshal([]byte(row.RejectedDigest), &prev)
@@ -145,10 +162,16 @@ func (r *imageResolver) reject(ctx context.Context, scaleSet string, row db.Scal
 	}
 	now := r.now()
 	raw, _ := json.Marshal(rejection{Digest: digest, Reason: reason, At: now.UnixMilli()})
-	r.logger.Warn("an image failed the image check and isn't rolled out", "scaleSet", scaleSet, "digest", digest, "reason", reason)
+	newDigest := prev.Digest != digest
+	if newDigest {
+		r.logger.Warn("an image failed the image check and isn't rolled out", "scaleSet", scaleSet, "digest", digest, "reason", reason)
+	}
 	return r.store.Tx(ctx, func(q *db.Queries) error {
 		if err := q.SetScaleSetRejectedDigest(ctx, db.SetScaleSetRejectedDigestParams{RejectedDigest: string(raw), Name: scaleSet}); err != nil {
 			return err
+		}
+		if !newDigest {
+			return nil
 		}
 		return recordEvent(ctx, q, now, event{severity: "warning", kind: "image-rejected", object: "scaleset/" + scaleSet, reason: digest, message: reason})
 	})

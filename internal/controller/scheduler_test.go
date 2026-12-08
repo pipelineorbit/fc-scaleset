@@ -591,3 +591,17 @@ func TestImagesForKeepARegisteringRunnersImage(t *testing.T) {
 		t.Fatalf("the registering runner's image was dropped: %+v", got)
 	}
 }
+
+func TestADiskLoweredBelowTheImageMakesAScaleSetUnschedulable(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	h.tx(func(q *db.Queries, _ int64) error {
+		return q.SetScaleSetImage(context.Background(), db.SetScaleSetImageParams{ImageDigest: "sha256:1", ImageRootfsBytes: 21 << 30, RecentDigests: `["sha256:1"]`, Name: "linux"})
+	})
+	h.server("fsn1-01", roomy(), "sha256:1")
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if why := h.s.reason("fc-1"); !strings.Contains(why, "bigger than its 20 GiB disk") {
+		t.Fatalf("reason %q", why)
+	}
+}

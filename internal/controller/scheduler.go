@@ -174,6 +174,8 @@ func scaleSetViews(ctx context.Context, q *db.Queries) ([]scaleSetView, error) {
 			v.usable = "it's paused"
 		case row.ImageDigest == "":
 			v.usable = "its image hasn't passed the image check yet"
+		case row.ImageRootfsBytes > int64(v.config.DiskGiB)<<30:
+			v.usable = fmt.Sprintf("its image's root file system (%d bytes) is bigger than its %d GiB disk", row.ImageRootfsBytes, v.config.DiskGiB)
 		}
 		out = append(out, v)
 	}
