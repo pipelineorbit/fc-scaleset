@@ -206,6 +206,10 @@ func TestConfigErrorsDontQuoteSecrets(t *testing.T) {
 		"a token where a number goes":   strings.Replace(base, "installationID: 42", "installationID: "+secret, 1),
 		"a token where a duration goes": strings.Replace(base, "idleTimeout: 30m", "idleTimeout: "+secret, 1),
 		"a slashed token as a file":     strings.Replace(base, "tokenFile: ", "tokenFile: "+slashed+" #", 1),
+		"a token in a URL":              strings.Replace(base, "url: https://github.com/acme\n", "url: https://x:"+secret+"@github.com\n", 1),
+		"a token in a URL with a path":  strings.Replace(base, "url: https://github.com/acme\n", "url: https://x:"+secret+"@github.com/acme\n", 1),
+		"a token in a URL's query":      strings.Replace(base, "url: https://github.com/acme\n", "url: https://github.com/acme?token="+secret+"\n", 1),
+		"a URL that doesn't parse":      strings.Replace(base, "url: https://github.com/acme\n", "url: \"https://x:"+secret+"@github.com/%zz\"\n", 1),
 		"a slashed metrics token":       base + "web: {listen: '127.0.0.1:8080', passwordFile: " + slashed + ", metricsTokenFile: " + slashed + "}\n",
 	} {
 		_, err := ParseConfig([]byte(raw), known)

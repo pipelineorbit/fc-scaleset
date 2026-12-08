@@ -58,6 +58,12 @@ func NewClient(baseURL string, roots *x509.CertPool) (*Client, error) {
 	}, nil
 }
 
+// SafeURL is a URL to quote in an error: its scheme, host and path only,
+// since its user and query may hold a secret.
+func SafeURL(u *url.URL) string {
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+}
+
 // ParseControllerURL checks a controller URL: https, a host, and nothing
 // that doesn't belong in a base URL.
 func ParseControllerURL(s string) (*url.URL, error) {
@@ -67,7 +73,7 @@ func ParseControllerURL(s string) (*url.URL, error) {
 		return nil, errors.New("the controller URL must be https://<host>[:<port>]")
 	}
 	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("controller URL %q must be https://<host>[:<port>], without a user, query or fragment", u.Redacted())
+		return nil, fmt.Errorf("controller URL %q must be https://<host>[:<port>], without a user, query or fragment", SafeURL(u))
 	}
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	return u, nil

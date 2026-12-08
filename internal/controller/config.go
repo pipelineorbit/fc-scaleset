@@ -373,10 +373,15 @@ func (c *Config) Validate(knownFirecracker map[string]string) error {
 			add("%s: the name is used twice", where)
 		}
 		names[s.Name] = true
+		// The URL is quoted only redacted, and not at all when it doesn't
+		// parse: one with a token in it would otherwise reach the logs.
 		u, err := url.Parse(s.URL)
-		if err != nil || u.Scheme != "https" || u.Host == "" || strings.Trim(u.Path, "/") == "" {
-			add("%s: url %q must be https://<github>/<enterprise, organization or repository>", where, s.URL)
-		} else {
+		switch {
+		case err != nil:
+			add("%s: url must be https://<github>/<enterprise, organization or repository>", where)
+		case u.Scheme != "https" || u.Host == "" || strings.Trim(u.Path, "/") == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "":
+			add("%s: url %q must be https://<github>/<enterprise, organization or repository>, without a user, query or fragment", where, agentapi.SafeURL(u))
+		default:
 			key := strings.ToLower(u.Host + strings.TrimSuffix(u.Path, "/") + "|" + s.RunnerGroup + "|" + s.GitHubName())
 			if other, ok := onGitHub[key]; ok {
 				add("%s: the same scale set on GitHub as %s", where, other)

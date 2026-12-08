@@ -355,3 +355,23 @@ func TestBackoff(t *testing.T) {
 	assert.Equal(t, 30*time.Second, Backoff(100, 0))
 	assert.Equal(t, 24*time.Second, Backoff(100, 1), "jitter takes up to a fifth off")
 }
+
+func TestControllerURLErrorsDontQuoteSecrets(t *testing.T) {
+	for _, raw := range []string{
+		"https://x:notarealtoken@ctl.example",
+		"https://ctl.example/?token=notarealtoken",
+		"https://ctl.example/#notarealtoken",
+		"http://x:notarealtoken@ctl.example/%zz",
+	} {
+		_, err := ParseControllerURL(raw)
+		if err == nil {
+			t.Fatalf("%s was accepted", raw)
+		}
+		if strings.Contains(err.Error(), "notarealtoken") {
+			t.Errorf("the error quotes the secret: %v", err)
+		}
+	}
+	if _, err := ParseControllerURL("https://ctl.example:8443/"); err != nil {
+		t.Fatal(err)
+	}
+}
