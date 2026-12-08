@@ -87,6 +87,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.deleteTerminatedRunnersStmt, err = db.PrepareContext(ctx, deleteTerminatedRunners); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteTerminatedRunners: %w", err)
 	}
+	if q.expireExitsStmt, err = db.PrepareContext(ctx, expireExits); err != nil {
+		return nil, fmt.Errorf("error preparing query ExpireExits: %w", err)
+	}
 	if q.getCAStmt, err = db.PrepareContext(ctx, getCA); err != nil {
 		return nil, fmt.Errorf("error preparing query GetCA: %w", err)
 	}
@@ -237,6 +240,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.setStopAtStmt, err = db.PrepareContext(ctx, setStopAt); err != nil {
 		return nil, fmt.Errorf("error preparing query SetStopAt: %w", err)
 	}
+	if q.settleExitStmt, err = db.PrepareContext(ctx, settleExit); err != nil {
+		return nil, fmt.Errorf("error preparing query SettleExit: %w", err)
+	}
 	if q.stopRegisteringRunnerStmt, err = db.PrepareContext(ctx, stopRegisteringRunner); err != nil {
 		return nil, fmt.Errorf("error preparing query StopRegisteringRunner: %w", err)
 	}
@@ -378,6 +384,11 @@ func (q *Queries) Close() error {
 	if q.deleteTerminatedRunnersStmt != nil {
 		if cerr := q.deleteTerminatedRunnersStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing deleteTerminatedRunnersStmt: %w", cerr)
+		}
+	}
+	if q.expireExitsStmt != nil {
+		if cerr := q.expireExitsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing expireExitsStmt: %w", cerr)
 		}
 	}
 	if q.getCAStmt != nil {
@@ -630,6 +641,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing setStopAtStmt: %w", cerr)
 		}
 	}
+	if q.settleExitStmt != nil {
+		if cerr := q.settleExitStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing settleExitStmt: %w", cerr)
+		}
+	}
 	if q.stopRegisteringRunnerStmt != nil {
 		if cerr := q.stopRegisteringRunnerStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing stopRegisteringRunnerStmt: %w", cerr)
@@ -745,6 +761,7 @@ type Queries struct {
 	deleteSessionStmt             *sql.Stmt
 	deleteSessionsStmt            *sql.Stmt
 	deleteTerminatedRunnersStmt   *sql.Stmt
+	expireExitsStmt               *sql.Stmt
 	getCAStmt                     *sql.Stmt
 	getJobStmt                    *sql.Stmt
 	getJobByRunnerStmt            *sql.Stmt
@@ -795,6 +812,7 @@ type Queries struct {
 	setServerDrainingStmt         *sql.Stmt
 	setServerLabelsStmt           *sql.Stmt
 	setStopAtStmt                 *sql.Stmt
+	settleExitStmt                *sql.Stmt
 	stopRegisteringRunnerStmt     *sql.Stmt
 	stopRunnerStmt                *sql.Stmt
 	stopUnbusyRunnerStmt          *sql.Stmt
@@ -833,6 +851,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		deleteSessionStmt:             q.deleteSessionStmt,
 		deleteSessionsStmt:            q.deleteSessionsStmt,
 		deleteTerminatedRunnersStmt:   q.deleteTerminatedRunnersStmt,
+		expireExitsStmt:               q.expireExitsStmt,
 		getCAStmt:                     q.getCAStmt,
 		getJobStmt:                    q.getJobStmt,
 		getJobByRunnerStmt:            q.getJobByRunnerStmt,
@@ -883,6 +902,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		setServerDrainingStmt:         q.setServerDrainingStmt,
 		setServerLabelsStmt:           q.setServerLabelsStmt,
 		setStopAtStmt:                 q.setStopAtStmt,
+		settleExitStmt:                q.settleExitStmt,
 		stopRegisteringRunnerStmt:     q.stopRegisteringRunnerStmt,
 		stopRunnerStmt:                q.stopRunnerStmt,
 		stopUnbusyRunnerStmt:          q.stopUnbusyRunnerStmt,

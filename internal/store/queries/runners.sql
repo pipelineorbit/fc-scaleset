@@ -165,3 +165,19 @@ DELETE FROM runners WHERE name IN (
 
 -- name: ClearConsoleTails :execrows
 UPDATE runners SET console_tail = '' WHERE console_tail != '' AND phase = 'terminated' AND terminated_at < CAST(sqlc.arg(before) AS INTEGER);
+
+-- name: SettleExit :execrows
+-- A runner whose microVM exited before any job message arrived ends with
+-- the reason 'exited' until it's settled. A JobStarted or JobCompleted for
+-- it within the window makes it 'completed', which takes back the failure
+-- its exit counted. Only the end reason changes: the runner moves on to
+-- terminated meanwhile, and keeps its phase and times.
+UPDATE runners SET end_reason = 'completed'
+WHERE name = sqlc.arg(name) AND end_reason = 'exited' AND stopping_at >= CAST(sqlc.arg(since) AS INTEGER);
+
+-- name: ExpireExits :many
+-- Exits no job message settled within the window end as 'early-exit', which
+-- the metrics count.
+UPDATE runners SET end_reason = 'early-exit'
+WHERE end_reason = 'exited' AND stopping_at < CAST(sqlc.arg(before) AS INTEGER)
+RETURNING name, scale_set, server_id;

@@ -246,6 +246,64 @@ func TestJobCompletedGivesTheGuestTimeToExit(t *testing.T) {
 	assert.Equal(t, f.ms()+5_000, *f.runner("fc-2").StopAt)
 }
 
+func TestLateJobMessagesSettleAnEarlyExit(t *testing.T) {
+	f := newFixture(t)
+	f.addServer("s1")
+	window := 10 * time.Minute
+	exit := func(name string) {
+		f.addRunner(name, 1)
+		f.place(name, "s1")
+		// The guest rebooted before any job message arrived.
+		require.Equal(t, int64(1), f.stop(name, "exited"))
+		require.Equal(t, int64(1), f.vmGone(name))
+		require.Equal(t, int64(1), f.registrationRemoved(name))
+		require.Equal(t, int64(1), f.terminate(name))
+	}
+	settle := func(name string) int64 {
+		var n int64
+		f.write(func(q *db.Queries) error {
+			var err error
+			n, err = q.SettleExit(f.ctx, db.SettleExitParams{Name: name, Since: f.ms() - window.Milliseconds()})
+			return err
+		})
+		return n
+	}
+	expire := func() []db.ExpireExitsRow {
+		var rows []db.ExpireExitsRow
+		f.write(func(q *db.Queries) error {
+			var err error
+			rows, err = q.ExpireExits(f.ctx, f.ms()-window.Milliseconds())
+			return err
+		})
+		return rows
+	}
+
+	exit("fc-late")
+	before := f.runner("fc-late")
+	f.advance(time.Minute)
+	// Its JobStarted arrives after it was terminated: the phase can't move,
+	// but the end reason settles.
+	assert.Zero(t, f.busy("fc-late"))
+	assert.Equal(t, int64(1), settle("fc-late"))
+	after := f.runner("fc-late")
+	assert.Equal(t, "completed", after.EndReason)
+	assert.Equal(t, "terminated", after.Phase)
+	assert.Equal(t, before.TerminatedAt, after.TerminatedAt)
+	assert.Equal(t, before.Revision, after.Revision, "agents see nothing")
+	assert.Zero(t, settle("fc-late"), "a second message changes nothing")
+
+	exit("fc-early")
+	f.advance(window + time.Second)
+	expired := expire()
+	require.Len(t, expired, 1, "only one is unsettled")
+	assert.Equal(t, "fc-early", expired[0].Name)
+	assert.Equal(t, "s1", *expired[0].ServerID, "for the breaker of the scale set on that server")
+	assert.Equal(t, "early-exit", f.runner("fc-early").EndReason)
+	assert.Equal(t, "completed", f.runner("fc-late").EndReason)
+	assert.Zero(t, settle("fc-early"), "a message after the window changes nothing")
+	assert.Empty(t, expire())
+}
+
 func TestPhasesOnlyMoveForward(t *testing.T) {
 	f := newFixture(t)
 	f.addServer("s1")

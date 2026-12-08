@@ -261,6 +261,43 @@ func (q *Queries) DeleteTerminatedRunners(ctx context.Context, arg DeleteTermina
 	return result.RowsAffected()
 }
 
+const expireExits = `-- name: ExpireExits :many
+UPDATE runners SET end_reason = 'early-exit'
+WHERE end_reason = 'exited' AND stopping_at < CAST(?1 AS INTEGER)
+RETURNING name, scale_set, server_id
+`
+
+type ExpireExitsRow struct {
+	Name     string
+	ScaleSet string
+	ServerID *string
+}
+
+// Exits no job message settled within the window end as 'early-exit', which
+// the metrics count.
+func (q *Queries) ExpireExits(ctx context.Context, before int64) ([]ExpireExitsRow, error) {
+	rows, err := q.query(ctx, q.expireExitsStmt, expireExits, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExpireExitsRow{}
+	for rows.Next() {
+		var i ExpireExitsRow
+		if err := rows.Scan(&i.Name, &i.ScaleSet, &i.ServerID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getRunner = `-- name: GetRunner :one
 SELECT name, scale_set, server_id, server_name, phase, registration, github_runner_id, image, vcpus, memory_mib, disk_gib, boot_args, desired, stop_at, assigned_revision, vm_gone_at, end_reason, error, console_tail, next_lookup_at, lookups, created_at, registering_at, starting_at, idle_at, busy_at, stopping_at, terminated_at, revision FROM runners WHERE name = ?
 `
@@ -820,6 +857,29 @@ type SetStopAtParams struct {
 // Brings a runner's stop time forward, never back.
 func (q *Queries) SetStopAt(ctx context.Context, arg SetStopAtParams) (int64, error) {
 	result, err := q.exec(ctx, q.setStopAtStmt, setStopAt, arg.StopAt, arg.Revision, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const settleExit = `-- name: SettleExit :execrows
+UPDATE runners SET end_reason = 'completed'
+WHERE name = ?1 AND end_reason = 'exited' AND stopping_at >= CAST(?2 AS INTEGER)
+`
+
+type SettleExitParams struct {
+	Name  string
+	Since int64
+}
+
+// A runner whose microVM exited before any job message arrived ends with
+// the reason 'exited' until it's settled. A JobStarted or JobCompleted for
+// it within the window makes it 'completed', which takes back the failure
+// its exit counted. Only the end reason changes: the runner moves on to
+// terminated meanwhile, and keeps its phase and times.
+func (q *Queries) SettleExit(ctx context.Context, arg SettleExitParams) (int64, error) {
+	result, err := q.exec(ctx, q.settleExitStmt, settleExit, arg.Name, arg.Since)
 	if err != nil {
 		return 0, err
 	}
