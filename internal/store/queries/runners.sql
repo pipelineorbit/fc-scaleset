@@ -136,6 +136,15 @@ WHERE name = sqlc.arg(name) AND phase != 'terminated' AND (stop_at IS NULL OR st
 -- name: SetConsoleTail :exec
 UPDATE runners SET console_tail = ? WHERE name = ?;
 
+-- name: SetRunnerDiagnostics :execrows
+-- An ended microVM's error and console tail, whenever its agent sends them,
+-- whatever the runner's phase. Only the server it was placed on can set
+-- them, and an empty value keeps what's there.
+UPDATE runners
+SET error = coalesce(nullif(CAST(sqlc.arg(error) AS TEXT), ''), error),
+    console_tail = coalesce(nullif(CAST(sqlc.arg(console_tail) AS TEXT), ''), console_tail)
+WHERE name = sqlc.arg(name) AND server_id = sqlc.arg(server_id);
+
 -- name: ScheduleLookup :exec
 UPDATE runners SET next_lookup_at = sqlc.narg(next_lookup_at), lookups = lookups + 1 WHERE name = sqlc.arg(name);
 

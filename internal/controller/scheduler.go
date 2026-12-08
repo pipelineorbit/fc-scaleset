@@ -52,6 +52,10 @@ type scheduler struct {
 
 	wakeCh chan struct{}
 
+	// cursor is the scale set that got the last placement: the next pass
+	// starts after it, so turns carry over between passes.
+	cursor string
+
 	mu sync.Mutex
 	// pending is why each runner left pending couldn't be placed.
 	pending map[string]string
@@ -118,6 +122,14 @@ type serverView struct {
 	excluded  string          // cordoned, draining or held, or ""
 
 	vcpus, memoryMiB, diskGiB, microVMs, launching int
+}
+
+func (sv *serverView) setImages(images []agentapi.ImageStatus) {
+	for _, img := range images {
+		if img.State == agentapi.ImageReady {
+			sv.ready[imageKey(img.Digest, img.DiskGiB)] = true
+		}
+	}
 }
 
 func imageKey(digest string, diskGiB int) string { return fmt.Sprintf("%s@%d", digest, diskGiB) }
@@ -207,26 +219,20 @@ func (s *scheduler) serverViews(ctx context.Context) ([]*serverView, error) {
 	for _, srv := range servers {
 		sv := &serverView{Server: srv, labels: labelsOf(srv.Labels), ready: map[string]bool{}}
 		_ = json.Unmarshal([]byte(srv.Dedicated), &sv.dedicated)
-		_ = json.Unmarshal([]byte(srv.Capacity), &sv.capacity)
-		var images []agentapi.ImageStatus
-		_ = json.Unmarshal([]byte(srv.Images), &images)
-		for _, img := range images {
-			if img.State == agentapi.ImageReady {
-				sv.ready[imageKey(img.Digest, img.DiskGiB)] = true
-			}
-		}
 		a := used[srv.ID]
 		sv.vcpus, sv.memoryMiB, sv.diskGiB = int(a.VCPUs), int(a.MemoryMiB)+int(a.MicroVMs)*vmOverheadMiB, int(a.DiskGiB)
 		sv.microVMs, sv.launching = int(a.MicroVMs), int(a.Launching)
 
-		var checks []agentapi.Check
-		_ = json.Unmarshal([]byte(srv.Checks), &checks)
-		renewed, ok := s.srv.leaseRenewed(srv.ID)
+		// Only a report from the agent's current run counts, and its
+		// figures are the ones placement uses.
+		latest, ok := s.srv.latest(srv.ID)
 		switch {
-		case !ok || now.Sub(renewed) > readyWithin:
+		case !ok || now.Sub(latest.at) > readyWithin:
 			sv.notReady = "no report in the last " + readyWithin.String()
 		default:
-			for _, c := range checks {
+			sv.capacity = latest.host.Allocatable
+			sv.setImages(latest.images)
+			for _, c := range latest.host.Checks {
 				if !c.OK {
 					sv.notReady = "check " + c.Name + " failing"
 					break
@@ -290,7 +296,7 @@ func (s *scheduler) pass(ctx context.Context) error {
 
 	reasons := map[string]string{}
 	var placements []placement
-	for _, rn := range roundRobin(pending) {
+	for _, rn := range roundRobin(pending, s.cursor) {
 		ss, ok := byName[rn.ScaleSet]
 		switch {
 		case !ok:
@@ -318,6 +324,7 @@ func (s *scheduler) pass(ctx context.Context) error {
 		sv.launching++
 		registering[ss.name]++
 		placements = append(placements, placement{runner: rn, server: sv, image: image})
+		s.cursor = ss.name
 	}
 
 	placedSets := map[string]bool{}
@@ -361,15 +368,19 @@ func (s *scheduler) pass(ctx context.Context) error {
 
 // roundRobin orders pending runners one scale set at a time, oldest first
 // within each, so a large matrix in one scale set can't hold up the others.
-func roundRobin(pending []db.Runner) []db.Runner {
-	var order []string
+// Scale sets take turns in name order, starting after the one named by
+// after.
+func roundRobin(pending []db.Runner, after string) []db.Runner {
 	queues := map[string][]db.Runner{}
 	for _, rn := range pending {
-		if _, ok := queues[rn.ScaleSet]; !ok {
-			order = append(order, rn.ScaleSet)
-		}
 		queues[rn.ScaleSet] = append(queues[rn.ScaleSet], rn)
 	}
+	order := slices.Sorted(maps.Keys(queues))
+	start, _ := slices.BinarySearch(order, after)
+	if start < len(order) && order[start] == after {
+		start++
+	}
+	order = slices.Concat(order[start:], order[:start])
 	out := make([]db.Runner, 0, len(pending))
 	for len(out) < len(pending) {
 		for _, name := range order {
@@ -469,12 +480,12 @@ func (s *scheduler) imagesFor(ctx context.Context, server db.Server) ([]agentapi
 	}
 	sv := &serverView{Server: server, labels: labelsOf(server.Labels), ready: map[string]bool{}}
 	_ = json.Unmarshal([]byte(server.Dedicated), &sv.dedicated)
-	var images []agentapi.ImageStatus
-	_ = json.Unmarshal([]byte(server.Images), &images)
-	for _, img := range images {
-		if img.State == agentapi.ImageReady {
-			sv.ready[imageKey(img.Digest, img.DiskGiB)] = true
-		}
+	if latest, ok := s.srv.latest(server.ID); ok {
+		sv.setImages(latest.images)
+	} else {
+		var images []agentapi.ImageStatus
+		_ = json.Unmarshal([]byte(server.Images), &images)
+		sv.setImages(images)
 	}
 	sizes := map[string]map[int]bool{}
 	add := func(ref string, disk int) {

@@ -843,6 +843,36 @@ func (q *Queries) SetConsoleTail(ctx context.Context, arg SetConsoleTailParams) 
 	return err
 }
 
+const setRunnerDiagnostics = `-- name: SetRunnerDiagnostics :execrows
+UPDATE runners
+SET error = coalesce(nullif(CAST(?1 AS TEXT), ''), error),
+    console_tail = coalesce(nullif(CAST(?2 AS TEXT), ''), console_tail)
+WHERE name = ?3 AND server_id = ?4
+`
+
+type SetRunnerDiagnosticsParams struct {
+	Error       string
+	ConsoleTail string
+	Name        string
+	ServerID    *string
+}
+
+// An ended microVM's error and console tail, whenever its agent sends them,
+// whatever the runner's phase. Only the server it was placed on can set
+// them, and an empty value keeps what's there.
+func (q *Queries) SetRunnerDiagnostics(ctx context.Context, arg SetRunnerDiagnosticsParams) (int64, error) {
+	result, err := q.exec(ctx, q.setRunnerDiagnosticsStmt, setRunnerDiagnostics,
+		arg.Error,
+		arg.ConsoleTail,
+		arg.Name,
+		arg.ServerID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setStopAt = `-- name: SetStopAt :execrows
 UPDATE runners SET stop_at = CAST(?1 AS INTEGER), revision = ?2
 WHERE name = ?3 AND phase != 'terminated' AND (stop_at IS NULL OR stop_at > CAST(?1 AS INTEGER))

@@ -70,8 +70,12 @@ type change struct {
 	// reason says why it ends (empty for a runner already stopping).
 	idle         bool
 	reason, err  string
-	tail         string
 	reportedOver bool
+}
+
+// diagnostics are an ended microVM's error and console tail, cleaned.
+type diagnostics struct {
+	name, err, tail string
 }
 
 // assigned reports whether the agent can know a runner: it's from starting
@@ -104,29 +108,41 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 
 	resp := agentapi.StatusResponse{Done: []string{}}
 	var changes []change
+	var diags []diagnostics
+	// over are the ended microVMs: done once nothing is left to wait for,
+	// true if that's already so.
+	over := map[string]bool{}
 	reported := make(map[string]bool, len(st.MicroVMs))
 	refused := false
 	for _, m := range st.MicroVMs {
 		reported[m.Name] = true
 		rn, ok := placed[m.Name]
-		over := agentapi.Over(m.State)
+		ended := agentapi.Over(m.State)
+		if ended {
+			over[m.Name] = !ok
+			// An agent sends diagnostics once, maybe in a later report than
+			// the end, so they're kept whatever the runner's phase.
+			if m.Error != "" || m.ConsoleTail != "" {
+				diags = append(diags, diagnostics{
+					name: m.Name,
+					err:  agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes),
+					tail: agentapi.Sanitize(m.ConsoleTail, agentapi.MaxConsoleTailBytes),
+				})
+			}
+		}
 		switch {
-		case !ok && over:
+		case !ok && ended:
 			// Unknown, terminated, or placed elsewhere: nothing to do.
-			resp.Done = append(resp.Done, m.Name)
 		case !ok:
 			// Running here, but not expected here: the agent's next full
 			// list leaves it out, so it stops it.
 			resp.Resync = true
-		case !over:
+		case !ended:
 			if rn.Phase == agentapi.PhaseStarting && m.State == agentapi.VMRunning && m.Listening {
 				changes = append(changes, change{runner: rn, idle: true})
 			}
 		case rn.VMGoneAt == nil:
-			c := change{runner: rn, reportedOver: true,
-				err:  agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes),
-				tail: agentapi.Sanitize(m.ConsoleTail, agentapi.MaxConsoleTailBytes),
-			}
+			c := change{runner: rn, reportedOver: true, err: agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes)}
 			c.reason = f.endReason(rn, m.State)
 			refused = refused || (m.State == agentapi.VMRefused && rn.Phase == agentapi.PhaseStarting)
 			changes = append(changes, c)
@@ -152,19 +168,29 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 		f.held[server.ID] = true
 		f.mu.Unlock()
 	}
+	if len(changes) > 0 {
+		terminated, err := f.apply(ctx, changes)
+		if err != nil {
+			return agentapi.StatusResponse{}, err
+		}
+		for _, c := range changes {
+			if c.reportedOver && terminated[c.runner.Name] {
+				over[c.runner.Name] = true
+			}
+		}
+	}
+	// Done: ended, nothing left of its runner, and its diagnostics, if
+	// any, stored, since the agent drops them once it hears done.
+	for name, ok := range f.storeDiagnostics(ctx, server.ID, diags) {
+		over[name] = over[name] && ok
+	}
+	for _, m := range st.MicroVMs {
+		if over[m.Name] {
+			resp.Done = append(resp.Done, m.Name)
+		}
+	}
 	if len(changes) == 0 {
 		return resp, nil
-	}
-
-	terminated, err := f.apply(ctx, changes)
-	if err != nil {
-		return agentapi.StatusResponse{}, err
-	}
-	stored := f.storeTails(ctx, changes)
-	for _, c := range changes {
-		if c.reportedOver && terminated[c.runner.Name] && stored[c.runner.Name] {
-			resp.Done = append(resp.Done, c.runner.Name)
-		}
 	}
 	f.notify.changed(server.ID)
 	if f.wake != nil {
@@ -264,24 +290,20 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 	return terminated, nil
 }
 
-// storeTails keeps console tails apart from the report's other changes,
-// so one that can't be stored never fails a report. It returns the runners
-// with nothing left to store.
-func (f *fleet) storeTails(ctx context.Context, changes []change) map[string]bool {
+// storeDiagnostics keeps errors and console tails apart from the report's
+// other changes, so one that can't be stored never fails a report. Only
+// runners placed on this server take them. It says which were stored.
+func (f *fleet) storeDiagnostics(ctx context.Context, serverID string, diags []diagnostics) map[string]bool {
 	stored := map[string]bool{}
-	for _, c := range changes {
-		if c.tail == "" {
-			stored[c.runner.Name] = true
-			continue
-		}
+	for _, d := range diags {
 		err := f.store.Tx(ctx, func(q *db.Queries) error {
-			return q.SetConsoleTail(ctx, db.SetConsoleTailParams{ConsoleTail: c.tail, Name: c.runner.Name})
+			_, err := q.SetRunnerDiagnostics(ctx, db.SetRunnerDiagnosticsParams{Error: d.err, ConsoleTail: d.tail, Name: d.name, ServerID: &serverID})
+			return err
 		})
 		if err != nil {
-			f.logger.Warn("failed to store a console tail", "runner", c.runner.Name, "error", err)
-			continue
+			f.logger.Warn("failed to store a microVM's diagnostics", "runner", d.name, "error", err)
 		}
-		stored[c.runner.Name] = true
+		stored[d.name] = err == nil
 	}
 	return stored
 }

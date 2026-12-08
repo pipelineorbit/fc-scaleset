@@ -95,6 +95,16 @@ type serverState struct {
 	// poll is closed to end the server's waiting long poll when a new one
 	// arrives.
 	poll chan struct{}
+	// latest is the last report applied from this run, which the
+	// scheduler places by: the database's copy is written less often.
+	latest *latestReport
+}
+
+// latestReport is what a server last reported about itself.
+type latestReport struct {
+	host   agentapi.Host
+	images []agentapi.ImageStatus
+	at     time.Time
 }
 
 func newAgentServer(st *store.Store, logger *slog.Logger) *agentServer {
@@ -390,6 +400,7 @@ func (st *serverState) reset(run agentapi.Run, renewed time.Time) {
 	st.accepted, st.applied = 0, 0
 	st.renewed, st.touched, st.wrote = renewed, time.Time{}, time.Time{}
 	st.lastFacts = ""
+	st.latest = nil
 }
 
 func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
@@ -677,6 +688,9 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 	}{host, images})
 	host.Usage = usage
 	facts := string(stable)
+	// Before the fleet sees the report, so a hold it clears never exposes
+	// older figures.
+	st.latest = &latestReport{host: host, images: images, at: now}
 	touch := now.Sub(st.touched) >= touchEvery
 	changed := facts != st.lastFacts && now.Sub(st.wrote) >= factsEvery
 	s.mu.Unlock()
@@ -729,6 +743,17 @@ func (s *agentServer) leaseRenewed(serverID string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return st.renewed, true
+}
+
+// latest returns the last report applied from a server's current run.
+func (s *agentServer) latest(serverID string) (latestReport, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.servers[serverID]
+	if !ok || st.latest == nil {
+		return latestReport{}, false
+	}
+	return *st.latest, true
 }
 
 // shutdown ends every waiting poll at once, so a restart doesn't wait for

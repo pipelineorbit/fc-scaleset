@@ -356,3 +356,81 @@ func TestSchedulerTakesScaleSetsInTurn(t *testing.T) {
 		t.Fatal("the scale sets weren't taken in turn")
 	}
 }
+
+func TestSchedulerWaitsForARestartedAgentsFirstReport(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	a, _ := h.server("fsn1-01", roomy(), "sha256:1")
+	// The database still has the old run's figures.
+	c := h.connect(a, agentapi.Run{Number: 2, ID: "bbbb"})
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if server, why := h.placedOn("fc-1"); server != "" || !strings.Contains(why, "no ready server") {
+		t.Fatalf("placed on %q before the new run reported (%s)", server, why)
+	}
+	h.report(&reporter{h: h.harness, c: c}, roomy(), nil, "sha256:1")
+	h.pass()
+	if server, _ := h.placedOn("fc-1"); server != "fsn1-01" {
+		t.Fatalf("not placed after the first report: %q", server)
+	}
+}
+
+func TestSchedulerUsesTheReportThatClearedAHold(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	a, r := h.server("fsn1-01", roomy(), "sha256:1")
+	h.place(a, "fc-0", nil)
+	rev, _ := h.st.Read.CurrentRevision(context.Background())
+	status := func(alloc agentapi.Allocatable, vms ...agentapi.MicroVM) {
+		t.Helper()
+		host, _ := json.Marshal(agentapi.Host{CPUs: 16, Allocatable: alloc})
+		r.seq++
+		if _, _, err := r.c.Status(context.Background(), agentapi.Status{
+			Seq: r.seq, ObservedController: h.srv.instance, ObservedRevision: rev, Host: host,
+			Images: json.RawMessage(`[{"digest":"sha256:1","diskGiB":20,"state":"ready"}]`), MicroVMs: vms,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status(roomy(), vm("fc-0", agentapi.VMRefused))
+	// A second later, fresh figures: no room. The database's copy isn't
+	// written again yet.
+	h.advance(time.Second)
+	full := roomy()
+	full.MemoryMiB = 1024
+	status(full, vm("fc-0", agentapi.VMRefused))
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if server, why := h.placedOn("fc-1"); server != "" {
+		t.Fatalf("placed by the figures before the refusal (%s)", why)
+	}
+}
+
+func TestSchedulerTurnsCarryOverBetweenPasses(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("a-matrix", nil, "sha256:1")
+	h.scaleSet("b-other", nil, "sha256:1")
+	one := roomy()
+	one.MicroVMs = 1
+	h.server("fsn1-01", one, "sha256:1")
+	h.pending("a-matrix", "fc-a1", 4096)
+	h.pending("a-matrix", "fc-a2", 4096)
+	h.pending("a-matrix", "fc-a3", 4096)
+	h.pending("b-other", "fc-b1", 4096)
+	ctx := context.Background()
+	free := func(name string) {
+		h.tx(func(q *db.Queries, rev int64) error {
+			_, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: "test", Now: 1, Revision: rev, Name: name})
+			return err
+		})
+	}
+	h.pass()
+	if h.runner("fc-a1").Phase != "registering" {
+		t.Fatal("the first pass didn't place a-matrix's oldest runner")
+	}
+	free("fc-a1")
+	h.pass()
+	if h.runner("fc-b1").Phase != "registering" {
+		t.Fatal("a-matrix took the only slot again before b-other had a turn")
+	}
+}

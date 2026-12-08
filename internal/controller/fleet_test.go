@@ -221,3 +221,42 @@ func TestAMicroVMThatIsntExpectedHereIsResynced(t *testing.T) {
 		t.Fatalf("another server's report moved fc-theirs to %s", rn.Phase)
 	}
 }
+
+func TestDiagnosticsSentAfterTheEndAreKept(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	h.place(a, "fc-ended", nil)
+	h.place(a, "fc-stopping", nil)
+	// fc-ended has no registration left, so it terminates at once.
+	h.tx(func(q *db.Queries, _ int64) error {
+		_, err := q.MarkRegistrationRemoved(ctx, "fc-ended")
+		return err
+	})
+	resp := r.send(vm("fc-ended", agentapi.VMFailed), vm("fc-stopping", agentapi.VMFailed))
+	if !slices.Equal(resp.Done, []string{"fc-ended"}) {
+		t.Fatalf("done = %v", resp.Done)
+	}
+	// The agent's diagnostics budget ran out: they come with the next
+	// report.
+	late := func(name string) agentapi.MicroVM {
+		m := vm(name, agentapi.VMFailed)
+		m.Error, m.ConsoleTail = "jailer: exit status 1", "the tail\n"
+		return m
+	}
+	r.send(late("fc-ended"), late("fc-stopping"))
+	for _, name := range []string{"fc-ended", "fc-stopping"} {
+		if rn := h.runner(name); rn.Error != "jailer: exit status 1" || rn.ConsoleTail != "the tail\n" {
+			t.Errorf("%s (%s): error %q, tail %q", name, rn.Phase, rn.Error, rn.ConsoleTail)
+		}
+	}
+	// Another server's agent can't write them.
+	b := h.join("fsn1-02")
+	forged := late("fc-ended")
+	forged.Error = "forged"
+	h.reporter(b).send(forged)
+	if rn := h.runner("fc-ended"); rn.Error != "jailer: exit status 1" {
+		t.Fatalf("another server overwrote the error: %q", rn.Error)
+	}
+}

@@ -914,3 +914,27 @@ func TestSessions(t *testing.T) {
 		return q.DeleteSessions(f.ctx)
 	})
 }
+
+func TestRunnerDiagnosticsComeOnlyFromItsServer(t *testing.T) {
+	f := newFixture(t)
+	f.addServer("s1")
+	f.addServer("s2")
+	f.addRunner("fc-1", 1)
+	f.place("fc-1", "s1")
+	set := func(server, errText, tail string) int64 {
+		var n int64
+		f.write(func(q *db.Queries) error {
+			var err error
+			n, err = q.SetRunnerDiagnostics(f.ctx, db.SetRunnerDiagnosticsParams{Error: errText, ConsoleTail: tail, Name: "fc-1", ServerID: &server})
+			return err
+		})
+		return n
+	}
+	assert.Equal(t, int64(0), set("s2", "forged", "forged"), "another server's agent")
+	assert.Equal(t, int64(1), set("s1", "boot failed", "panic"))
+	// An empty value keeps what's there.
+	assert.Equal(t, int64(1), set("s1", "", "later tail"))
+	r := f.runner("fc-1")
+	assert.Equal(t, "boot failed", r.Error)
+	assert.Equal(t, "later tail", r.ConsoleTail)
+}

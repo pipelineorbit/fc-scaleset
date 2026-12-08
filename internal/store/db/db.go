@@ -213,6 +213,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.setConsoleTailStmt, err = db.PrepareContext(ctx, setConsoleTail); err != nil {
 		return nil, fmt.Errorf("error preparing query SetConsoleTail: %w", err)
 	}
+	if q.setRunnerDiagnosticsStmt, err = db.PrepareContext(ctx, setRunnerDiagnostics); err != nil {
+		return nil, fmt.Errorf("error preparing query SetRunnerDiagnostics: %w", err)
+	}
 	if q.setScaleSetGitHubIDStmt, err = db.PrepareContext(ctx, setScaleSetGitHubID); err != nil {
 		return nil, fmt.Errorf("error preparing query SetScaleSetGitHubID: %w", err)
 	}
@@ -596,6 +599,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing setConsoleTailStmt: %w", cerr)
 		}
 	}
+	if q.setRunnerDiagnosticsStmt != nil {
+		if cerr := q.setRunnerDiagnosticsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setRunnerDiagnosticsStmt: %w", cerr)
+		}
+	}
 	if q.setScaleSetGitHubIDStmt != nil {
 		if cerr := q.setScaleSetGitHubIDStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing setScaleSetGitHubIDStmt: %w", cerr)
@@ -803,6 +811,7 @@ type Queries struct {
 	serverAllocationsStmt         *sql.Stmt
 	serverSamplesStmt             *sql.Stmt
 	setConsoleTailStmt            *sql.Stmt
+	setRunnerDiagnosticsStmt      *sql.Stmt
 	setScaleSetGitHubIDStmt       *sql.Stmt
 	setScaleSetImageStmt          *sql.Stmt
 	setScaleSetPausedStmt         *sql.Stmt
@@ -893,6 +902,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		serverAllocationsStmt:         q.serverAllocationsStmt,
 		serverSamplesStmt:             q.serverSamplesStmt,
 		setConsoleTailStmt:            q.setConsoleTailStmt,
+		setRunnerDiagnosticsStmt:      q.setRunnerDiagnosticsStmt,
 		setScaleSetGitHubIDStmt:       q.setScaleSetGitHubIDStmt,
 		setScaleSetImageStmt:          q.setScaleSetImageStmt,
 		setScaleSetPausedStmt:         q.setScaleSetPausedStmt,
