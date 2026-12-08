@@ -1,0 +1,128 @@
+package controller
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/pki"
+)
+
+var known = map[string]string{"1.18.0": strings.Repeat("a", 64)}
+
+// files writes the secret files a configuration names, and returns their
+// directory.
+func files(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"acme.pem", "ghes.token"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("fake"), 0o600))
+	}
+	ca, err := pki.NewCA("ghes test CA", time.Now(), time.Hour)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ghes-ca.pem"), ca.CertPEM(), 0o644))
+	return dir
+}
+
+func config(dir string) string {
+	return strings.ReplaceAll(`
+agents:
+  url: https://ctl.example.com:8443
+firecracker:
+  version: 1.18.0
+github:
+  - name: acme
+    app: {clientID: Iv23fake, installationID: 42, privateKeyFile: DIR/acme.pem}
+  - name: ghes
+    tokenFile: DIR/ghes.token
+    caFile: DIR/ghes-ca.pem
+defaults:
+  diskGiB: 30
+scaleSets:
+  - name: firecracker
+    url: https://github.com/acme
+    github: acme
+    maxRunners: 20
+    vcpus: 4
+    memoryMiB: 16384
+  - name: fc-ubuntu-26-04
+    url: https://github.com/acme/app
+    github: acme
+    labels: [fc-ubuntu-26-04, firecracker]
+    minRunners: 1
+    maxRunners: 4
+    idleTimeout: 30m
+    serverLabels: {pool: large}
+  - name: ghes-runners
+    url: https://ghes.example.com/acme
+    github: ghes
+    maxRunners: 2
+`, "DIR", dir)
+}
+
+func TestControllerConfig(t *testing.T) {
+	c, err := ParseConfig([]byte(config(files(t))), known)
+	require.NoError(t, err)
+	assert.Equal(t, ":8443", c.Agents.Listen)
+	assert.Equal(t, Duration(30*24*time.Hour), c.Retention.Runners)
+	first, second := c.ScaleSets[0], c.ScaleSets[1]
+	assert.Equal(t, []string{"firecracker"}, first.Labels, "the name on GitHub by default")
+	assert.Equal(t, "default", first.RunnerGroup)
+	assert.Equal(t, 30, first.DiskGiB, "from the defaults")
+	assert.Equal(t, 4, first.VCPUs)
+	assert.Equal(t, "ghcr.io/pipelineorbit/fc-runner-images/ubuntu-24.04:latest", first.Image)
+	assert.Equal(t, Duration(10*time.Minute), *first.IdleTimeout)
+	assert.Equal(t, Duration(30*time.Minute), *second.IdleTimeout)
+	assert.Equal(t, Duration(6*time.Hour), *second.MaxRunnerLifetime)
+	assert.Equal(t, map[string]string{"pool": "large"}, second.ServerLabels)
+}
+
+func TestControllerConfigErrors(t *testing.T) {
+	dir := files(t)
+	base := config(dir)
+	for name, tc := range map[string]struct{ change, want string }{
+		"an unknown key":             {"extra: 1\n", "field extra not found"},
+		"a second document":          {"---\nstateDir: /x\n", "single YAML document"},
+		"an unknown Firecracker":     {strings.Replace(base, "1.18.0", "1.99.0", 1), "isn't a release this build knows"},
+		"a web UI on all interfaces": {base + "web: {listen: ':8080', passwordFile: " + dir + "/acme.pem}\n", "required unless web.listen is a loopback"},
+		"a web UI without password":  {base + "web: {listen: '127.0.0.1:8080'}\n", "web.passwordFile is required"},
+		"a missing key file":         {strings.Replace(base, dir+"/acme.pem", dir+"/missing.pem", 1), "no such file"},
+		"a caFile with a key":        {"", "not only certificates"},
+		"an unknown github":          {strings.Replace(base, "github: ghes\n    maxRunners", "github: nope\n    maxRunners", 1), `github "nope" isn't a github entry`},
+		"min over max":               {strings.Replace(base, "minRunners: 1", "minRunners: 9", 1), "minRunners <= maxRunners"},
+		"odd vCPUs":                  {strings.Replace(base, "vcpus: 4", "vcpus: 3", 1), "vcpus must be 1 or an even number"},
+		"a name used twice":          {strings.Replace(base, "fc-ubuntu-26-04\n    url", "firecracker\n    url", 1), "the name is used twice"},
+		"one github on two hosts":    {strings.Replace(base, "https://github.com/acme/app", "https://acme.ghe.com/acme", 1), "credentials only work on the GitHub that issued them"},
+		"the same scale set twice":   {strings.Replace(base, "name: fc-ubuntu-26-04\n    url: https://github.com/acme/app", "name: dup\n    scaleSetName: firecracker\n    url: https://github.com/acme", 1), "the same scale set on GitHub as firecracker"},
+		"a bad duration":             {strings.Replace(base, "idleTimeout: 30m", "idleTimeout: soon", 1), `invalid duration "soon"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := tc.change
+			if name == "a caFile with a key" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "bad-ca.pem"), []byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"), 0o644))
+				raw = strings.Replace(base, dir+"/ghes-ca.pem", dir+"/bad-ca.pem", 1)
+			} else if !strings.Contains(raw, "agents:") {
+				raw = base + raw
+			}
+			_, err := ParseConfig([]byte(raw), known)
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestParseDuration(t *testing.T) {
+	for in, want := range map[string]time.Duration{"30d": 30 * 24 * time.Hour, "90m": 90 * time.Minute, "0s": 0} {
+		got, err := ParseDuration(in)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, in)
+	}
+	for _, bad := range []string{"", "-1d", "xd", "-5m"} {
+		_, err := ParseDuration(bad)
+		assert.Error(t, err, bad)
+	}
+}

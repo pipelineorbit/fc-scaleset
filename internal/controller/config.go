@@ -1,0 +1,484 @@
+// Package controller is the controller: it runs every scale set, places
+// runners on servers, and answers their agents. See
+// docs/design/02-controller.md.
+package controller
+
+import (
+	"bytes"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
+)
+
+// DefaultConfigFile is where the controller reads its configuration.
+const DefaultConfigFile = "/etc/fc-scaleset/controller.yaml"
+
+const (
+	maxConfigBytes = 1 << 20
+	// maxCABytes bounds a github entry's caFile, which goes in each guest's
+	// metadata next to the JIT config.
+	maxCABytes = 16 << 10
+	maxRunners = 10000
+)
+
+// Duration is a time.Duration that also accepts days: "30d".
+type Duration time.Duration
+
+func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
+	var s string
+	if err := n.Decode(&s); err != nil {
+		return err
+	}
+	v, err := ParseDuration(s)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", n.Line, err)
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// ParseDuration is time.ParseDuration with a "d" for days.
+func ParseDuration(s string) (time.Duration, error) {
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.Atoi(days)
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("invalid duration %q", s)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("invalid duration %q", s)
+	}
+	return d, nil
+}
+
+// Config is /etc/fc-scaleset/controller.yaml. It holds paths to secrets,
+// never secrets.
+type Config struct {
+	Agents          AgentsConfig      `yaml:"agents"`
+	Web             *WebConfig        `yaml:"web"`
+	StateDir        string            `yaml:"stateDir"`
+	Firecracker     FirecrackerConfig `yaml:"firecracker"`
+	Scheduling      SchedulingConfig  `yaml:"scheduling"`
+	ServerLostAfter Duration          `yaml:"serverLostAfter"`
+	Retention       RetentionConfig   `yaml:"retention"`
+	GitHub          []GitHubConfig    `yaml:"github"`
+	Defaults        RunnerShape       `yaml:"defaults"`
+	ScaleSets       []ScaleSetConfig  `yaml:"scaleSets"`
+}
+
+type AgentsConfig struct {
+	Listen string `yaml:"listen"`
+	// URL is what agents dial, written into join tokens.
+	URL string `yaml:"url"`
+	// CertFile and KeyFile, if set, are served instead of a certificate
+	// from the controller's own CA.
+	CertFile string `yaml:"certFile"`
+	KeyFile  string `yaml:"keyFile"`
+}
+
+type WebConfig struct {
+	Listen           string   `yaml:"listen"`
+	PasswordFile     string   `yaml:"passwordFile"`
+	MetricsTokenFile string   `yaml:"metricsTokenFile"`
+	TrustedProxies   []string `yaml:"trustedProxies"`
+	CertFile         string   `yaml:"certFile"`
+	KeyFile          string   `yaml:"keyFile"`
+}
+
+type FirecrackerConfig struct {
+	Version string `yaml:"version"`
+}
+
+type SchedulingConfig struct {
+	// Strategy is spread (most free memory first) or pack.
+	Strategy string `yaml:"strategy"`
+}
+
+type RetentionConfig struct {
+	Runners      Duration `yaml:"runners"`
+	ConsoleTails Duration `yaml:"consoleTails"`
+	Jobs         Duration `yaml:"jobs"`
+	Events       Duration `yaml:"events"`
+	Samples      Duration `yaml:"samples"`
+}
+
+// GitHubConfig is one GitHub's credentials: a GitHub App's, or a token's.
+type GitHubConfig struct {
+	Name      string     `yaml:"name"`
+	App       *AppConfig `yaml:"app"`
+	TokenFile string     `yaml:"tokenFile"`
+	// CAFile is PEM certificates to trust for this GitHub, when it's a
+	// GitHub Enterprise Server with a certificate from a private CA.
+	CAFile string `yaml:"caFile"`
+}
+
+type AppConfig struct {
+	ClientID       string `yaml:"clientID"`
+	InstallationID int64  `yaml:"installationID"`
+	PrivateKeyFile string `yaml:"privateKeyFile"`
+}
+
+// RunnerShape is what each runner of a scale set gets, and how long it
+// may live. Zero fields come from the defaults.
+type RunnerShape struct {
+	Image             string    `yaml:"image"`
+	VCPUs             int       `yaml:"vcpus"`
+	MemoryMiB         int       `yaml:"memoryMiB"`
+	DiskGiB           int       `yaml:"diskGiB"`
+	BootArgs          string    `yaml:"bootArgs"`
+	IdleTimeout       *Duration `yaml:"idleTimeout"`
+	MaxRunnerLifetime *Duration `yaml:"maxRunnerLifetime"`
+}
+
+type ScaleSetConfig struct {
+	// Name is unique in this file, and the name on GitHub unless
+	// ScaleSetName says otherwise.
+	Name         string `yaml:"name"`
+	ScaleSetName string `yaml:"scaleSetName"`
+	URL          string `yaml:"url"`
+	GitHub       string `yaml:"github"`
+	RunnerGroup  string `yaml:"runnerGroup"`
+	// Labels default to the name on GitHub.
+	Labels       []string          `yaml:"labels"`
+	MinRunners   int               `yaml:"minRunners"`
+	MaxRunners   int               `yaml:"maxRunners"`
+	ServerLabels map[string]string `yaml:"serverLabels"`
+	RunnerShape  `yaml:",inline"`
+}
+
+// GitHubName is the scale set's name on GitHub.
+func (s *ScaleSetConfig) GitHubName() string {
+	if s.ScaleSetName != "" {
+		return s.ScaleSetName
+	}
+	return s.Name
+}
+
+// DefaultConfig is the configuration before the file is read.
+func DefaultConfig() Config {
+	day := 24 * time.Hour
+	idle, lifetime := Duration(10*time.Minute), Duration(6*time.Hour)
+	return Config{
+		Agents:          AgentsConfig{Listen: ":8443"},
+		StateDir:        "/var/lib/fc-scaleset-controller",
+		Scheduling:      SchedulingConfig{Strategy: "spread"},
+		ServerLostAfter: Duration(5 * time.Minute),
+		Retention: RetentionConfig{
+			Runners: Duration(30 * day), ConsoleTails: Duration(7 * day), Jobs: Duration(30 * day),
+			Events: Duration(14 * day), Samples: Duration(14 * day),
+		},
+		Defaults: RunnerShape{
+			Image: "ghcr.io/pipelineorbit/fc-runner-images/ubuntu-24.04:latest",
+			VCPUs: 2, MemoryMiB: 8192, DiskGiB: 40,
+			IdleTimeout: &idle, MaxRunnerLifetime: &lifetime,
+		},
+	}
+}
+
+// LoadConfig reads and checks the controller's configuration.
+func LoadConfig(path string, knownFirecracker map[string]string) (*Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the controller's configuration: %w", err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxConfigBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxConfigBytes)
+	}
+	return ParseConfig(raw, knownFirecracker)
+}
+
+// ParseConfig parses and checks a configuration. Unknown keys are errors,
+// and every problem is listed at once. knownFirecracker is the releases
+// agents of this build can install.
+func ParseConfig(raw []byte, knownFirecracker map[string]string) (*Config, error) {
+	c := DefaultConfig()
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("failed to parse the controller's configuration: %w", err)
+	}
+	var more any
+	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+		return nil, errors.New("the controller's configuration must be a single YAML document")
+	}
+	c.applyDefaults()
+	if err := c.Validate(knownFirecracker); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (c *Config) applyDefaults() {
+	for i := range c.ScaleSets {
+		s := &c.ScaleSets[i]
+		d := c.Defaults
+		if s.Image == "" {
+			s.Image = d.Image
+		}
+		if s.VCPUs == 0 {
+			s.VCPUs = d.VCPUs
+		}
+		if s.MemoryMiB == 0 {
+			s.MemoryMiB = d.MemoryMiB
+		}
+		if s.DiskGiB == 0 {
+			s.DiskGiB = d.DiskGiB
+		}
+		if s.BootArgs == "" {
+			s.BootArgs = d.BootArgs
+		}
+		if s.IdleTimeout == nil {
+			s.IdleTimeout = d.IdleTimeout
+		}
+		if s.MaxRunnerLifetime == nil {
+			s.MaxRunnerLifetime = d.MaxRunnerLifetime
+		}
+		if s.RunnerGroup == "" {
+			s.RunnerGroup = "default"
+		}
+		if len(s.Labels) == 0 {
+			s.Labels = []string{s.GitHubName()}
+		}
+	}
+}
+
+var (
+	validName  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	validLabel = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+)
+
+// Validate checks everything that can be checked before anything starts.
+func (c *Config) Validate(knownFirecracker map[string]string) error {
+	var problems []string
+	add := func(format string, args ...any) {
+		problems = append(problems, fmt.Sprintf(format, args...))
+	}
+	addErr := func(err error) {
+		if err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
+
+	if _, _, err := net.SplitHostPort(c.Agents.Listen); err != nil {
+		add("agents.listen %q isn't host:port", c.Agents.Listen)
+	}
+	if _, err := agentapi.ParseControllerURL(c.Agents.URL); err != nil {
+		add("agents.url: %v", err)
+	}
+	addErr(bothOrNeither("agents", c.Agents.CertFile, c.Agents.KeyFile))
+	if c.Web != nil {
+		host, _, err := net.SplitHostPort(c.Web.Listen)
+		if err != nil {
+			add("web.listen %q isn't host:port", c.Web.Listen)
+		}
+		addErr(bothOrNeither("web", c.Web.CertFile, c.Web.KeyFile))
+		if ip := net.ParseIP(host); err == nil && c.Web.CertFile == "" && (ip == nil || !ip.IsLoopback()) && host != "localhost" {
+			add("web.certFile and web.keyFile are required unless web.listen is a loopback address: the UI has a password")
+		}
+		if c.Web.PasswordFile == "" {
+			add("web.passwordFile is required: the UI has a password")
+		}
+		for _, p := range c.Web.TrustedProxies {
+			if _, err := parsePrefixOrAddr(p); err != nil {
+				add("web.trustedProxies %q isn't an address or prefix", p)
+			}
+		}
+	}
+	if !filepath.IsAbs(c.StateDir) {
+		add("stateDir %q must be an absolute path", c.StateDir)
+	}
+	if c.Firecracker.Version == "" {
+		add("firecracker.version is required: the release agents install")
+	} else if _, ok := knownFirecracker[c.Firecracker.Version]; !ok {
+		add("firecracker.version %s isn't a release this build knows the SHA-256 of", c.Firecracker.Version)
+	}
+	if s := c.Scheduling.Strategy; s != "spread" && s != "pack" {
+		add("scheduling.strategy must be spread or pack, not %q", s)
+	}
+	if c.ServerLostAfter < Duration(time.Minute) {
+		add("serverLostAfter must be at least 1m")
+	}
+
+	githubs := map[string]*GitHubConfig{}
+	for i := range c.GitHub {
+		g := &c.GitHub[i]
+		if !validName.MatchString(g.Name) {
+			add("github[%d]: name %q must be lowercase letters, digits and hyphens", i, g.Name)
+		} else if githubs[g.Name] != nil {
+			add("github[%d]: name %q is used twice", i, g.Name)
+		}
+		githubs[g.Name] = g
+		switch {
+		case (g.App == nil) == (g.TokenFile == ""):
+			add("github %s: give app or tokenFile, one of them", g.Name)
+		case g.App != nil:
+			if g.App.ClientID == "" || g.App.InstallationID <= 0 {
+				add("github %s: app needs clientID and installationID", g.Name)
+			}
+			addErr(readable("github "+g.Name+" app.privateKeyFile", g.App.PrivateKeyFile))
+		default:
+			addErr(readable("github "+g.Name+" tokenFile", g.TokenFile))
+		}
+		if g.CAFile != "" {
+			addErr(checkCAFile("github "+g.Name+" caFile", g.CAFile))
+		}
+	}
+
+	names := map[string]bool{}
+	onGitHub := map[string]string{}
+	hosts := map[string]string{}
+	for i := range c.ScaleSets {
+		s := &c.ScaleSets[i]
+		where := "scale set " + s.Name
+		if !validName.MatchString(s.Name) {
+			add("scaleSets[%d]: name %q must be lowercase letters, digits and hyphens, at most 63", i, s.Name)
+			where = fmt.Sprintf("scaleSets[%d]", i)
+		} else if names[s.Name] {
+			add("%s: the name is used twice", where)
+		}
+		names[s.Name] = true
+		u, err := url.Parse(s.URL)
+		if err != nil || u.Scheme != "https" || u.Host == "" || strings.Trim(u.Path, "/") == "" {
+			add("%s: url %q must be https://<github>/<enterprise, organization or repository>", where, s.URL)
+		} else {
+			key := strings.ToLower(u.Host + strings.TrimSuffix(u.Path, "/") + "|" + s.RunnerGroup + "|" + s.GitHubName())
+			if other, ok := onGitHub[key]; ok {
+				add("%s: the same scale set on GitHub as %s", where, other)
+			}
+			onGitHub[key] = s.Name
+			if other, ok := hosts[s.GitHub]; ok && other != strings.ToLower(u.Host) {
+				add("%s: github %s serves %s already, and credentials only work on the GitHub that issued them", where, s.GitHub, other)
+			}
+			hosts[s.GitHub] = strings.ToLower(u.Host)
+		}
+		if githubs[s.GitHub] == nil {
+			add("%s: github %q isn't a github entry", where, s.GitHub)
+		}
+		if s.MinRunners < 0 || s.MaxRunners < 1 || s.MaxRunners > maxRunners || s.MinRunners > s.MaxRunners {
+			add("%s: needs 0 <= minRunners <= maxRunners, and 1 <= maxRunners <= %d", where, maxRunners)
+		}
+		if s.VCPUs < 1 || s.VCPUs > 32 || (s.VCPUs > 1 && s.VCPUs%2 != 0) {
+			add("%s: vcpus must be 1 or an even number up to 32, not %d", where, s.VCPUs)
+		}
+		if s.MemoryMiB < 512 {
+			add("%s: memoryMiB must be at least 512", where)
+		}
+		if s.DiskGiB < 4 || s.DiskGiB > 16384 {
+			add("%s: diskGiB must be between 4 and 16384", where)
+		}
+		if s.Image == "" {
+			add("%s: image is required", where)
+		}
+		for _, l := range s.Labels {
+			if !validLabel.MatchString(l) {
+				add("%s: label %q must be 1 to 64 letters, digits, dots, underscores and hyphens", where, l)
+			}
+		}
+		for k, v := range s.ServerLabels {
+			if !validLabel.MatchString(k) || !validLabel.MatchString(v) {
+				add("%s: serverLabels %s=%s must be letters, digits, dots, underscores and hyphens", where, k, v)
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New("invalid controller configuration:\n  " + strings.Join(problems, "\n  "))
+	}
+	return nil
+}
+
+func bothOrNeither(what, cert, key string) error {
+	if (cert == "") != (key == "") {
+		return fmt.Errorf("%s.certFile and %s.keyFile: set both, or neither", what, what)
+	}
+	for _, f := range []string{cert, key} {
+		if f != "" {
+			if err := readable(what+" certificate", f); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func readable(what, path string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("%s %q must be an absolute path", what, path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return f.Close()
+}
+
+// checkCAFile checks a caFile: PEM certificates and nothing else, small
+// enough for a guest's metadata.
+func checkCAFile(what, path string) error {
+	if err := readable(what, path); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxCABytes {
+		return fmt.Errorf("%s is larger than %d bytes, too big for a guest's metadata", what, maxCABytes)
+	}
+	rest := raw
+	n := 0
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("%s holds a %s, not only certificates", what, block.Type)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		n++
+	}
+	if n == 0 || len(bytes.TrimSpace(rest)) > 0 {
+		return fmt.Errorf("%s must hold PEM certificates and nothing else", what)
+	}
+	return nil
+}
+
+func parsePrefixOrAddr(s string) (*net.IPNet, error) {
+	if !strings.Contains(s, "/") {
+		ip := net.ParseIP(s)
+		if ip == nil {
+			return nil, fmt.Errorf("invalid address %q", s)
+		}
+		bits := 32
+		if ip.To4() == nil {
+			bits = 128
+		}
+		return &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}, nil
+	}
+	_, n, err := net.ParseCIDR(s)
+	return n, err
+}
