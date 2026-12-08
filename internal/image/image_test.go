@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -238,6 +240,58 @@ func TestPrepare(t *testing.T) {
 	assert.ErrorContains(t, err, "smaller")
 }
 
+func TestPrepareAsAnUnprivilegedUser(t *testing.T) {
+	dir := t.TempDir()
+	rootfs := filepath.Join(dir, RootfsFile)
+	require.NoError(t, os.WriteFile(rootfs, make([]byte, 4096), 0o644))
+	// The test's own user, since only root can give a file away.
+	user := &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}
+	var mu sync.Mutex
+	var users []*syscall.Credential
+	s := &Store{
+		Dir:  filepath.Join(dir, "store"),
+		User: user,
+		Run: func(context.Context, string, ...string) ([]byte, error) {
+			t.Error("nothing runs as root")
+			return nil, nil
+		},
+		RunAs: func(_ context.Context, cred *syscall.Credential, name string, args ...string) ([]byte, error) {
+			mu.Lock()
+			users = append(users, cred)
+			mu.Unlock()
+			if name == "cp" {
+				data, err := os.ReadFile(args[len(args)-2])
+				if err != nil {
+					return nil, err
+				}
+				return nil, os.WriteFile(args[len(args)-1], data, 0o600)
+			}
+			return nil, nil
+		},
+	}
+	img := &Image{Key: "sha256-abc", Rootfs: rootfs}
+	// Two sizes at once, each in a file of its own.
+	var wg sync.WaitGroup
+	for _, size := range []int64{1 << 30, 2 << 30} {
+		wg.Go(func() {
+			_, err := s.Prepare(context.Background(), img, size)
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+	assert.Len(t, users, 8)
+	for _, u := range users {
+		assert.Same(t, user, u)
+	}
+	entries, err := os.ReadDir(filepath.Join(s.Dir, "sha256-abc"))
+	require.NoError(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.Equal(t, []string{"rootfs-1073741824.ext4", "rootfs-2147483648.ext4"}, names, "no temporary files left")
+}
+
 func TestDockerConfigPath(t *testing.T) {
 	env := func(vars map[string]string) func(string) string {
 		return func(k string) string { return vars[k] }
@@ -256,9 +310,11 @@ func TestPrune(t *testing.T) {
 	for _, name := range []string{"sha256-keep", "sha256-old", "local-old", ".pull-123"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(s.Dir, name), 0o755))
 	}
-	require.NoError(t, s.Prune(&Image{Key: "sha256-keep"}))
+	require.NoError(t, os.MkdirAll(filepath.Join(s.Dir, "sha256-also"), 0o755))
+	require.NoError(t, s.Prune(&Image{Key: "sha256-keep"}, &Image{Key: "sha256-also"}))
 	entries, err := os.ReadDir(s.Dir)
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "sha256-keep", entries[0].Name())
+	require.Len(t, entries, 2)
+	assert.Equal(t, "sha256-also", entries[0].Name())
+	assert.Equal(t, "sha256-keep", entries[1].Name())
 }
