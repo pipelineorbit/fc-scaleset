@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
@@ -295,6 +296,52 @@ func TestJoinRefusesBadTokens(t *testing.T) {
 	}
 	if left := h.usesLeft(good.ID); left != 1 {
 		t.Fatalf("refused joins took uses: %d left", left)
+	}
+}
+
+func TestJoinsAreRateLimitedPerAddress(t *testing.T) {
+	h := newHarness(t)
+	advance := h.fakeClock()
+	ctx := context.Background()
+	c := h.client()
+	req := agentapi.JoinRequest{Token: agentapi.NewJoinToken(nil).String(), Name: "a", TokenHash: agentapi.HashServerToken(agentapi.NewServerToken())}
+	for range 10 {
+		_, err := c.Join(ctx, req)
+		wantCode(t, err, agentapi.CodeJoinRefused)
+	}
+	_, err := c.Join(ctx, req)
+	wantCode(t, err, agentapi.CodeTooManyRequests)
+	var apiErr *agentapi.Error
+	if !errors.As(err, &apiErr) || apiErr.RetryAfter < 5*time.Second {
+		t.Fatalf("Retry-After: %v", err)
+	}
+	advance(6 * time.Second)
+	_, err = c.Join(ctx, req)
+	wantCode(t, err, agentapi.CodeJoinRefused)
+}
+
+func TestReportsAreRateLimitedPerServer(t *testing.T) {
+	h := newHarness(t)
+	advance := h.fakeClock()
+	ctx := context.Background()
+	a, b := h.join("fsn1-01"), h.join("fsn1-02")
+	ca, cb := h.connect(a, run1), h.connect(b, run1)
+	report := func(c *agentapi.Client, seq int64) error {
+		_, _, err := c.Status(ctx, agentapi.Status{Seq: seq, Host: hostJSON(t, 8), Images: json.RawMessage(`[]`)})
+		return err
+	}
+	for seq := range int64(10) {
+		if err := report(ca, seq+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantCode(t, report(ca, 11), agentapi.CodeTooManyRequests)
+	if err := report(cb, 1); err != nil {
+		t.Fatalf("another server was limited too: %v", err)
+	}
+	advance(time.Second)
+	if err := report(ca, 12); err != nil {
+		t.Fatalf("not let through after a second: %v", err)
 	}
 }
 

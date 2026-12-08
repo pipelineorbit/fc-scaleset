@@ -31,6 +31,13 @@ const (
 	// factsEvery bounds how often changed facts are written, whatever an
 	// agent sends. A change held back is written with a later report.
 	factsEvery = 5 * time.Second
+	// Rate limits (docs/design/04-agent-protocol.md#limits): reports, one
+	// a second per server averaged over 10 seconds; join attempts, 10 a
+	// minute per address.
+	reportRate, reportBurst = 1.0, 10.0
+	joinRate, joinBurst     = 10.0 / 60, 10.0
+	// limiterKeys bounds each limiter's memory.
+	limiterKeys = 65536
 )
 
 // agentServer answers the agents: join, connect, watch and status
@@ -49,6 +56,8 @@ type agentServer struct {
 
 	// reports handles an accepted report: the fleet's work.
 	reports func(ctx context.Context, server db.Server, st agentapi.Status) (agentapi.StatusResponse, error)
+
+	joinLimit, reportLimit *limiter
 
 	// beforeLock, if set, runs before a request takes a server's apply
 	// lock: tests use it to change things in between.
@@ -92,6 +101,8 @@ func newAgentServer(st *store.Store, logger *slog.Logger) *agentServer {
 		firecracker: func() string { return "" },
 		images:      func(db.Server) []agentapi.ImageSpec { return nil },
 		servers:     map[string]*serverState{},
+		joinLimit:   newLimiter(joinRate, joinBurst, limiterKeys),
+		reportLimit: newLimiter(reportRate, reportBurst, limiterKeys),
 	}
 }
 
@@ -151,7 +162,21 @@ func (s *agentServer) unavailable(w http.ResponseWriter, what string, err error)
 	agentapi.WriteError(w, http.StatusServiceUnavailable, agentapi.CodeUnavailable, "", 5*time.Second)
 }
 
+// limited answers 429 when key is over its limit.
+func (s *agentServer) limited(w http.ResponseWriter, l *limiter, key string) bool {
+	ok, wait := l.allow(key, s.now())
+	if !ok {
+		agentapi.WriteError(w, http.StatusTooManyRequests, agentapi.CodeTooManyRequests, "", wait)
+	}
+	return !ok
+}
+
 func (s *agentServer) join(w http.ResponseWriter, r *http.Request) {
+	// Before anything else: a join needs no credentials, and a well-formed
+	// one takes the store's only writer.
+	if s.limited(w, s.joinLimit, clientKey(r)) {
+		return
+	}
 	var req agentapi.JoinRequest
 	if !decode(w, r, agentapi.MaxJoinBytes, &req) {
 		return
@@ -546,7 +571,7 @@ func (s *agentServer) answer(ctx context.Context, server db.Server, since int64)
 
 func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 	server, run, ok := s.authenticate(w, r, false)
-	if !ok {
+	if !ok || s.limited(w, s.reportLimit, server.ID) {
 		return
 	}
 	var report agentapi.Status
