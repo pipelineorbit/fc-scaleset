@@ -40,7 +40,7 @@ agents:                       # the agent API; always HTTPS
   keyFile: ""
 
 web:                          # optional: leave it out to turn the UI, JSON API and /metrics off
-  listen: "127.0.0.1:8080"
+  listen: "127.0.0.1:8080"    # the default
   passwordFile: /etc/fc-scaleset/ui-password   # a bcrypt hash; see `fc-scaleset controller hash-password`
   metricsTokenFile: ""        # optional bearer token for Prometheus
   trustedProxies: []          # reverse proxies whose X-Forwarded-For and -Proto are believed
@@ -107,8 +107,11 @@ scaleSets:
 The scale set fields are today's flags (see
 [Migration](11-migration-and-plan.md#migrating-from-the-single-service)), plus
 `github` and `serverLabels`. Durations accept `s`, `m`, `h` and `d`. A scale
-set's `url` decides which GitHub it's on, github.com, GHE.com or a GitHub
-Enterprise Server, and `image` can name any image that meets the runner
+set's `url` is an organization, a repository or `enterprises/<name>`, as
+actions/scaleset accepts, and is kept normalized (lowercase host, no default
+port, `www.github.com` as `github.com`, no trailing slash), so the same GitHub
+is always written the same way. It decides which GitHub the scale set is on,
+github.com, GHE.com or a GitHub Enterprise Server, and `image` can name any image that meets the runner
 contract ([GHE.com and GHES](10-github-enterprise.md),
 [Runner images](09-runner-images.md)).
 

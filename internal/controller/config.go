@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -213,6 +214,9 @@ func LoadConfig(path string, knownFirecracker map[string]string) (*Config, error
 	return ParseConfig(raw, knownFirecracker)
 }
 
+// defaultWebListen keeps the UI on loopback unless asked otherwise.
+const defaultWebListen = "127.0.0.1:8080"
+
 // yamlValue is how yaml quotes a value in its errors.
 var yamlValue = regexp.MustCompile("`[^`]*`")
 
@@ -240,6 +244,9 @@ func ParseConfig(raw []byte, knownFirecracker map[string]string) (*Config, error
 }
 
 func (c *Config) applyDefaults() {
+	if c.Web != nil && c.Web.Listen == "" {
+		c.Web.Listen = defaultWebListen
+	}
 	for i := range c.ScaleSets {
 		s := &c.ScaleSets[i]
 		d := c.Defaults
@@ -373,24 +380,20 @@ func (c *Config) Validate(knownFirecracker map[string]string) error {
 			add("%s: the name is used twice", where)
 		}
 		names[s.Name] = true
-		// The URL is quoted only redacted, and not at all when it doesn't
-		// parse: one with a token in it would otherwise reach the logs.
-		u, err := url.Parse(s.URL)
-		switch {
-		case err != nil:
-			add("%s: url must be https://<github>/<enterprise, organization or repository>", where)
-		case u.Scheme != "https" || u.Host == "" || strings.Trim(u.Path, "/") == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "":
-			add("%s: url %q must be https://<github>/<enterprise, organization or repository>, without a user, query or fragment", where, agentapi.SafeURL(u))
-		default:
-			key := strings.ToLower(u.Host + strings.TrimSuffix(u.Path, "/") + "|" + s.RunnerGroup + "|" + s.GitHubName())
+		u, err := normalizeGitHubURL(s.URL)
+		if err != nil {
+			add("%s: url %v", where, err)
+		} else {
+			s.URL = u.String()
+			key := strings.ToLower(u.Host + u.Path + "|" + s.RunnerGroup + "|" + s.GitHubName())
 			if other, ok := onGitHub[key]; ok {
 				add("%s: the same scale set on GitHub as %s", where, other)
 			}
 			onGitHub[key] = s.Name
-			if other, ok := hosts[s.GitHub]; ok && other != strings.ToLower(u.Host) {
+			if other, ok := hosts[s.GitHub]; ok && other != u.Host {
 				add("%s: github %s serves %s already, and credentials only work on the GitHub that issued them", where, s.GitHub, other)
 			}
-			hosts[s.GitHub] = strings.ToLower(u.Host)
+			hosts[s.GitHub] = u.Host
 		}
 		if githubs[s.GitHub] == nil {
 			add("%s: github %q isn't a github entry", where, s.GitHub)
@@ -469,6 +472,37 @@ func fileError(what string, err error) error {
 		return fmt.Errorf("%s: failed to %s it: %w", what, pe.Op, pe.Err)
 	}
 	return fmt.Errorf("%s: %w", what, err)
+}
+
+// normalizeGitHubURL checks a scale set's URL the way actions/scaleset
+// parses it (config.go in v0.5.0): an organization, a repository or
+// enterprises/<name>. It returns it with the host lowercased, the default
+// port dropped, www.github.com as github.com and no trailing slash, so the
+// same GitHub is always written the same way; actions/scaleset's check for
+// GHE.com hosts is case-sensitive. Errors quote it only without its user
+// and query, and not at all when it doesn't parse: either may hold a token.
+func normalizeGitHubURL(raw string) (*url.URL, error) {
+	const want = "must be https://<github>/<organization>, /<organization>/<repository> or /enterprises/<enterprise>, without a user, query or fragment"
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, errors.New(want)
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	ok := u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && !u.ForceQuery &&
+		(len(parts) == 1 || len(parts) == 2) && !slices.Contains(parts, "")
+	if !ok {
+		return nil, fmt.Errorf("%q %s", agentapi.SafeURL(u), want)
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "www.github.com" {
+		host = "github.com"
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return &url.URL{Scheme: "https", Host: host, Path: "/" + strings.Join(parts, "/")}, nil
 }
 
 // secretFile checks a file that holds a secret: readable by the

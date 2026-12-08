@@ -219,3 +219,54 @@ func TestConfigErrorsDontQuoteSecrets(t *testing.T) {
 		assert.NotContains(t, err.Error(), "notarealtoken", name)
 	}
 }
+
+func TestScaleSetURLs(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://github.com/acme":                "https://github.com/acme",
+		"https://github.com/acme/app/":           "https://github.com/acme/app",
+		"https://github.com/enterprises/acme":    "https://github.com/enterprises/acme",
+		"https://WWW.GitHub.com:443/acme":        "https://github.com/acme",
+		"https://ACME.GHE.COM/org":               "https://acme.ghe.com/org",
+		"https://ghes.example.com:8443/org/repo": "https://ghes.example.com:8443/org/repo",
+	} {
+		u, err := normalizeGitHubURL(in)
+		if assert.NoError(t, err, in) {
+			assert.Equal(t, want, u.String(), in)
+		}
+	}
+	for _, bad := range []string{
+		"https://github.com",
+		"https://github.com/a/b/c",
+		"https://github.com/acme//app",
+		"http://github.com/acme",
+		"https:///acme",
+		"https://github.com/acme?",
+	} {
+		_, err := normalizeGitHubURL(bad)
+		assert.Error(t, err, bad)
+	}
+}
+
+func TestEquivalentURLsAreTheSameGitHub(t *testing.T) {
+	dir := files(t)
+	base := config(dir)
+	// The same organization written two ways is the same scale set on
+	// GitHub...
+	raw := strings.Replace(base, "url: https://github.com/acme/app", "url: https://WWW.GitHub.com:443/acme/", 1)
+	raw = strings.Replace(raw, "name: fc-ubuntu-26-04\n", "name: fc-ubuntu-26-04\n    scaleSetName: firecracker\n", 1)
+	_, err := ParseConfig([]byte(raw), known)
+	assert.ErrorContains(t, err, "the same scale set on GitHub as firecracker")
+
+	// ...and the same GitHub for one github entry's credentials.
+	raw = strings.Replace(base, "url: https://github.com/acme/app", "url: https://www.github.com/acme/app", 1)
+	c, err := ParseConfig([]byte(raw), known)
+	require.NoError(t, err)
+	assert.Equal(t, "https://github.com/acme/app", c.ScaleSets[1].URL, "stored normalized")
+}
+
+func TestWebListensOnLoopbackByDefault(t *testing.T) {
+	dir := files(t)
+	c, err := ParseConfig([]byte(config(dir)+"web: {passwordFile: "+dir+"/acme.pem}\n"), known)
+	require.NoError(t, err)
+	assert.Equal(t, "127.0.0.1:8080", c.Web.Listen)
+}
