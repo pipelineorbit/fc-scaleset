@@ -379,8 +379,8 @@ Each agent reports what its server can take:
 - vCPUs: cores times `cpuOvercommit` (default 1), minus reserved vCPUs.
 - Memory: total minus reserved memory (default 4 GiB). Memory isn't
   overcommitted: guests touch all of it soon enough.
-- Disk: the state directory's file system, minus headroom (10%, and at least
-  20 GiB), the space images take and the space set aside for pulls in
+- Disk: the state directory's file system, minus headroom (10 GiB or 5%,
+  whichever is more), the space images take and the space set aside for pulls in
   progress, times `diskOvercommit` (default 1, so each runner's whole disk is
   set aside). Space is counted as the blocks actually used, since prepared
   root file systems are sparse files. Raise `diskOvercommit` if your jobs
@@ -410,7 +410,9 @@ servers in this order, remembering the first check that failed:
 1. Ready: a report in the last 40 seconds, and its host checks pass.
 2. Not cordoned, not draining, not backing off (its own breaker, or this
    scale set's breaker on it), not held after a refusal or a return from
-   lost, and not low on disk.
+   lost, and not low on disk: less than 10 GiB free on the state
+   directory's file system, the smallest headroom, which can happen with a
+   `diskOvercommit` above 1.
 3. Labels: the server has every label in the scale set's `serverLabels`, and
    the scale set asks for every label the server is dedicated to
    ([Servers](#servers)).

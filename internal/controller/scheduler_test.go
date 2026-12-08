@@ -18,13 +18,14 @@ const repo = "ghcr.io/pipelineorbit/fc-runner-images/ubuntu-24.04"
 // scale sets, servers and pending runners.
 type schedHarness struct {
 	*harness
-	s       *scheduler
-	placed  []string
-	advance func(time.Duration)
+	s        *scheduler
+	placed   []string
+	advance  func(time.Duration)
+	diskFree int
 }
 
 func newSchedHarness(t *testing.T, strategy string) *schedHarness {
-	h := &schedHarness{harness: newHarness(t)}
+	h := &schedHarness{harness: newHarness(t), diskFree: 500}
 	h.advance = h.fakeClock()
 	h.s = newScheduler(h.srv, strategy)
 	h.s.placed = func(name string) { h.placed = append(h.placed, name) }
@@ -78,7 +79,7 @@ func (h *schedHarness) server(name string, alloc agentapi.Allocatable, ready ...
 
 func (h *schedHarness) report(r *reporter, alloc agentapi.Allocatable, checks []agentapi.Check, ready ...string) {
 	h.t.Helper()
-	host, _ := json.Marshal(agentapi.Host{CPUs: 16, Allocatable: alloc, Checks: checks})
+	host, _ := json.Marshal(agentapi.Host{CPUs: 16, Allocatable: alloc, Checks: checks, Usage: agentapi.Usage{DiskFreeGiB: h.diskFree}})
 	var images []agentapi.ImageStatus
 	for _, d := range ready {
 		images = append(images, agentapi.ImageStatus{Digest: d, DiskGiB: 20, State: agentapi.ImageReady})
@@ -143,7 +144,13 @@ func TestSchedulerSaysWhyARunnerWaits(t *testing.T) {
 				_, err := q.SetServerCordoned(context.Background(), db.SetServerCordonedParams{Cordoned: 1, Name: "fsn1-01"})
 				return err
 			})
-		}, "cordoned, draining or held"},
+		}, "fsn1-01 is cordoned"},
+		"no disk space left": {func(h *schedHarness) {
+			// Allocatable disk left, as with diskOvercommit above 1, but
+			// the file system is nearly full.
+			h.diskFree = 9
+			h.server("fsn1-01", roomy(), "sha256:1")
+		}, "fsn1-01 is low on disk (9 GiB free)"},
 		"image not ready": {func(h *schedHarness) { h.server("fsn1-01", roomy()) }, "image isn't ready at 20 GiB"},
 		"no room": {func(h *schedHarness) {
 			small := roomy()
@@ -383,7 +390,7 @@ func TestSchedulerUsesTheReportThatClearedAHold(t *testing.T) {
 	rev, _ := h.st.Read.CurrentRevision(context.Background())
 	status := func(alloc agentapi.Allocatable, vms ...agentapi.MicroVM) {
 		t.Helper()
-		host, _ := json.Marshal(agentapi.Host{CPUs: 16, Allocatable: alloc})
+		host, _ := json.Marshal(agentapi.Host{CPUs: 16, Allocatable: alloc, Usage: agentapi.Usage{DiskFreeGiB: 500}})
 		r.seq++
 		if _, _, err := r.c.Status(context.Background(), agentapi.Status{
 			Seq: r.seq, ObservedController: h.srv.instance, ObservedRevision: rev, Host: host,

@@ -775,6 +775,7 @@ func hostJSON(t *testing.T, cpus int) json.RawMessage {
 		OS: "Ubuntu 24.04", CPUs: cpus, MemoryMiB: 8192,
 		Allocatable: agentapi.Allocatable{VCPUs: cpus, MemoryMiB: 4096, DiskGiB: 100, MicroVMs: 10, ParallelLaunches: 2},
 		Checks:      []agentapi.Check{{Name: "kvm", OK: true}},
+		Usage:       agentapi.Usage{DiskFreeGiB: 500},
 	})
 	if err != nil {
 		t.Fatal(err)

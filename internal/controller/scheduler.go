@@ -31,6 +31,11 @@ const (
 	maxRegistering = 5
 	// readyWithin is how recent a server's last report must be.
 	readyWithin = leaseDuration
+	// lowDiskGiB is the free space below which a server gets no runners,
+	// whatever its allocatable disk says: with diskOvercommit above 1, the
+	// file system can fill before allocations reach it. It's the agent's
+	// smallest headroom.
+	lowDiskGiB = 10
 )
 
 // scheduler places pending runners on servers
@@ -242,6 +247,8 @@ func (s *scheduler) serverViews(ctx context.Context) ([]*serverView, error) {
 		switch {
 		case srv.Draining != 0:
 			sv.excluded = "draining"
+		case ok && latest.host.Usage.DiskFreeGiB < lowDiskGiB:
+			sv.excluded = fmt.Sprintf("low on disk (%d GiB free)", latest.host.Usage.DiskFreeGiB)
 		case srv.Cordoned != 0:
 			sv.excluded = "cordoned"
 		case s.srv.fleet.isHeld(srv.ID):
@@ -411,7 +418,7 @@ func (s *scheduler) choose(rn db.Runner, ss scaleSetView, servers []*serverView)
 			continue
 		}
 		if sv.excluded != "" {
-			fail(1, "no ready server that isn't cordoned, draining or held")
+			fail(1, "no ready server it can use: "+sv.Name+" is "+sv.excluded)
 			continue
 		}
 		if !sv.fits(ss.config) {

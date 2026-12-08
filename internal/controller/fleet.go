@@ -1,8 +1,12 @@
 package controller
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,6 +39,9 @@ type fleet struct {
 	// counts as gone if the agent applied a full list from this instance.
 	instance string
 
+	// failDiagnostics, if set, makes storing diagnostics fail: for tests.
+	failDiagnostics func() bool
+
 	// wake, if set, is told about a change that may free room or need a
 	// scale set's worker: a runner that stopped or whose microVM is gone.
 	wake func(scaleSet string)
@@ -43,14 +50,22 @@ type fleet struct {
 	// held are the servers that refused a runner, until their next report,
 	// which carries fresh figures.
 	held map[string]bool
+	// unstored are diagnostics that couldn't be stored, by server and
+	// runner, tried again with the server's next reports: the agent sends
+	// each only once.
+	unstored map[string]map[string]diagnostics
 }
+
+// maxUnstoredBytes bounds the diagnostics kept for retry per server: a
+// few reports' worth.
+const maxUnstoredBytes = 4 * agentapi.MaxDiagnosticsBytes
 
 func newFleet(srv *agentServer) *fleet {
 	f := &fleet{
 		store: srv.store, jit: srv.jit, notify: srv.notify, logger: srv.logger,
 		// The agent server's clock, as tests set it.
 		now:      func() time.Time { return srv.now() },
-		instance: srv.instance, held: map[string]bool{},
+		instance: srv.instance, held: map[string]bool{}, unstored: map[string]map[string]diagnostics{},
 	}
 	srv.fleet = f
 	return f
@@ -292,18 +307,50 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 
 // storeDiagnostics keeps errors and console tails apart from the report's
 // other changes, so one that can't be stored never fails a report. Only
-// runners placed on this server take them. It says which were stored.
+// runners placed on this server take them. Ones that fail are kept and
+// tried again with the server's next report. It says which runners have
+// nothing left to store.
 func (f *fleet) storeDiagnostics(ctx context.Context, serverID string, diags []diagnostics) map[string]bool {
-	stored := map[string]bool{}
+	f.mu.Lock()
+	todo := f.unstored[serverID]
+	delete(f.unstored, serverID)
+	f.mu.Unlock()
+	if todo == nil {
+		todo = map[string]diagnostics{}
+	}
 	for _, d := range diags {
+		old := todo[d.name]
+		d.err, d.tail = cmp.Or(d.err, old.err), cmp.Or(d.tail, old.tail)
+		todo[d.name] = d
+	}
+
+	stored := map[string]bool{}
+	failed := map[string]diagnostics{}
+	size := 0
+	for _, name := range slices.Sorted(maps.Keys(todo)) {
+		d := todo[name]
 		err := f.store.Tx(ctx, func(q *db.Queries) error {
+			if f.failDiagnostics != nil && f.failDiagnostics() {
+				return errors.New("the disk is full")
+			}
 			_, err := q.SetRunnerDiagnostics(ctx, db.SetRunnerDiagnosticsParams{Error: d.err, ConsoleTail: d.tail, Name: d.name, ServerID: &serverID})
 			return err
 		})
-		if err != nil {
-			f.logger.Warn("failed to store a microVM's diagnostics", "runner", d.name, "error", err)
+		stored[name] = err == nil
+		if err == nil {
+			continue
 		}
-		stored[d.name] = err == nil
+		if size += len(d.err) + len(d.tail); size > maxUnstoredBytes {
+			f.logger.Warn("dropped a microVM's diagnostics that couldn't be stored", "runner", name, "error", err)
+			continue
+		}
+		f.logger.Warn("failed to store a microVM's diagnostics; will try again", "runner", name, "error", err)
+		failed[name] = d
+	}
+	if len(failed) > 0 {
+		f.mu.Lock()
+		f.unstored[serverID] = failed
+		f.mu.Unlock()
 	}
 	return stored
 }

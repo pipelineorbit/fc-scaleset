@@ -260,3 +260,30 @@ func TestDiagnosticsSentAfterTheEndAreKept(t *testing.T) {
 		t.Fatalf("another server overwrote the error: %q", rn.Error)
 	}
 }
+
+func TestDiagnosticsThatFailToStoreAreTriedAgain(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	h.place(a, "fc-1", nil)
+	h.tx(func(q *db.Queries, _ int64) error {
+		_, err := q.MarkRegistrationRemoved(ctx, "fc-1")
+		return err
+	})
+	failing := true
+	h.srv.fleet.failDiagnostics = func() bool { return failing }
+	m := vm("fc-1", agentapi.VMFailed)
+	m.Error, m.ConsoleTail = "boot failed", "the tail\n"
+	if resp := r.send(m); len(resp.Done) != 0 {
+		t.Fatalf("done before its diagnostics were stored: %v", resp.Done)
+	}
+	// The agent sent them once; the next report doesn't have them.
+	failing = false
+	if resp := r.send(vm("fc-1", agentapi.VMFailed)); !slices.Equal(resp.Done, []string{"fc-1"}) {
+		t.Fatalf("done = %v", resp.Done)
+	}
+	if rn := h.runner("fc-1"); rn.Error != "boot failed" || rn.ConsoleTail != "the tail\n" {
+		t.Fatalf("error %q, tail %q", rn.Error, rn.ConsoleTail)
+	}
+}
