@@ -441,3 +441,22 @@ func TestSchedulerTurnsCarryOverBetweenPasses(t *testing.T) {
 		t.Fatal("a-matrix took the only slot again before b-other had a turn")
 	}
 }
+
+func TestSchedulerLimitsLaunchesPerServer(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	one := roomy()
+	one.ParallelLaunches = 1 // twice that may be registering or starting
+	a, _ := h.server("fsn1-01", one, "sha256:1")
+	h.place(a, "fc-starting", nil)
+	for _, name := range []string{"fc-1", "fc-2"} {
+		h.pending("linux", name, 1024)
+	}
+	h.pass()
+	if h.runner("fc-1").Phase != "registering" || h.runner("fc-2").Phase != "pending" {
+		t.Fatal("more than twice the server's parallel launches were placed")
+	}
+	if why := h.s.reason("fc-2"); !strings.Contains(why, "busy launching") {
+		t.Fatalf("reason %q", why)
+	}
+}
