@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,4 +271,16 @@ func TestWebListensOnLoopbackByDefault(t *testing.T) {
 	c, err := ParseConfig([]byte(config(dir)+"web: {passwordFile: "+dir+"/acme.pem}\n"), known)
 	require.NoError(t, err)
 	assert.Equal(t, "127.0.0.1:8080", c.Web.Listen)
+}
+
+func TestScaleSetConfigRoundTripsThroughJSON(t *testing.T) {
+	c, err := ParseConfig([]byte(config(files(t))), known)
+	require.NoError(t, err)
+	raw, err := json.Marshal(c.ScaleSets[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"idleTimeout":"30m0s"`)
+	assert.Contains(t, string(raw), `"serverLabels":{"pool":"large"}`)
+	var back ScaleSetConfig
+	require.NoError(t, json.Unmarshal(raw, &back))
+	assert.Equal(t, c.ScaleSets[1], back)
 }

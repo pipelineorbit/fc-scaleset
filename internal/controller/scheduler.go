@@ -1,0 +1,506 @@
+package controller
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"oras.land/oras-go/v2/registry"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
+	"github.com/pipelineorbit/fc-scaleset/internal/store"
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
+)
+
+const (
+	// schedulePeriod is how often the scheduler runs without a wake-up.
+	schedulePeriod = 5 * time.Second
+	// vmOverheadMiB is what a microVM takes beyond its guest's memory:
+	// Firecracker, and the kernel's page tables for the guest.
+	vmOverheadMiB = 64
+	// maxRegistering bounds a scale set's runners waiting for GitHub, so a
+	// slow GitHub can't hold room on many servers.
+	maxRegistering = 5
+	// readyWithin is how recent a server's last report must be.
+	readyWithin = leaseDuration
+)
+
+// scheduler places pending runners on servers
+// (docs/design/02-controller.md#scheduling). Only one goroutine runs it, so
+// two placements can't take the same room.
+type scheduler struct {
+	store    *store.Store
+	srv      *agentServer
+	logger   *slog.Logger
+	strategy string
+	now      func() time.Time
+
+	// listening, if set, says whether a scale set has a live listener:
+	// without one, nobody would take its runners' jobs.
+	listening func(scaleSet string) bool
+	// placed, if set, is told which scale sets got runners, to wake their
+	// workers.
+	placed func(scaleSet string)
+
+	wakeCh chan struct{}
+
+	mu sync.Mutex
+	// pending is why each runner left pending couldn't be placed.
+	pending map[string]string
+}
+
+func newScheduler(srv *agentServer, strategy string) *scheduler {
+	return &scheduler{
+		store: srv.store, srv: srv, logger: srv.logger, strategy: strategy,
+		now:    func() time.Time { return srv.now() },
+		wakeCh: make(chan struct{}, 1), pending: map[string]string{},
+	}
+}
+
+// wake asks for a pass soon.
+func (s *scheduler) wake() {
+	select {
+	case s.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// run places runners on a wake-up or every 5 seconds until ctx ends.
+func (s *scheduler) run(ctx context.Context) {
+	tick := time.NewTicker(schedulePeriod)
+	defer tick.Stop()
+	for {
+		if err := s.pass(ctx); err != nil && ctx.Err() == nil {
+			s.logger.Error("failed to place runners", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		case <-s.wakeCh:
+		}
+	}
+}
+
+// reason is why a pending runner wasn't placed, if it's still pending.
+func (s *scheduler) reason(runner string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pending[runner]
+}
+
+// scaleSetView is what placement needs of a scale set.
+type scaleSetView struct {
+	name   string
+	config ScaleSetConfig
+	// digests are the current digest first, then earlier ones, newest
+	// first.
+	digests []string
+	usable  string // why the scale set can't be placed, or ""
+}
+
+// serverView is a server and the room its runners hold.
+type serverView struct {
+	db.Server
+	labels    map[string]string
+	dedicated []string
+	capacity  agentapi.Allocatable
+	ready     map[string]bool // digest@diskGiB
+	notReady  string          // why it isn't ready, or ""
+	excluded  string          // cordoned, draining or held, or ""
+
+	vcpus, memoryMiB, diskGiB, microVMs, launching int
+}
+
+func imageKey(digest string, diskGiB int) string { return fmt.Sprintf("%s@%d", digest, diskGiB) }
+
+// scaleSetViews reads the scale sets from the database. A row's config is
+// its ScaleSetConfig as JSON.
+func scaleSetViews(ctx context.Context, q *db.Queries) ([]scaleSetView, error) {
+	rows, err := q.ListScaleSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]scaleSetView, 0, len(rows))
+	for _, row := range rows {
+		v := scaleSetView{name: row.Name}
+		if err := json.Unmarshal([]byte(row.Config), &v.config); err != nil {
+			v.usable = "its configuration can't be read"
+		}
+		var recent []string
+		_ = json.Unmarshal([]byte(row.RecentDigests), &recent)
+		if row.ImageDigest != "" {
+			v.digests = append(v.digests, row.ImageDigest)
+		}
+		for _, d := range recent {
+			if !slices.Contains(v.digests, d) {
+				v.digests = append(v.digests, d)
+			}
+		}
+		switch {
+		case v.usable != "":
+		case row.RemovedAt != nil:
+			v.usable = "it was removed from the configuration"
+		case row.Paused != 0:
+			v.usable = "it's paused"
+		case row.ImageDigest == "":
+			v.usable = "its image hasn't passed the image check yet"
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// fits reports whether a server's labels allow a scale set: it has every
+// label the scale set asks for, and the scale set asks for every label the
+// server is dedicated to.
+func (sv *serverView) fits(cfg ScaleSetConfig) bool {
+	for k, v := range cfg.ServerLabels {
+		if got, ok := sv.labels[k]; !ok || got != v {
+			return false
+		}
+	}
+	for _, k := range sv.dedicated {
+		if _, ok := cfg.ServerLabels[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// readyDigest is the digest a server would run a scale set's runner with:
+// the current one if it's ready there, else the newest earlier one that is.
+func (sv *serverView) readyDigest(ss scaleSetView, diskGiB int) string {
+	for _, d := range ss.digests {
+		if sv.ready[imageKey(d, diskGiB)] {
+			return d
+		}
+	}
+	return ""
+}
+
+func (s *scheduler) serverViews(ctx context.Context) ([]*serverView, error) {
+	servers, err := s.store.Read.ListServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allocs, err := s.store.Read.ServerAllocations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	used := map[string]db.ServerAllocationsRow{}
+	for _, a := range allocs {
+		if a.ServerID != nil {
+			used[*a.ServerID] = a
+		}
+	}
+	now := s.now()
+	out := make([]*serverView, 0, len(servers))
+	for _, srv := range servers {
+		sv := &serverView{Server: srv, labels: labelsOf(srv.Labels), ready: map[string]bool{}}
+		_ = json.Unmarshal([]byte(srv.Dedicated), &sv.dedicated)
+		_ = json.Unmarshal([]byte(srv.Capacity), &sv.capacity)
+		var images []agentapi.ImageStatus
+		_ = json.Unmarshal([]byte(srv.Images), &images)
+		for _, img := range images {
+			if img.State == agentapi.ImageReady {
+				sv.ready[imageKey(img.Digest, img.DiskGiB)] = true
+			}
+		}
+		a := used[srv.ID]
+		sv.vcpus, sv.memoryMiB, sv.diskGiB = int(a.VCPUs), int(a.MemoryMiB)+int(a.MicroVMs)*vmOverheadMiB, int(a.DiskGiB)
+		sv.microVMs, sv.launching = int(a.MicroVMs), int(a.Launching)
+
+		var checks []agentapi.Check
+		_ = json.Unmarshal([]byte(srv.Checks), &checks)
+		renewed, ok := s.srv.leaseRenewed(srv.ID)
+		switch {
+		case !ok || now.Sub(renewed) > readyWithin:
+			sv.notReady = "no report in the last " + readyWithin.String()
+		default:
+			for _, c := range checks {
+				if !c.OK {
+					sv.notReady = "check " + c.Name + " failing"
+					break
+				}
+			}
+		}
+		switch {
+		case srv.Draining != 0:
+			sv.excluded = "draining"
+		case srv.Cordoned != 0:
+			sv.excluded = "cordoned"
+		case s.srv.fleet.isHeld(srv.ID):
+			sv.excluded = "held after refusing a runner"
+		}
+		out = append(out, sv)
+	}
+	return out, nil
+}
+
+// placement is a runner put on a server.
+type placement struct {
+	runner db.Runner
+	server *serverView
+	image  string
+}
+
+// pass places what it can of the pending runners.
+func (s *scheduler) pass(ctx context.Context) error {
+	pending, err := s.store.Read.PendingRunners(ctx)
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		s.mu.Lock()
+		clear(s.pending)
+		s.mu.Unlock()
+		return nil
+	}
+	scaleSets, err := scaleSetViews(ctx, s.store.Read)
+	if err != nil {
+		return err
+	}
+	servers, err := s.serverViews(ctx)
+	if err != nil {
+		return err
+	}
+	counts, err := s.store.Read.CountRunnersByPhase(ctx)
+	if err != nil {
+		return err
+	}
+	registering := map[string]int{}
+	for _, c := range counts {
+		if c.Phase == "registering" {
+			registering[c.ScaleSet] = int(c.Runners)
+		}
+	}
+	byName := map[string]scaleSetView{}
+	for _, ss := range scaleSets {
+		byName[ss.name] = ss
+	}
+
+	reasons := map[string]string{}
+	var placements []placement
+	for _, rn := range roundRobin(pending) {
+		ss, ok := byName[rn.ScaleSet]
+		switch {
+		case !ok:
+			reasons[rn.Name] = "its scale set isn't known"
+			continue
+		case ss.usable != "":
+			reasons[rn.Name] = "its scale set can't be placed: " + ss.usable
+			continue
+		case s.listening != nil && !s.listening(ss.name):
+			reasons[rn.Name] = "its scale set has no live listener"
+			continue
+		case registering[ss.name] >= maxRegistering:
+			reasons[rn.Name] = fmt.Sprintf("%d of its scale set's runners are registering already", maxRegistering)
+			continue
+		}
+		sv, image, why := s.choose(rn, ss, servers)
+		if sv == nil {
+			reasons[rn.Name] = why
+			continue
+		}
+		sv.vcpus += int(rn.VCPUs)
+		sv.memoryMiB += int(rn.MemoryMiB) + vmOverheadMiB
+		sv.diskGiB += int(rn.DiskGiB)
+		sv.microVMs++
+		sv.launching++
+		registering[ss.name]++
+		placements = append(placements, placement{runner: rn, server: sv, image: image})
+	}
+
+	placedSets := map[string]bool{}
+	if len(placements) > 0 {
+		err := s.store.Tx(ctx, func(q *db.Queries) error {
+			clear(placedSets)
+			rev, err := q.NextRevision(ctx)
+			if err != nil {
+				return err
+			}
+			now := s.now().UnixMilli()
+			for _, p := range placements {
+				id := p.server.ID
+				n, err := q.MarkRegistering(ctx, db.MarkRegisteringParams{
+					ServerID: &id, ServerName: p.server.Name, Image: p.image, Now: now, Revision: rev, Name: p.runner.Name,
+				})
+				if err != nil {
+					return err
+				}
+				// Zero rows: cancelled meanwhile.
+				if n > 0 {
+					placedSets[p.runner.ScaleSet] = true
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("failed to place runners: %w", err)
+		}
+	}
+	s.mu.Lock()
+	s.pending = reasons
+	s.mu.Unlock()
+	if s.placed != nil {
+		for _, name := range slices.Sorted(maps.Keys(placedSets)) {
+			s.placed(name)
+		}
+	}
+	return nil
+}
+
+// roundRobin orders pending runners one scale set at a time, oldest first
+// within each, so a large matrix in one scale set can't hold up the others.
+func roundRobin(pending []db.Runner) []db.Runner {
+	var order []string
+	queues := map[string][]db.Runner{}
+	for _, rn := range pending {
+		if _, ok := queues[rn.ScaleSet]; !ok {
+			order = append(order, rn.ScaleSet)
+		}
+		queues[rn.ScaleSet] = append(queues[rn.ScaleSet], rn)
+	}
+	out := make([]db.Runner, 0, len(pending))
+	for len(out) < len(pending) {
+		for _, name := range order {
+			if q := queues[name]; len(q) > 0 {
+				out = append(out, q[0])
+				queues[name] = q[1:]
+			}
+		}
+	}
+	return out
+}
+
+// choose picks a server for a runner, or says why none would do: the
+// check that the servers that got furthest failed.
+func (s *scheduler) choose(rn db.Runner, ss scaleSetView, servers []*serverView) (*serverView, string, string) {
+	var candidates []*serverView
+	images := map[*serverView]string{}
+	furthest, why := -1, "no servers have joined"
+	fail := func(stage int, reason string) {
+		if stage > furthest {
+			furthest, why = stage, reason
+		}
+	}
+	disk := int(rn.DiskGiB)
+	for _, sv := range servers {
+		if sv.notReady != "" {
+			fail(0, "no ready server")
+			continue
+		}
+		if sv.excluded != "" {
+			fail(1, "no ready server that isn't cordoned, draining or held")
+			continue
+		}
+		if !sv.fits(ss.config) {
+			fail(2, "no ready server with its server labels"+labelsText(ss.config.ServerLabels))
+			continue
+		}
+		digest := sv.readyDigest(ss, disk)
+		if digest == "" {
+			fail(3, fmt.Sprintf("its image isn't ready at %d GiB on any server it can use", disk))
+			continue
+		}
+		c := sv.capacity
+		switch {
+		case sv.vcpus+int(rn.VCPUs) > c.VCPUs || sv.memoryMiB+int(rn.MemoryMiB)+vmOverheadMiB > c.MemoryMiB || sv.diskGiB+disk > c.DiskGiB:
+			fail(4, fmt.Sprintf("no server it can use with room for %d vCPUs, %d MiB of memory and %d GiB of disk", rn.VCPUs, rn.MemoryMiB, rn.DiskGiB))
+			continue
+		case sv.microVMs+1 > c.MicroVMs:
+			fail(4, "no server it can use with room for another microVM")
+			continue
+		case sv.launching >= 2*max(c.ParallelLaunches, 1):
+			fail(5, "every server it can use is busy launching microVMs")
+			continue
+		}
+		ref, err := registry.ParseReference(ss.config.Image)
+		if err != nil {
+			fail(3, "its image reference doesn't parse")
+			continue
+		}
+		images[sv] = ref.Registry + "/" + ref.Repository + "@" + digest
+		candidates = append(candidates, sv)
+	}
+	if len(candidates) == 0 {
+		return nil, "", why
+	}
+	free := func(sv *serverView) int { return sv.capacity.MemoryMiB - sv.memoryMiB }
+	best := slices.MinFunc(candidates, func(a, b *serverView) int {
+		byMemory := cmp.Compare(free(b), free(a)) // spread: most free first
+		if s.strategy == "pack" {
+			byMemory = -byMemory
+		}
+		return cmp.Or(byMemory, cmp.Compare(a.microVMs, b.microVMs), cmp.Compare(a.Name, b.Name))
+	})
+	return best, images[best], ""
+}
+
+func labelsText(labels map[string]string) string {
+	if len(labels) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(labels))
+	for k, v := range labels {
+		parts = append(parts, k+"="+v)
+	}
+	sort.Strings(parts)
+	return " " + strings.Join(parts, ",")
+}
+
+// imagesFor is the images a server should have ready: for every scale set
+// it can run, the current digest at the scale set's disk size, and, until
+// that's ready there, the newest earlier digest that is
+// (docs/design/02-controller.md#images-and-firecracker).
+func (s *scheduler) imagesFor(ctx context.Context, server db.Server) ([]agentapi.ImageSpec, error) {
+	scaleSets, err := scaleSetViews(ctx, s.store.Read)
+	if err != nil {
+		return nil, err
+	}
+	sv := &serverView{Server: server, labels: labelsOf(server.Labels), ready: map[string]bool{}}
+	_ = json.Unmarshal([]byte(server.Dedicated), &sv.dedicated)
+	var images []agentapi.ImageStatus
+	_ = json.Unmarshal([]byte(server.Images), &images)
+	for _, img := range images {
+		if img.State == agentapi.ImageReady {
+			sv.ready[imageKey(img.Digest, img.DiskGiB)] = true
+		}
+	}
+	sizes := map[string]map[int]bool{}
+	add := func(ref string, disk int) {
+		if sizes[ref] == nil {
+			sizes[ref] = map[int]bool{}
+		}
+		sizes[ref][disk] = true
+	}
+	for _, ss := range scaleSets {
+		if len(ss.digests) == 0 || ss.config.Image == "" || !sv.fits(ss.config) {
+			continue
+		}
+		ref, err := registry.ParseReference(ss.config.Image)
+		if err != nil {
+			continue
+		}
+		repo := ref.Registry + "/" + ref.Repository + "@"
+		disk := ss.config.DiskGiB
+		add(repo+ss.digests[0], disk)
+		if d := sv.readyDigest(ss, disk); d != "" && d != ss.digests[0] {
+			add(repo+d, disk)
+		}
+	}
+	out := make([]agentapi.ImageSpec, 0, len(sizes))
+	for _, ref := range slices.Sorted(maps.Keys(sizes)) {
+		out = append(out, agentapi.ImageSpec{Reference: ref, DiskGiB: slices.Sorted(maps.Keys(sizes[ref]))})
+	}
+	return out, nil
+}

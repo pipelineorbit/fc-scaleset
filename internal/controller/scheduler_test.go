@@ -1,0 +1,358 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
+)
+
+const repo = "ghcr.io/pipelineorbit/fc-runner-images/ubuntu-24.04"
+
+// schedHarness is the agent server, a scheduler, and helpers to set up
+// scale sets, servers and pending runners.
+type schedHarness struct {
+	*harness
+	s       *scheduler
+	placed  []string
+	advance func(time.Duration)
+}
+
+func newSchedHarness(t *testing.T, strategy string) *schedHarness {
+	h := &schedHarness{harness: newHarness(t)}
+	h.advance = h.fakeClock()
+	h.s = newScheduler(h.srv, strategy)
+	h.s.placed = func(name string) { h.placed = append(h.placed, name) }
+	return h
+}
+
+func (h *schedHarness) scaleSet(name string, mutate func(*ScaleSetConfig), digests ...string) {
+	h.t.Helper()
+	cfg := ScaleSetConfig{Name: name, RunnerShape: RunnerShape{Image: repo + ":latest", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20}}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	ctx := context.Background()
+	h.tx(func(q *db.Queries, _ int64) error {
+		if err := q.UpsertScaleSet(ctx, db.UpsertScaleSetParams{Name: name, Config: string(raw), Now: 1}); err != nil {
+			return err
+		}
+		if len(digests) == 0 {
+			return nil
+		}
+		recent, _ := json.Marshal(digests)
+		return q.SetScaleSetImage(ctx, db.SetScaleSetImageParams{ImageDigest: digests[0], RecentDigests: string(recent), Name: name})
+	})
+}
+
+var pendingSeq int64
+
+func (h *schedHarness) pending(scaleSet, name string, memoryMiB int64) {
+	h.t.Helper()
+	pendingSeq++
+	h.tx(func(q *db.Queries, _ int64) error {
+		return q.InsertRunner(context.Background(), db.InsertRunnerParams{
+			Name: name, ScaleSet: scaleSet, VCPUs: 2, MemoryMiB: memoryMiB, DiskGiB: 20, CreatedAt: pendingSeq,
+		})
+	})
+}
+
+// server joins a server that reports this capacity and these images ready
+// at 20 GiB.
+func (h *schedHarness) server(name string, alloc agentapi.Allocatable, ready ...string) (agent, *reporter) {
+	h.t.Helper()
+	a := h.join(name)
+	r := h.reporter(a)
+	h.report(r, alloc, nil, ready...)
+	return a, r
+}
+
+func (h *schedHarness) report(r *reporter, alloc agentapi.Allocatable, checks []agentapi.Check, ready ...string) {
+	h.t.Helper()
+	host, _ := json.Marshal(agentapi.Host{CPUs: 16, Allocatable: alloc, Checks: checks})
+	var images []agentapi.ImageStatus
+	for _, d := range ready {
+		images = append(images, agentapi.ImageStatus{Digest: d, DiskGiB: 20, State: agentapi.ImageReady})
+	}
+	raw, _ := json.Marshal(images)
+	// Facts are written at most every factsEvery.
+	h.advance(factsEvery)
+	r.seq++
+	if _, _, err := r.c.Status(context.Background(), agentapi.Status{Seq: r.seq, Host: host, Images: raw}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *schedHarness) pass() {
+	h.t.Helper()
+	if err := h.s.pass(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func roomy() agentapi.Allocatable {
+	return agentapi.Allocatable{VCPUs: 16, MemoryMiB: 65536, DiskGiB: 500, MicroVMs: 100, ParallelLaunches: 4}
+}
+
+func (h *schedHarness) placedOn(name string) (string, string) {
+	h.t.Helper()
+	rn := h.runner(name)
+	if rn.Phase != "registering" {
+		return "", h.s.reason(name)
+	}
+	return rn.ServerName, rn.Image
+}
+
+func TestSchedulerPlacesARunner(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	h.server("fsn1-01", roomy(), "sha256:1")
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	server, image := h.placedOn("fc-1")
+	if server != "fsn1-01" || image != repo+"@sha256:1" {
+		t.Fatalf("placed on %q with %q", server, image)
+	}
+	if !slices.Equal(h.placed, []string{"linux"}) {
+		t.Fatalf("woke %v", h.placed)
+	}
+}
+
+func TestSchedulerSaysWhyARunnerWaits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(h *schedHarness)
+		want  string
+	}{
+		"no servers": {func(h *schedHarness) {}, "no servers have joined"},
+		"a failing check": {func(h *schedHarness) {
+			_, r := h.server("fsn1-01", roomy(), "sha256:1")
+			h.report(r, roomy(), []agentapi.Check{{Name: "kvm", OK: false}}, "sha256:1")
+		}, "no ready server"},
+		"cordoned": {func(h *schedHarness) {
+			h.server("fsn1-01", roomy(), "sha256:1")
+			h.tx(func(q *db.Queries, _ int64) error {
+				_, err := q.SetServerCordoned(context.Background(), db.SetServerCordonedParams{Cordoned: 1, Name: "fsn1-01"})
+				return err
+			})
+		}, "cordoned, draining or held"},
+		"image not ready": {func(h *schedHarness) { h.server("fsn1-01", roomy()) }, "image isn't ready at 20 GiB"},
+		"no room": {func(h *schedHarness) {
+			small := roomy()
+			small.MemoryMiB = 4096 // the runner's 4096 plus 64 MiB don't fit
+			h.server("fsn1-01", small, "sha256:1")
+		}, "room for 2 vCPUs, 4096 MiB"},
+		"paused": {func(h *schedHarness) {
+			h.server("fsn1-01", roomy(), "sha256:1")
+			h.tx(func(q *db.Queries, _ int64) error {
+				_, err := q.SetScaleSetPaused(context.Background(), db.SetScaleSetPausedParams{Paused: 1, Name: "linux"})
+				return err
+			})
+		}, "it's paused"},
+		"no listener": {func(h *schedHarness) {
+			h.server("fsn1-01", roomy(), "sha256:1")
+			h.s.listening = func(string) bool { return false }
+		}, "no live listener"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newSchedHarness(t, "spread")
+			h.scaleSet("linux", nil, "sha256:1")
+			tc.setup(h)
+			h.pending("linux", "fc-1", 4096)
+			h.pass()
+			if server, _ := h.placedOn("fc-1"); server != "" {
+				t.Fatalf("placed on %s", server)
+			}
+			if why := h.s.reason("fc-1"); !strings.Contains(why, tc.want) {
+				t.Fatalf("reason %q, want %q", why, tc.want)
+			}
+		})
+	}
+}
+
+func TestSchedulerWaitsForAnImageCheck(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil)
+	h.server("fsn1-01", roomy(), "sha256:1")
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if why := h.s.reason("fc-1"); !strings.Contains(why, "hasn't passed the image check") {
+		t.Fatalf("reason %q", why)
+	}
+}
+
+func TestSchedulerFollowsLabels(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("plain", nil, "sha256:1")
+	h.scaleSet("large", func(c *ScaleSetConfig) { c.ServerLabels = map[string]string{"pool": "large"} }, "sha256:1")
+	h.server("fsn1-01", roomy(), "sha256:1")
+	// The dedicated server has the most room, so spread would pick it.
+	bigger := roomy()
+	bigger.MemoryMiB *= 2
+	h.server("fsn1-02", bigger, "sha256:1")
+	h.tx(func(q *db.Queries, _ int64) error {
+		_, err := q.SetServerLabels(context.Background(), db.SetServerLabelsParams{Labels: `{"pool":"large"}`, Dedicated: `["pool"]`, Name: "fsn1-02"})
+		return err
+	})
+	h.pending("plain", "fc-plain", 4096)
+	h.pending("large", "fc-large", 4096)
+	h.pass()
+	// fsn1-02 is dedicated to pool: only scale sets asking for it go there.
+	if server, _ := h.placedOn("fc-plain"); server != "fsn1-01" {
+		t.Errorf("the plain runner went to %q", server)
+	}
+	if server, _ := h.placedOn("fc-large"); server != "fsn1-02" {
+		t.Errorf("the large runner went to %q", server)
+	}
+}
+
+func TestSchedulerUsesTheNewestDigestReadyOnAServer(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:3", "sha256:2", "sha256:1")
+	h.server("fsn1-01", roomy(), "sha256:1", "sha256:2")
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if _, image := h.placedOn("fc-1"); image != repo+"@sha256:2" {
+		t.Fatalf("placed with %q, want the newest ready", image)
+	}
+}
+
+func TestSchedulerSpreadsOrPacks(t *testing.T) {
+	for strategy, want := range map[string]string{"spread": "fsn1-02", "pack": "fsn1-01"} {
+		h := newSchedHarness(t, strategy)
+		h.scaleSet("linux", nil, "sha256:1")
+		small := roomy()
+		small.MemoryMiB = 16384
+		h.server("fsn1-01", small, "sha256:1")
+		h.server("fsn1-02", roomy(), "sha256:1")
+		h.pending("linux", "fc-1", 4096)
+		h.pass()
+		if server, _ := h.placedOn("fc-1"); server != want {
+			t.Errorf("%s: placed on %q, want %s", strategy, server, want)
+		}
+	}
+}
+
+func TestSchedulerCountsWhatEachPlacementTakes(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	two := roomy()
+	two.MemoryMiB = 2 * (4096 + vmOverheadMiB)
+	h.server("fsn1-01", two, "sha256:1")
+	for _, name := range []string{"fc-1", "fc-2", "fc-3"} {
+		h.pending("linux", name, 4096)
+	}
+	h.pass()
+	if a, b, c := h.runner("fc-1").Phase, h.runner("fc-2").Phase, h.runner("fc-3").Phase; a != "registering" || b != "registering" || c != "pending" {
+		t.Fatalf("phases %s %s %s: room for two", a, b, c)
+	}
+	// The next pass counts them from the database.
+	h.pass()
+	if rn := h.runner("fc-3"); rn.Phase != "pending" {
+		t.Fatal("placed a third runner on a full server")
+	}
+}
+
+func TestSchedulerLimitsLaunchesAndRegistrations(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	h.scaleSet("other", nil, "sha256:1")
+	one := roomy()
+	one.ParallelLaunches = 4 // twice that may be launching
+	h.server("fsn1-01", one, "sha256:1")
+	for i := range 9 {
+		h.pending("linux", "fc-l"+string(rune('a'+i)), 1024)
+	}
+	h.pending("other", "fc-other", 1024)
+	h.pass()
+	count := map[string]int{}
+	for i := range 9 {
+		count[h.runner("fc-l"+string(rune('a'+i))).Phase]++
+	}
+	// At most 5 of a scale set registering; the other scale set gets its
+	// turn first, not after the 9.
+	if count["registering"] != maxRegistering {
+		t.Fatalf("%d of linux's runners registering, want %d", count["registering"], maxRegistering)
+	}
+	if h.runner("fc-other").Phase != "registering" {
+		t.Fatal("the other scale set waited behind linux's matrix")
+	}
+	if why := h.s.reason("fc-lf"); !strings.Contains(why, "registering already") {
+		t.Fatalf("reason %q", why)
+	}
+}
+
+func TestSchedulerSkipsAHeldServer(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	a, r := h.server("fsn1-01", roomy(), "sha256:1")
+	h.place(a, "fc-0", nil)
+	refused := vm("fc-0", agentapi.VMRefused)
+	r.seq++
+	rev, _ := h.st.Read.CurrentRevision(context.Background())
+	if _, _, err := r.c.Status(context.Background(), agentapi.Status{Seq: r.seq, ObservedController: h.srv.instance, ObservedRevision: rev, Host: hostJSON(t, 8), Images: json.RawMessage(`[]`), MicroVMs: []agentapi.MicroVM{refused}}); err != nil {
+		t.Fatal(err)
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if why := h.s.reason("fc-1"); !strings.Contains(why, "held") {
+		t.Fatalf("reason %q", why)
+	}
+}
+
+func TestImagesForAServer(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:2", "sha256:1")
+	h.scaleSet("big", func(c *ScaleSetConfig) { c.DiskGiB = 75 }, "sha256:2", "sha256:1")
+	h.scaleSet("elsewhere", func(c *ScaleSetConfig) {
+		c.Image = "ghcr.io/other/image:latest"
+		c.ServerLabels = map[string]string{"pool": "gpu"}
+	}, "sha256:9")
+	a, _ := h.server("fsn1-01", roomy(), "sha256:1")
+	server, err := h.st.Read.GetServer(context.Background(), a.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.s.imagesFor(context.Background(), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The current digest at both sizes; the earlier one only at the size
+	// it's ready at, until the current one is; nothing for a scale set
+	// whose labels the server lacks.
+	want := []agentapi.ImageSpec{
+		{Reference: repo + "@sha256:1", DiskGiB: []int{20}},
+		{Reference: repo + "@sha256:2", DiskGiB: []int{20, 75}},
+	}
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatalf("images:\n%s\nwant\n%s", gotJSON, wantJSON)
+	}
+}
+
+func TestSchedulerTakesScaleSetsInTurn(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("matrix", nil, "sha256:1")
+	h.scaleSet("other", nil, "sha256:1")
+	two := roomy()
+	two.MemoryMiB = 2 * (4096 + vmOverheadMiB)
+	h.server("fsn1-01", two, "sha256:1")
+	// matrix's runners are older, but room for two goes one each.
+	h.pending("matrix", "fc-m1", 4096)
+	h.pending("matrix", "fc-m2", 4096)
+	h.pending("matrix", "fc-m3", 4096)
+	h.pending("other", "fc-o1", 4096)
+	h.pass()
+	if h.runner("fc-m1").Phase != "registering" || h.runner("fc-o1").Phase != "registering" || h.runner("fc-m2").Phase != "pending" {
+		t.Fatal("the scale sets weren't taken in turn")
+	}
+}

@@ -53,7 +53,7 @@ type agentServer struct {
 
 	// firecracker and images are what every assignments answer carries.
 	firecracker func() string
-	images      func(server db.Server) []agentapi.ImageSpec
+	images      func(ctx context.Context, server db.Server) ([]agentapi.ImageSpec, error)
 
 	// fleet applies accepted reports.
 	fleet *fleet
@@ -104,7 +104,7 @@ func newAgentServer(st *store.Store, logger *slog.Logger) *agentServer {
 		store: st, notify: newNotifier(), jit: newJITCache(), logger: logger,
 		instance: hex.EncodeToString(id), now: time.Now,
 		firecracker: func() string { return "" },
-		images:      func(db.Server) []agentapi.ImageSpec { return nil },
+		images:      func(context.Context, db.Server) ([]agentapi.ImageSpec, error) { return []agentapi.ImageSpec{}, nil },
 		servers:     map[string]*serverState{},
 		joinLimit:   newLimiter(joinRate, joinBurst, limiterKeys),
 		reportLimit: newLimiter(reportRate, reportBurst, limiterKeys),
@@ -587,10 +587,14 @@ func (s *agentServer) answer(ctx context.Context, server db.Server, since int64)
 	if err != nil {
 		return agentapi.Assignments{}, err
 	}
+	images, err := s.images(ctx, server)
+	if err != nil {
+		return agentapi.Assignments{}, err
+	}
 	now := s.now()
 	out := agentapi.Assignments{
 		Revision: rev, Full: since == 0, Runners: make([]agentapi.Assignment, 0, len(rows)),
-		Firecracker: agentapi.FirecrackerSpec{Version: s.firecracker()}, Images: s.images(server),
+		Firecracker: agentapi.FirecrackerSpec{Version: s.firecracker()}, Images: images,
 	}
 	for _, rn := range rows {
 		a := agentapi.Assignment{

@@ -6,6 +6,7 @@ package controller
 import (
 	"bytes"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -39,6 +40,25 @@ const (
 
 // Duration is a time.Duration that also accepts days: "30d".
 type Duration time.Duration
+
+// MarshalJSON writes a duration as Go writes it, "10m0s", for the
+// database and the UI.
+func (d Duration) MarshalJSON() ([]byte, error) {
+	return json.Marshal(time.Duration(d).String())
+}
+
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	v, err := ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
+}
 
 func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	var s string
@@ -143,29 +163,29 @@ type AppConfig struct {
 // RunnerShape is what each runner of a scale set gets, and how long it
 // may live. Zero fields come from the defaults.
 type RunnerShape struct {
-	Image             string    `yaml:"image"`
-	VCPUs             int       `yaml:"vcpus"`
-	MemoryMiB         int       `yaml:"memoryMiB"`
-	DiskGiB           int       `yaml:"diskGiB"`
-	BootArgs          string    `yaml:"bootArgs"`
-	IdleTimeout       *Duration `yaml:"idleTimeout"`
-	MaxRunnerLifetime *Duration `yaml:"maxRunnerLifetime"`
+	Image             string    `yaml:"image" json:"image,omitempty"`
+	VCPUs             int       `yaml:"vcpus" json:"vcpus,omitempty"`
+	MemoryMiB         int       `yaml:"memoryMiB" json:"memoryMiB,omitempty"`
+	DiskGiB           int       `yaml:"diskGiB" json:"diskGiB,omitempty"`
+	BootArgs          string    `yaml:"bootArgs" json:"bootArgs,omitempty"`
+	IdleTimeout       *Duration `yaml:"idleTimeout" json:"idleTimeout,omitempty"`
+	MaxRunnerLifetime *Duration `yaml:"maxRunnerLifetime" json:"maxRunnerLifetime,omitempty"`
 }
 
 type ScaleSetConfig struct {
 	// Name is unique in this file, and the name on GitHub unless
 	// ScaleSetName says otherwise.
-	Name         string `yaml:"name"`
-	ScaleSetName string `yaml:"scaleSetName"`
-	URL          string `yaml:"url"`
-	GitHub       string `yaml:"github"`
-	RunnerGroup  string `yaml:"runnerGroup"`
+	Name         string `yaml:"name" json:"name,omitempty"`
+	ScaleSetName string `yaml:"scaleSetName" json:"scaleSetName,omitempty"`
+	URL          string `yaml:"url" json:"url,omitempty"`
+	GitHub       string `yaml:"github" json:"github,omitempty"`
+	RunnerGroup  string `yaml:"runnerGroup" json:"runnerGroup,omitempty"`
 	// Labels default to the name on GitHub.
-	Labels       []string          `yaml:"labels"`
-	MinRunners   int               `yaml:"minRunners"`
-	MaxRunners   int               `yaml:"maxRunners"`
-	ServerLabels map[string]string `yaml:"serverLabels"`
-	RunnerShape  `yaml:",inline"`
+	Labels       []string          `yaml:"labels" json:"labels,omitempty"`
+	MinRunners   int               `yaml:"minRunners" json:"minRunners,omitempty"`
+	MaxRunners   int               `yaml:"maxRunners" json:"maxRunners,omitempty"`
+	ServerLabels map[string]string `yaml:"serverLabels" json:"serverLabels,omitempty"`
+	RunnerShape  `yaml:",inline"`  // flattened in JSON too
 }
 
 // GitHubName is the scale set's name on GitHub.

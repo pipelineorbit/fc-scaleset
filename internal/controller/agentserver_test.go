@@ -512,8 +512,8 @@ func TestAssignments(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 	h.srv.firecracker = func() string { return "1.18.0" }
-	h.srv.images = func(db.Server) []agentapi.ImageSpec {
-		return []agentapi.ImageSpec{{Reference: "img@sha256:1", DiskGiB: []int{20}}}
+	h.srv.images = func(context.Context, db.Server) ([]agentapi.ImageSpec, error) {
+		return []agentapi.ImageSpec{{Reference: "img@sha256:1", DiskGiB: []int{20}}}, nil
 	}
 	a := h.join("fsn1-01")
 	c := h.connect(a, run1)
@@ -671,8 +671,8 @@ func TestAnImageChangeWakesPollsWithTheNewImages(t *testing.T) {
 	var ref atomic.Pointer[string]
 	old, updated := "img@sha256:1", "img@sha256:2"
 	ref.Store(&old)
-	h.srv.images = func(db.Server) []agentapi.ImageSpec {
-		return []agentapi.ImageSpec{{Reference: *ref.Load(), DiskGiB: []int{20}}}
+	h.srv.images = func(context.Context, db.Server) ([]agentapi.ImageSpec, error) {
+		return []agentapi.ImageSpec{{Reference: *ref.Load(), DiskGiB: []int{20}}}, nil
 	}
 	a := h.join("fsn1-01")
 	c := h.connect(a, run1)
