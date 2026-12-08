@@ -1,0 +1,174 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/image"
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
+)
+
+func sha(c byte) string { return "sha256:" + strings.Repeat(string(c), 64) }
+
+// fakeRegistry answers manifest fetches from a table.
+type fakeRegistry struct {
+	digest string
+	rootfs int64
+	err    error
+	calls  int
+}
+
+func (f *fakeRegistry) fetch(_ context.Context, _ string) (ocispec.Descriptor, *image.Manifest, error) {
+	f.calls++
+	desc := ocispec.Descriptor{Digest: digest.Digest(f.digest)}
+	if f.err != nil {
+		return desc, nil, f.err
+	}
+	return desc, &image.Manifest{ContractVersion: 1, Rootfs: image.Layer{Uncompressed: f.rootfs}, Annotations: map[string]string{ocispec.AnnotationVersion: "20261208.1"}}, nil
+}
+
+type resolverHarness struct {
+	*harness
+	reg      *fakeRegistry
+	r        *imageResolver
+	cfg      ScaleSetConfig
+	rolled   []string
+	everyone <-chan struct{}
+}
+
+func newResolverHarness(t *testing.T) *resolverHarness {
+	h := &resolverHarness{harness: newHarness(t), reg: &fakeRegistry{digest: sha('a'), rootfs: 1 << 30}}
+	h.cfg = ScaleSetConfig{Name: "linux", RunnerShape: RunnerShape{Image: repo + ":latest", DiskGiB: 20}}
+	raw, _ := json.Marshal(h.cfg)
+	h.tx(func(q *db.Queries, _ int64) error {
+		return q.UpsertScaleSet(context.Background(), db.UpsertScaleSetParams{Name: "linux", Config: string(raw), Now: 1})
+	})
+	h.r = &imageResolver{
+		store: h.st, fetch: h.reg.fetch, notify: h.srv.notify, logger: slog.New(slog.DiscardHandler), now: time.Now,
+		rolledOut: func(name string) { h.rolled = append(h.rolled, name) },
+	}
+	_, h.everyone = h.srv.notify.server("any")
+	return h
+}
+
+func (h *resolverHarness) resolve() error { return h.r.resolve(context.Background(), h.cfg) }
+
+func (h *resolverHarness) row() db.ScaleSet {
+	h.t.Helper()
+	row, err := h.st.Read.GetScaleSet(context.Background(), "linux")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return row
+}
+
+func (h *resolverHarness) events() []db.Event {
+	h.t.Helper()
+	events, err := h.st.Read.ListEvents(context.Background(), db.ListEventsParams{Before: "~", Object: "scaleset/linux", PageSize: 100})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return events
+}
+
+func TestANewDigestRollsOut(t *testing.T) {
+	h := newResolverHarness(t)
+	if err := h.resolve(); err != nil {
+		t.Fatal(err)
+	}
+	row := h.row()
+	if row.ImageDigest != sha('a') || row.RecentDigests != fmt.Sprintf(`[%q]`, sha('a')) {
+		t.Fatalf("digest %s, recent %s", row.ImageDigest, row.RecentDigests)
+	}
+	select {
+	case <-h.everyone:
+	default:
+		t.Fatal("agents weren't told about the new image")
+	}
+	if len(h.rolled) != 1 || len(h.events()) != 1 || h.events()[0].Kind != "image-rollout" || !strings.Contains(h.events()[0].Message, "20261208.1") {
+		t.Fatalf("rolled out %v, events %+v", h.rolled, h.events())
+	}
+	// The same digest again changes nothing.
+	if err := h.resolve(); err != nil || len(h.events()) != 1 {
+		t.Fatalf("resolving the same digest: %v, %d events", err, len(h.events()))
+	}
+	// Newer ones keep the last few, newest first.
+	for _, c := range []byte("bcdefg") {
+		h.reg.digest = sha(c)
+		if err := h.resolve(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var recent []string
+	_ = json.Unmarshal([]byte(h.row().RecentDigests), &recent)
+	if len(recent) != recentDigests || recent[0] != sha('g') || recent[4] != sha('c') {
+		t.Fatalf("recent %v", recent)
+	}
+}
+
+func TestAnImageThatFailsTheCheckIsntRolledOut(t *testing.T) {
+	for name, setup := range map[string]func(r *fakeRegistry){
+		"not a runner image":   func(r *fakeRegistry) { r.err = fmt.Errorf("artifact type x: %w", image.ErrNotRunnerImage) },
+		"too big for the disk": func(r *fakeRegistry) { r.rootfs = 21 << 30 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newResolverHarness(t)
+			if err := h.resolve(); err != nil {
+				t.Fatal(err)
+			}
+			h.reg.digest = sha('b')
+			setup(h.reg)
+			for range 2 {
+				if err := h.resolve(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row := h.row()
+			var rej rejection
+			_ = json.Unmarshal([]byte(row.RejectedDigest), &rej)
+			if row.ImageDigest != sha('a') || rej.Digest != sha('b') || rej.Reason == "" {
+				t.Fatalf("digest %s, rejected %s", row.ImageDigest, row.RejectedDigest)
+			}
+			if ev := h.events(); len(ev) != 2 || ev[0].Kind != "image-rejected" || ev[0].Severity != "warning" {
+				t.Fatalf("events %+v: want one rejection", ev)
+			}
+		})
+	}
+}
+
+func TestARegistryThatCantBeReachedChangesNothing(t *testing.T) {
+	h := newResolverHarness(t)
+	h.reg.err = errors.New("dial tcp: connection refused")
+	if err := h.resolve(); err == nil {
+		t.Fatal("no error")
+	}
+	if row := h.row(); row.ImageDigest != "" || row.RejectedDigest != "{}" || len(h.events()) != 0 {
+		t.Fatalf("changed: %+v", row)
+	}
+}
+
+func TestAPinnedDigestIsntResolvedAgain(t *testing.T) {
+	h := newResolverHarness(t)
+	h.cfg.Image = repo + "@" + sha('a')
+	if err := h.resolve(); err != nil || h.row().ImageDigest != sha('a') {
+		t.Fatalf("%v, digest %s", err, h.row().ImageDigest)
+	}
+	if err := h.resolve(); err != nil || h.reg.calls != 1 {
+		t.Fatalf("fetched %d times", h.reg.calls)
+	}
+	// A registry that answers a pinned digest with another isn't believed.
+	h.cfg.Image = repo + "@" + sha('c')
+	h.reg.digest = sha('d')
+	if err := h.resolve(); err != nil || h.row().ImageDigest != sha('a') {
+		t.Fatalf("%v, digest %s", err, h.row().ImageDigest)
+	}
+}
