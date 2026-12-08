@@ -409,6 +409,9 @@ func TestConnectFromANewRunStopsTheOldRunsRunners(t *testing.T) {
 	h.place(a, "fc-1", nil)
 
 	c := h.connect(a, agentapi.Run{Number: 2, ID: "bbbb"})
+	if h.srv.jit.size() != 0 {
+		t.Fatal("the stopped runner's JIT config was kept")
+	}
 	rn := h.runner("fc-1")
 	if rn.Phase != agentapi.PhaseStopping || rn.Desired != agentapi.DesiredStopped || rn.EndReason != "agent-restarted" {
 		t.Fatalf("runner is %s, desired %s, ended %q", rn.Phase, rn.Desired, rn.EndReason)

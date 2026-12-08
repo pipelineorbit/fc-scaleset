@@ -419,7 +419,9 @@ func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
 	if run.Compare(agentapi.Run{Number: server.RunNumber, ID: server.RunID}) > 0 {
 		// A new run: the agent killed every microVM when it started, so the
 		// runners placed there are gone. Then it lists its assignments.
+		var stopped []string
 		if err := s.store.Tx(ctx, func(q *db.Queries) error {
+			stopped = stopped[:0]
 			rev, err := q.NextRevision(ctx)
 			if err != nil {
 				return err
@@ -448,11 +450,17 @@ func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return err
 				}
+				stopped = append(stopped, rn.Name)
 			}
 			return nil
 		}); err != nil {
 			s.unavailable(w, "connect", err)
 			return
+		}
+		// Their JIT configs go at once, not when an answer next shows them
+		// past starting: the agent may never ask again.
+		for _, name := range stopped {
+			s.jit.drop(name)
 		}
 		s.mu.Lock()
 		st.reset(run, s.now())
