@@ -140,6 +140,12 @@ func TestStartRefusesABinaryWithAnotherName(t *testing.T) {
 	spec.FirecrackerBin = "/opt/fc/firecracker-v1.18.0"
 	_, err := l.Start(context.Background(), spec)
 	assert.ErrorContains(t, err, "must be named firecracker")
+
+	// With no binary in the Config, the name is still firecracker.
+	bare := NewLauncher(Config{})
+	assert.Equal(t, "firecracker", bare.execName())
+	_, err = bare.Start(context.Background(), spec)
+	assert.ErrorContains(t, err, "must be named firecracker")
 }
 
 func TestTailBuffer(t *testing.T) {

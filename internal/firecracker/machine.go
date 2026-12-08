@@ -137,9 +137,19 @@ func NewLauncher(cfg Config) *Launcher {
 	return &Launcher{cfg: cfg, taps: network.Taps{Run: cfg.Run}}
 }
 
+// execName is the Firecracker binary's name, which jailer names the jails'
+// directory after and cleanup finds processes by: the Config's, or
+// "firecracker" when only Specs name the binaries.
+func (l *Launcher) execName() string {
+	if l.cfg.FirecrackerBin == "" {
+		return "firecracker"
+	}
+	return filepath.Base(l.cfg.FirecrackerBin)
+}
+
 // jailsDir is where jailer creates the jails: <ChrootBase>/<exec file name>.
 func (l *Launcher) jailsDir() string {
-	return filepath.Join(l.cfg.ChrootBase, filepath.Base(l.cfg.FirecrackerBin))
+	return filepath.Join(l.cfg.ChrootBase, l.execName())
 }
 
 // BootArgs returns the kernel command line for a microVM.
@@ -160,8 +170,8 @@ func (l *Launcher) Start(ctx context.Context, spec Spec) (*Machine, error) {
 		return nil, fmt.Errorf("invalid microVM ID %q", spec.ID)
 	}
 	spec = l.withDefaults(spec)
-	if filepath.Base(spec.FirecrackerBin) != filepath.Base(l.cfg.FirecrackerBin) {
-		return nil, fmt.Errorf("firecracker binary %s must be named %s, which jails and cleanup go by", spec.FirecrackerBin, filepath.Base(l.cfg.FirecrackerBin))
+	if filepath.Base(spec.FirecrackerBin) != l.execName() {
+		return nil, fmt.Errorf("firecracker binary %s must be named %s, which jails and cleanup go by", spec.FirecrackerBin, l.execName())
 	}
 	uid := l.cfg.UIDBase + spec.Slot.Index
 	jailDir := filepath.Join(l.jailsDir(), spec.ID)
@@ -459,7 +469,7 @@ func (l *Launcher) CleanupStale(ctx context.Context, tapPrefix string) error {
 		if !entry.IsDir() {
 			continue
 		}
-		for _, pid := range findJailedProcesses("/proc", filepath.Base(l.cfg.FirecrackerBin), entry.Name()) {
+		for _, pid := range findJailedProcesses("/proc", l.execName(), entry.Name()) {
 			l.cfg.Logger.Info("Killing a leftover Firecracker process", slog.Int("pid", pid), slog.String("id", entry.Name()))
 			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 				errs = append(errs, fmt.Errorf("failed to kill process %d: %w", pid, err))
