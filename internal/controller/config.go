@@ -446,14 +446,28 @@ func checkCAFile(what, path string) error {
 	if len(raw) > maxCABytes {
 		return fmt.Errorf("%s is larger than %d bytes, too big for a guest's metadata", what, maxCABytes)
 	}
+	// pem.Decode skips text before a block, and a malformed block, so each
+	// decode is given exactly one block and nothing else.
 	rest := raw
 	n := 0
 	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
+		rest = bytes.TrimLeft(rest, " \t\r\n")
+		if len(rest) == 0 {
 			break
 		}
+		end := bytes.Index(rest, []byte("\n-----END "))
+		if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) || end < 0 {
+			return fmt.Errorf("%s must hold PEM certificates and nothing else", what)
+		}
+		blockEnd := len(rest)
+		if i := bytes.IndexByte(rest[end+1:], '\n'); i >= 0 {
+			blockEnd = end + 1 + i + 1
+		}
+		block, tail := pem.Decode(rest[:blockEnd])
+		if block == nil || len(bytes.TrimSpace(tail)) > 0 {
+			return fmt.Errorf("%s has a malformed PEM block", what)
+		}
+		rest = rest[blockEnd:]
 		if block.Type != "CERTIFICATE" {
 			return fmt.Errorf("%s holds a %s, not only certificates", what, block.Type)
 		}
@@ -462,7 +476,7 @@ func checkCAFile(what, path string) error {
 		}
 		n++
 	}
-	if n == 0 || len(bytes.TrimSpace(rest)) > 0 {
+	if n == 0 {
 		return fmt.Errorf("%s must hold PEM certificates and nothing else", what)
 	}
 	return nil

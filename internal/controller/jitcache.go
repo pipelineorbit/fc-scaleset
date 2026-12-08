@@ -5,9 +5,10 @@ import (
 	"time"
 )
 
-// jitTTL is how long a JIT config is kept. A runner that hasn't left
-// starting by then has failed to boot, and the fleet stops it.
-const jitTTL = time.Hour
+// jitTTL is how long a JIT config is kept at most
+// (docs/design/02-controller.md#inside-the-controller): it's a credential,
+// and a runner that hasn't left starting by then has failed to boot.
+const jitTTL = 10 * time.Minute
 
 // jitCache holds the JIT configs of starting runners in memory only: they
 // are secrets, so they never reach the database. After a restart they're

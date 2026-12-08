@@ -446,18 +446,28 @@ func (s *agentServer) assignments(w http.ResponseWriter, r *http.Request) {
 	for {
 		// The answer is built under the apply lock, after checking the run
 		// again: a poll that waited while its run was replaced, or its
-		// server deleted, gets the error rather than assignments.
+		// server deleted, gets the error rather than assignments, whatever
+		// woke it.
 		cur, locked, ok := s.lockCurrent(w, r, server.ID, run)
 		if !ok {
 			return
 		}
 		server, st = cur, locked
 		s.mu.Lock()
-		if st.poll != mine {
-			if st.poll != nil {
-				close(st.poll)
+		// A newer poll closes mine under s.mu. A replaced poll answers and
+		// never takes the slot back, so the slot never holds a closed
+		// channel.
+		replaced := false
+		select {
+		case <-mine:
+			replaced = true
+		default:
+			if st.poll != mine {
+				if st.poll != nil {
+					close(st.poll)
+				}
+				st.poll = mine
 			}
-			st.poll = mine
 		}
 		s.mu.Unlock()
 		changed, everyone := s.notify.server(server.ID)
@@ -467,7 +477,7 @@ func (s *agentServer) assignments(w http.ResponseWriter, r *http.Request) {
 			s.unavailable(w, "assignments", err)
 			return
 		}
-		if final || answer.Full || len(answer.Runners) > 0 {
+		if final || replaced || answer.Full || len(answer.Runners) > 0 {
 			writeJSON(w, answer)
 			return
 		}
@@ -478,11 +488,9 @@ func (s *agentServer) assignments(w http.ResponseWriter, r *http.Request) {
 			// what's current now, even if no runner changed.
 			final = true
 		case <-deadline.C:
-			writeJSON(w, answer)
-			return
+			final = true
 		case <-mine:
-			writeJSON(w, answer)
-			return
+			final = true
 		case <-ctx.Done():
 			return
 		}
@@ -541,11 +549,15 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 		agentapi.WriteError(w, http.StatusRequestEntityTooLarge, agentapi.CodeTooLarge, "host or images too large", 0)
 		return
 	}
-	var host agentapi.Host
+	var hostp *agentapi.Host
 	var images []agentapi.ImageStatus
-	if json.Unmarshal(report.Host, &host) != nil || json.Unmarshal(report.Images, &images) != nil {
+	if json.Unmarshal(report.Host, &hostp) != nil || hostp == nil || json.Unmarshal(report.Images, &images) != nil {
 		agentapi.WriteError(w, http.StatusBadRequest, agentapi.CodeBadRequest, "host or images isn't JSON of the right shape", 0)
 		return
+	}
+	host := *hostp
+	if images == nil {
+		images = []agentapi.ImageStatus{}
 	}
 
 	// A newer report from the run the controller knows renews the lease at
@@ -583,8 +595,10 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if touch || changed {
 		if err := s.store.Tx(ctx, func(q *db.Queries) error {
-			if err := q.TouchServer(ctx, db.TouchServerParams{LastSeenAt: now.UnixMilli(), ID: server.ID}); err != nil {
-				return err
+			if touch {
+				if err := q.TouchServer(ctx, db.TouchServerParams{LastSeenAt: now.UnixMilli(), ID: server.ID}); err != nil {
+					return err
+				}
 			}
 			if !changed {
 				return nil
@@ -606,7 +620,10 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 		// Recorded only once written, so a failed write is tried again with
 		// the next report.
 		s.mu.Lock()
-		st.touched, st.lastFacts = now, facts
+		if touch {
+			st.touched = now
+		}
+		st.lastFacts = facts
 		s.mu.Unlock()
 	}
 	resp, err := s.handleReport(ctx, server, report)

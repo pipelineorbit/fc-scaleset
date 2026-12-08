@@ -235,9 +235,10 @@ GET /agent/v1/assignments?since=1840&wait=50s
   It's `0` once the stop time has passed, and left out while the runner has
   none (`maxRunnerLifetime: 0`, until its job completes).
 - A server has one watch at a time. A new poll from the same run ends the
-  previous one at once, with an empty answer. A controller that's shutting
-  down ends every waiting poll at once the same way, so a restart doesn't
-  wait 50 seconds for them.
+  previous one at once: it answers with what's current, usually nothing.
+  A controller that's shutting down ends every waiting poll at once the
+  same way, so a restart doesn't wait 50 seconds for them. However a poll
+  ends, it checks the server's token and run again before it answers.
 
 How the controller answers, and why it can't skip a change:
 

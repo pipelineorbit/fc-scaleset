@@ -135,3 +135,30 @@ func TestParseDurationRefusesOverflow(t *testing.T) {
 		t.Errorf("106751d: %v, %v", d, err)
 	}
 }
+
+func TestCAFileHoldsOnlyCertificates(t *testing.T) {
+	ca, err := pki.NewCA("test CA", time.Now(), time.Hour)
+	require.NoError(t, err)
+	cert := string(ca.CertPEM())
+	dir := t.TempDir()
+	for name, tc := range map[string]struct {
+		content string
+		ok      bool
+	}{
+		"one certificate":            {cert, true},
+		"two, with blank lines":      {"\n" + cert + "\n\n" + cert + "\n", true},
+		"text before a certificate":  {"secret=hunter2\n" + cert, false},
+		"a malformed block first":    {"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n" + cert, false},
+		"text after the certificate": {cert + "secret=hunter2\n", false},
+		"nothing":                    {"\n", false},
+	} {
+		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+		require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o644))
+		err := checkCAFile("caFile", path)
+		if tc.ok {
+			assert.NoError(t, err, name)
+		} else {
+			assert.Error(t, err, name)
+		}
+	}
+}

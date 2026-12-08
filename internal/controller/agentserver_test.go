@@ -604,6 +604,68 @@ func TestAnImageChangeWakesPollsWithTheNewImages(t *testing.T) {
 	}
 }
 
+func TestAReplacedPollDoesntTakeTheSlotBack(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("fsn1-01")
+	c := h.connect(a, run1)
+	rev, _ := h.st.Read.CurrentRevision(context.Background())
+
+	first := poll(c, rev, 30*time.Second)
+	h.waitPolling(a.id)
+	h.srv.mu.Lock()
+	firstSlot := h.srv.servers[a.id].poll
+	h.srv.mu.Unlock()
+	// The first poll wakes on a change, and before it goes round again a
+	// second poll replaces it.
+	handoff := make(chan (<-chan pollResult), 1)
+	h.between(func() {
+		handoff <- poll(c, rev, 30*time.Second)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			h.srv.mu.Lock()
+			slot := h.srv.servers[a.id].poll
+			h.srv.mu.Unlock()
+			if slot != nil && slot != firstSlot {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Error("the second poll never registered")
+	})
+	h.srv.notify.changed(a.id)
+	if r := waitFor(t, first); r.err != nil {
+		t.Fatal(r.err)
+	}
+	second := <-handoff
+	select {
+	case r := <-second:
+		t.Fatalf("the replaced poll ended the newer one: %+v, %v", r.a, r.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// A third replaces the second without closing a closed channel.
+	third := poll(c, rev, 30*time.Second)
+	if r := waitFor(t, second); r.err != nil {
+		t.Fatal(r.err)
+	}
+	h.srv.shutdown()
+	if r := waitFor(t, third); r.err != nil {
+		t.Fatal(r.err)
+	}
+}
+
+func TestAPollThatTimesOutChecksItsRunAgain(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("fsn1-01")
+	c := h.connect(a, run1)
+	rev, _ := h.st.Read.CurrentRevision(context.Background())
+
+	ch := poll(c, rev, 500*time.Millisecond)
+	h.waitPolling(a.id)
+	// No notification: only the timeout wakes it.
+	h.commitRun(a, agentapi.Run{Number: 2, ID: "bbbb"})
+	wantCode(t, waitFor(t, ch).err, agentapi.CodeRunSuperseded)
+}
+
 func TestAWaitingPollSeesItsServerDeleted(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
@@ -685,6 +747,60 @@ func TestStatus(t *testing.T) {
 	big, _ := json.Marshal(agentapi.Host{OS: strings.Repeat("x", agentapi.MaxHostBytes)})
 	_, _, err = c.Status(ctx, agentapi.Status{Seq: 8, Host: big, Images: images})
 	wantCode(t, err, agentapi.CodeTooLarge)
+}
+
+func TestStatusRefusesANullHost(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	c := h.connect(a, run1)
+	if _, _, err := c.Status(ctx, agentapi.Status{Seq: 1, Host: hostJSON(t, 8), Images: json.RawMessage(`[]`)}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := c.Status(ctx, agentapi.Status{Seq: 2, Host: json.RawMessage(`null`), Images: json.RawMessage(`[]`)})
+	wantCode(t, err, agentapi.CodeBadRequest)
+	if facts := h.facts(a); facts.CPUs != 8 {
+		t.Fatalf("a null host replaced the facts: %d CPUs", facts.CPUs)
+	}
+}
+
+func TestLastSeenIsWrittenAtMostEvery30Seconds(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	var clock atomic.Int64
+	start := time.Now()
+	clock.Store(start.UnixMilli())
+	h.srv.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	a := h.join("fsn1-01")
+	c := h.connect(a, run1)
+	lastSeen := func() int64 {
+		server, err := h.st.Read.GetServer(ctx, a.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return server.LastSeenAt
+	}
+	report := func(seq int64, cpus int, after time.Duration) {
+		t.Helper()
+		clock.Store(start.Add(after).UnixMilli())
+		if _, _, err := c.Status(ctx, agentapi.Status{Seq: seq, Host: hostJSON(t, cpus), Images: json.RawMessage(`[]`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report(1, 8, 0)
+	first := lastSeen()
+	// Changed facts 10 seconds later are written; the last-seen time isn't.
+	report(2, 16, 10*time.Second)
+	if got := lastSeen(); got != first {
+		t.Fatalf("last seen moved %d ms after 10 seconds", got-first)
+	}
+	if facts := h.facts(a); facts.CPUs != 16 {
+		t.Fatalf("changed facts weren't written: %d CPUs", facts.CPUs)
+	}
+	report(3, 16, 31*time.Second)
+	if got := lastSeen(); got != start.Add(31*time.Second).UnixMilli() {
+		t.Fatalf("last seen not written after 31 seconds: %d", got-first)
+	}
 }
 
 func TestStatusDoneAndResync(t *testing.T) {
