@@ -541,8 +541,9 @@ scale set's runners there with that one. Each server keeps what it can run
 until it can run the new build, so a new build never leaves a gap in
 capacity, even when two builds come out in quick succession. The controller
 remembers each scale set's last few digests for this. A server's older
-digests drop off its list once the current one is ready there, and agents
-delete images nobody lists and nothing uses.
+digests drop off its list once the current one is ready there and no runner
+placed there with them is left (one still registering isn't known to its
+agent yet), and agents delete images nobody lists and nothing uses.
 
 `firecracker.version` works the same way: the assignments carry it, agents
 download the release and check it against the SHA-256 they were built with,
