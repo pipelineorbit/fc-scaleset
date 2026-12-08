@@ -24,7 +24,9 @@ welcome. This page says how to get a change in. AI coding agents also follow
 
 You need Go (the version in [go.mod](go.mod)),
 [shellcheck](https://www.shellcheck.net) and
-[actionlint](https://github.com/rhysd/actionlint). Node.js 20 or newer is
+[actionlint](https://github.com/rhysd/actionlint), and
+[sqlc](https://sqlc.dev) (the version in [versions.env](versions.env)) to change
+the controller's database queries. Node.js 20 or newer is
 needed only to rebuild the diagrams. The unit tests run on Linux or macOS
 without KVM, root or credentials: they use fakes for GitHub, Firecracker's
 API and the registry.
@@ -44,6 +46,7 @@ go vet ./...
 go test -race ./...
 grep -rlE '^#!/usr/bin/env bash' --exclude-dir=.git . | xargs shellcheck
 actionlint
+sqlc diff && sqlc vet
 ```
 
 If you change `host/network-up`, also run `sudo host/test-network-up.sh` on

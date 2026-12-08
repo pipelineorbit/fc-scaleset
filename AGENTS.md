@@ -36,6 +36,7 @@ come before everything else.
 | `internal/firecracker` | Jailer and the Firecracker API |
 | `internal/network` | Network slots and tap devices |
 | `internal/image` | Pulling OCI artifacts, preparing root file systems |
+| `internal/store` | The controller's SQLite database: migrations, sqlc queries and generated code (`db/`), backups |
 | `host/` | Server setup, the guests' firewall (`network-up`) and its test, the systemd unit |
 | `versions.env` | Pinned versions and SHA-256 hashes of downloads |
 | `docs/` | The documentation site (VitePress): `guide/`, `design/` (the proposed design), `.vitepress/` |
@@ -56,6 +57,11 @@ actionlint
 - After changing `host/network-up`: `sudo host/test-network-up.sh` (Linux,
   root, nftables). It works in network namespaces and leaves the machine's
   network alone.
+- After changing `internal/store/queries` or `internal/store/migrations`:
+  `sqlc generate` with the sqlc version in `versions.env`, and commit the
+  generated `internal/store/db`. CI runs `sqlc diff` and `sqlc vet`. Never
+  edit generated code, and never change a migration that's on `main`: add a
+  new one.
 - After changing a diagram's `.mjs`: `cd docs && npm ci && npm run diagrams`,
   then commit the `.mjs` and `.svg` together. Never edit an SVG by hand.
 - After changing anything in `docs/`: `cd docs && npm run build`, which fails
