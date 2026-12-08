@@ -8,8 +8,8 @@ Progress is tracked in
 
 | Step | What | Status |
 |---|---|---|
-| 0 | Foundations: this site, the guest's `listening` line | In progress |
-| 1 | Store: SQLite, sqlc, goose | Planned |
+| 0 | Foundations: this site, the guest's `listening` line | Done |
+| 1 | Store: SQLite, sqlc, goose | In progress |
 | 2 | Images: the runner contract checks, `image push` | Planned |
 | 3 | Agent and protocol | Planned |
 | 4 | Controller core, first end-to-end run | Planned |
