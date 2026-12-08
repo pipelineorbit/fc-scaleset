@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -122,6 +123,13 @@ func TestCheckManifest(t *testing.T) {
 	assert.Nil(t, checked.Info)
 	assert.Equal(t, "20261208.3", checked.Version())
 	assert.Equal(t, "https://github.com/acme/images", checked.Source())
+
+	huge := m
+	huge.Layers = slices.Clone(m.Layers)
+	huge.Layers[0].Size = 1 << 40
+	_, err = CheckManifest(huge)
+	require.ErrorIs(t, err, ErrNotRunnerImage)
+	require.ErrorContains(t, err, "kernel: is 1099511627776 bytes compressed")
 
 	m.Layers = append(m.Layers, m.Layers[0])
 	_, err = CheckManifest(m)

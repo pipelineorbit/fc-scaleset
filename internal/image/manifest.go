@@ -120,7 +120,21 @@ func declaredSize(layer ocispec.Descriptor, limit int64) (int64, error) {
 	if layer.Size <= 0 {
 		return 0, fmt.Errorf("its descriptor has no size")
 	}
+	// zstd adds little to data it can't compress, and a pull reads the
+	// whole part before it checks the digest, so a bigger part is refused
+	// before anything is fetched. Skippable frames would otherwise let a
+	// part declared small run to terabytes without producing any output.
+	if limit := maxCompressed(size); layer.Size > limit {
+		return 0, fmt.Errorf("is %d bytes compressed, more than the %d it could take for %d bytes uncompressed", layer.Size, limit, size)
+	}
 	return size, nil
+}
+
+// maxCompressed is the most a part of uncompressed bytes may take
+// compressed: far above zstd's worst case, which adds a few bytes for each
+// 128 KiB block.
+func maxCompressed(uncompressed int64) int64 {
+	return uncompressed + uncompressed/64 + 64<<10
 }
 
 // FetchManifest resolves reference in src and checks its manifest.
