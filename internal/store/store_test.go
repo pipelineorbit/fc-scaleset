@@ -1,0 +1,249 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
+	"github.com/pipelineorbit/fc-scaleset/internal/store/migrations"
+)
+
+func open(t *testing.T, dir string, opts Options) *Store {
+	t.Helper()
+	s, err := Open(context.Background(), dir, opts)
+	require.NoError(t, err)
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func mode(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	return info.Mode().Perm()
+}
+
+func TestOpenRestrictsFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	s := open(t, dir, Options{})
+	_, err := s.writer.Exec("UPDATE counters SET value = value WHERE name = 'revision'")
+	require.NoError(t, err)
+
+	assert.Equal(t, os.FileMode(0o700), mode(t, dir), "the state directory holds the CA key")
+	for _, name := range []string{DatabaseFile, DatabaseFile + "-wal", DatabaseFile + "-shm", LockFile} {
+		assert.Equal(t, os.FileMode(0o600), mode(t, filepath.Join(dir, name)), name)
+	}
+}
+
+func TestOpenRequiresAbsolutePath(t *testing.T) {
+	_, err := Open(context.Background(), "relative/state", Options{})
+	require.ErrorContains(t, err, "absolute path")
+}
+
+func TestOneControllerPerDatabase(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir, Options{})
+
+	_, err := Open(context.Background(), dir, Options{})
+	require.ErrorIs(t, err, ErrLocked)
+
+	require.NoError(t, s.Close())
+	open(t, dir, Options{})
+}
+
+func TestPragmas(t *testing.T) {
+	s := open(t, t.TempDir(), Options{})
+	for pragma, want := range map[string]string{
+		"journal_mode": "wal",
+		"synchronous":  "2", // FULL
+		"foreign_keys": "1",
+		"busy_timeout": "5000",
+	} {
+		var got string
+		require.NoError(t, s.writer.QueryRow("PRAGMA "+pragma).Scan(&got))
+		assert.Equal(t, want, got, pragma)
+	}
+}
+
+func TestRevisionsAreUniqueAndCommitInOrder(t *testing.T) {
+	s := open(t, t.TempDir(), Options{})
+	ctx := context.Background()
+
+	const n = 50
+	var (
+		mu   sync.Mutex
+		seen []int64
+		wg   sync.WaitGroup
+	)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			assert.NoError(t, s.Tx(ctx, func(q *db.Queries) error {
+				rev, err := q.NextRevision(ctx)
+				if err != nil {
+					return err
+				}
+				// Each transaction holds the write lock to its end, so the
+				// revisions it takes commit in order.
+				mu.Lock()
+				seen = append(seen, rev)
+				mu.Unlock()
+				return nil
+			}))
+		}()
+	}
+	wg.Wait()
+
+	require.Len(t, seen, n)
+	for i, rev := range seen {
+		assert.Equal(t, int64(i+1), rev, "revisions commit in the order they're taken")
+	}
+	current, err := s.Read.CurrentRevision(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(n), current)
+}
+
+func TestTxRollsBackOnError(t *testing.T) {
+	s := open(t, t.TempDir(), Options{})
+	ctx := context.Background()
+	boom := errors.New("boom")
+
+	err := s.Tx(ctx, func(q *db.Queries) error {
+		if _, err := q.NextRevision(ctx); err != nil {
+			return err
+		}
+		return boom
+	})
+	require.ErrorIs(t, err, boom)
+
+	current, err := s.Read.CurrentRevision(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, current)
+}
+
+func TestReadersCantWrite(t *testing.T) {
+	s := open(t, t.TempDir(), Options{})
+	_, err := s.reader.Exec("UPDATE counters SET value = 7 WHERE name = 'revision'")
+	require.Error(t, err)
+}
+
+func TestCAIsMadeOnce(t *testing.T) {
+	s := open(t, t.TempDir(), Options{})
+	ctx := context.Background()
+
+	_, err := s.Read.GetCA(ctx)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	insert := func() error {
+		return s.Tx(ctx, func(q *db.Queries) error {
+			return q.InsertCA(ctx, db.InsertCAParams{Certificate: "cert", PrivateKey: "key", CreatedAt: s.Now()})
+		})
+	}
+	require.NoError(t, insert())
+	require.Error(t, insert(), "a second CA would orphan every agent")
+
+	ca, err := s.Read.GetCA(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "cert", ca.Certificate)
+}
+
+func TestRefusesNewerDatabase(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir, Options{})
+	_, err := s.writer.Exec("INSERT INTO goose_db_version (version_id, is_applied) VALUES (999, 1)")
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	_, err = Open(context.Background(), dir, Options{})
+	require.ErrorIs(t, err, ErrNewerDatabase)
+}
+
+func TestBacksUpBeforeMigrating(t *testing.T) {
+	dir := t.TempDir()
+	now := func() time.Time { return time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC) }
+	initial, err := fs.ReadFile(migrations.FS, "00001_initial.sql")
+	require.NoError(t, err)
+	v1 := fstest.MapFS{
+		"00001_initial.sql": {Data: initial},
+		"00002_a.sql":       {Data: []byte("-- +goose Up\nCREATE TABLE a (x INTEGER);\nINSERT INTO a VALUES (1);\n")},
+	}
+	s := open(t, dir, Options{Now: now, migrations: v1})
+	require.NoError(t, s.Close())
+	_, err = os.Stat(filepath.Join(dir, BackupDir))
+	require.ErrorIs(t, err, os.ErrNotExist, "a new database has nothing to back up")
+
+	v2 := fstest.MapFS{
+		"00001_initial.sql": v1["00001_initial.sql"],
+		"00002_a.sql":       v1["00002_a.sql"],
+		"00003_b.sql":       {Data: []byte("-- +goose Up\nCREATE TABLE b (y INTEGER);\n")},
+	}
+	s = open(t, dir, Options{Now: now, migrations: v2})
+
+	backup := filepath.Join(dir, BackupDir, "before-migration-2-20261208T100000Z.db")
+	assert.Equal(t, os.FileMode(0o600), mode(t, backup))
+	b, err := sql.Open("sqlite", dsn(backup, reader))
+	require.NoError(t, err)
+	defer b.Close()
+	var x int
+	require.NoError(t, b.QueryRow("SELECT x FROM a").Scan(&x))
+	assert.Equal(t, 1, x)
+	require.Error(t, b.QueryRow("SELECT y FROM b").Scan(&x), "the backup is from before the migration")
+
+	status, err := s.Status(context.Background())
+	require.NoError(t, err)
+	require.Len(t, status, 3)
+	for _, m := range status {
+		assert.True(t, m.Applied, m.Name)
+	}
+	assert.Equal(t, "00003_b.sql", status[2].Name)
+}
+
+func TestBackup(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir, Options{})
+	ctx := context.Background()
+	require.NoError(t, s.Tx(ctx, func(q *db.Queries) error {
+		_, err := q.NextRevision(ctx)
+		return err
+	}))
+
+	out := t.TempDir()
+	for name, backup := range map[string]func(string) error{
+		"from the store": func(path string) error { return s.Backup(ctx, path) },
+		// controller backup, run next to a controller that holds the lock
+		"from the file": func(path string) error { return BackupFile(ctx, dir, path) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(out, name+".db")
+			require.NoError(t, backup(path))
+			assert.Equal(t, os.FileMode(0o600), mode(t, path))
+			require.ErrorContains(t, backup(path), "already exists")
+
+			c, err := sql.Open("sqlite", dsn(path, reader))
+			require.NoError(t, err)
+			defer c.Close()
+			var rev int64
+			require.NoError(t, c.QueryRow("SELECT value FROM counters WHERE name = 'revision'").Scan(&rev))
+			assert.Equal(t, int64(1), rev)
+
+			entries, err := os.ReadDir(out)
+			require.NoError(t, err)
+			for _, e := range entries {
+				assert.NotContains(t, e.Name(), ".backup-", "no temporary directory left behind")
+			}
+		})
+	}
+}
