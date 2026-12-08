@@ -275,6 +275,17 @@ and start it with
 Keep the two `--max-runners` × `--memory-mib` within the server's memory
 together.
 
+## The controller and agents (preview)
+
+The controller and agents that replace the single service are being built
+([status](https://pipelineorbit.github.io/fc-scaleset/guide/roadmap)). Their
+systemd units are here: `fc-scaleset-controller.service`, which runs as its
+own system user with its database in `/var/lib/fc-scaleset-controller`, and
+`fc-scaleset-agent.service`, which runs as root on every server. The guide's
+[controller](https://pipelineorbit.github.io/fc-scaleset/guide/controller) and
+[agent](https://pipelineorbit.github.io/fc-scaleset/guide/agent) pages say how
+to configure them. Nothing on this page applies to them yet.
+
 ## Troubleshooting
 
 - `journalctl -u fc-scaleset`: scaling decisions, job events, and a

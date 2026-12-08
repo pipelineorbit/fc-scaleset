@@ -1,0 +1,104 @@
+# The controller
+
+::: warning Preview
+The controller is being built ([status](/guide/roadmap)). It runs scale sets,
+places runners and answers agents, but there's no installer yet, and
+failures such as lost servers are handled in step 5. Today's single service,
+in the [README](https://github.com/pipelineorbit/fc-scaleset#readme), is what
+runs runners now.
+:::
+
+The controller runs once, on any machine the agents can reach. It runs a
+listener for each scale set on GitHub, decides how many runners each needs,
+places them on servers, asks GitHub for their JIT configs, and tells each
+server's agent what to run. It never runs a microVM itself. The
+[design](/design/02-controller) has the details; this page is what you'll
+configure and run.
+
+## Configuration
+
+`/etc/fc-scaleset/controller.yaml` names everything it runs. It holds paths
+to secrets, never secrets, so it can live in version control.
+
+```yaml
+agents:
+  url: https://ctl.example.com:8443   # what agents dial
+firecracker:
+  version: 1.18.0
+github:
+  - name: acme
+    app: {clientID: Iv23liexample, installationID: 12345678, privateKeyFile: /etc/fc-scaleset/acme.pem}
+scaleSets:
+  - name: firecracker
+    url: https://github.com/acme
+    github: acme
+    maxRunners: 10
+    vcpus: 4
+    memoryMiB: 16384
+    diskGiB: 75
+```
+
+The [design](/design/02-controller#the-config-file) lists every setting and
+its default. The controller reads the file strictly and lists every problem
+at once. Among other things, it refuses:
+
+- a credential file (an App key, a token, a TLS key) that anyone but its
+  owner can read: `chmod 600` it;
+- a scale set `url` that isn't an organization, a repository or
+  `enterprises/<name>`, or that holds a user, query or fragment;
+- a `caFile` with anything but PEM certificates;
+- a Firecracker version this build doesn't have the SHA-256 of.
+
+Its errors name the setting, never the value, so a token pasted into the
+wrong place doesn't end up in the logs.
+
+## Running it
+
+```sh
+sudo useradd --system --home-dir /var/lib/fc-scaleset-controller --shell /usr/sbin/nologin fc-scaleset
+sudo install -m 0644 host/fc-scaleset-controller.service /etc/systemd/system/
+sudo systemctl enable --now fc-scaleset-controller
+```
+
+The unit runs it as that user, with its database in
+`/var/lib/fc-scaleset-controller` and its admin socket in `/run/fc-scaleset`.
+The first start makes the controller's own CA, which agents trust through
+their join token. The agent API listens on port 8443.
+
+## Adding servers
+
+Make a join token and give it to the server's agent:
+
+```sh
+sudo fc-scaleset ctl join-token create --labels zone=fsn1 --uses 1 --ttl 1h
+```
+
+It's shown once: the controller keeps only a hash. Put it in the agent's
+`joinTokenFile`, and start the agent ([The agent](/guide/agent)). Servers
+that join with it get its labels; `--dedicated pool` keeps every scale set
+off them that doesn't ask for `pool` in its `serverLabels`.
+
+```sh
+sudo fc-scaleset ctl servers
+```
+
+lists the servers that joined, when each last reported, and their labels.
+
+## What happens to a job
+
+1. GitHub tells the scale set's listener a job is waiting. The controller
+   adds a runner for it.
+2. The scheduler places it on a ready server that has the scale set's image
+   ready and room for it.
+3. The controller asks GitHub for the runner's JIT config, and the server's
+   agent sees the runner on its next poll.
+4. The agent boots the microVM. Once the runner is listening, GitHub gives
+   it the job.
+5. When the job completes, the guest exits, the agent says so, and the
+   controller removes what's left of the runner.
+
+A runner that never listens is removed after 5 minutes, through GitHub first,
+so a runner that took a job meanwhile finishes it. Images are resolved and
+checked before they're used: a tag pushed with something that isn't a runner
+image, or whose root file system doesn't fit the scale set's disk, isn't
+rolled out, and the scale set keeps the image it has.

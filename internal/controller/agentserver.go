@@ -58,6 +58,9 @@ type agentServer struct {
 
 	// fleet applies accepted reports.
 	fleet *fleet
+	// reported, if set, is told when a report has been published: its
+	// figures may let the scheduler place runners.
+	reported func()
 
 	joinLimit, reportLimit *limiter
 
@@ -747,6 +750,9 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 		for _, name := range result.woken {
 			s.fleet.wake(name)
 		}
+	}
+	if s.reported != nil {
+		s.reported()
 	}
 	resp := result.resp
 	writeJSON(w, resp)

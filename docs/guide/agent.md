@@ -1,8 +1,8 @@
 # The agent
 
 ::: warning Preview
-The agent is being built ([status](/guide/roadmap)). It needs a controller,
-which comes in step 4, so you can't run it on its own yet. Today's single
+The agent is being built ([status](/guide/roadmap)). It needs a
+[controller](/guide/controller), which is a preview too. Today's single
 service, in the [README](https://github.com/pipelineorbit/fc-scaleset#readme),
 is what runs runners now.
 :::

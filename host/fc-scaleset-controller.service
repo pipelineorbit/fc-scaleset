@@ -1,0 +1,46 @@
+[Unit]
+Description=fc-scaleset controller: GitHub Actions scale sets on agents' servers
+Documentation=https://pipelineorbit.github.io/fc-scaleset/
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+# A system user of its own, which owns the state directory and reads the
+# credential files the configuration names (mode 0600):
+#   useradd --system --home-dir /var/lib/fc-scaleset-controller --shell /usr/sbin/nologin fc-scaleset
+User=fc-scaleset
+Group=fc-scaleset
+ExecStart=/usr/local/bin/fc-scaleset controller --config /etc/fc-scaleset/controller.yaml
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=60
+# /var/lib/fc-scaleset-controller: the database, which holds the CA key.
+StateDirectory=fc-scaleset-controller
+StateDirectoryMode=0700
+# /run/fc-scaleset: the admin socket, in a directory only this user opens.
+# Kept across restarts: on a single-server install the agent's locks are
+# there too.
+RuntimeDirectory=fc-scaleset
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# Registry credentials for private images, if any.
+Environment=DOCKER_CONFIG=/etc/fc-scaleset/docker
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
