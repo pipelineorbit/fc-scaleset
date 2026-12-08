@@ -412,7 +412,12 @@ func TestConnectFromANewRunStopsTheOldRunsRunners(t *testing.T) {
 	if h.srv.jit.size() != 0 {
 		t.Fatal("the stopped runner's JIT config was kept")
 	}
+	// Its registration is still on GitHub, so it stays stopping until its
+	// worker removes it, but its room is free.
 	rn := h.runner("fc-1")
+	if rn.VMGoneAt == nil {
+		t.Fatal("the restarted agent's runner still holds room")
+	}
 	if rn.Phase != agentapi.PhaseStopping || rn.Desired != agentapi.DesiredStopped || rn.EndReason != "agent-restarted" {
 		t.Fatalf("runner is %s, desired %s, ended %q", rn.Phase, rn.Desired, rn.EndReason)
 	}
@@ -432,8 +437,10 @@ func TestConnectFromANewRunStopsRegisteringRunners(t *testing.T) {
 	h.placeOnly(a, "fc-1", nil, false)
 
 	h.connect(a, agentapi.Run{Number: 2, ID: "bbbb"})
+	// No registration was requested yet, and no microVM exists: nothing is
+	// left of it.
 	rn := h.runner("fc-1")
-	if rn.Phase != agentapi.PhaseStopping || rn.EndReason != "agent-restarted" || rn.VMGoneAt == nil {
+	if rn.Phase != agentapi.PhaseTerminated || rn.EndReason != "agent-restarted" || rn.VMGoneAt == nil {
 		t.Fatalf("a registering runner survived the restart: %s, ended %q", rn.Phase, rn.EndReason)
 	}
 }

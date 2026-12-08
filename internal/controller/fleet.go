@@ -1,0 +1,287 @@
+package controller
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
+	"github.com/pipelineorbit/fc-scaleset/internal/store"
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
+)
+
+// Why runners end (docs/design/02-controller.md#runner-lifecycle). exited
+// is settled later: a job message within 10 minutes makes it completed,
+// otherwise it becomes early-exit.
+const (
+	endCompleted      = "completed"
+	endExited         = "exited"
+	endBootFailed     = "boot-failed"
+	endRefused        = "refused"
+	endInterrupted    = "interrupted"
+	endAgentRestarted = "agent-restarted"
+)
+
+// fleet compares what agents report with the runners placed on their
+// servers, and moves the runners on (docs/design/02-controller.md#servers).
+type fleet struct {
+	store  *store.Store
+	jit    *jitCache
+	notify *notifier
+	logger *slog.Logger
+	now    func() time.Time
+	// instance is the agent server's: a runner missing from a report only
+	// counts as gone if the agent applied a full list from this instance.
+	instance string
+
+	// wake, if set, is told about a change that may free room or need a
+	// scale set's worker: a runner that stopped or whose microVM is gone.
+	wake func(scaleSet string)
+
+	mu sync.Mutex
+	// held are the servers that refused a runner, until their next report,
+	// which carries fresh figures.
+	held map[string]bool
+}
+
+func newFleet(srv *agentServer) *fleet {
+	f := &fleet{
+		store: srv.store, jit: srv.jit, notify: srv.notify, logger: srv.logger,
+		// The agent server's clock, as tests set it.
+		now:      func() time.Time { return srv.now() },
+		instance: srv.instance, held: map[string]bool{},
+	}
+	srv.fleet = f
+	return f
+}
+
+// isHeld reports whether a server refused a runner since its last report.
+func (f *fleet) isHeld(serverID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.held[serverID]
+}
+
+// change is what a report does to one runner.
+type change struct {
+	runner db.Runner
+	// idle: the runner is listening. Otherwise its microVM is gone, and
+	// reason says why it ends (empty for a runner already stopping).
+	idle         bool
+	reason, err  string
+	tail         string
+	reportedOver bool
+}
+
+// assigned reports whether the agent can know a runner: it's from starting
+// on, so it has been in an assignments answer.
+func assigned(phase string) bool {
+	switch phase {
+	case agentapi.PhaseStarting, agentapi.PhaseIdle, agentapi.PhaseBusy, agentapi.PhaseStopping:
+		return true
+	}
+	return false
+}
+
+// report applies one accepted report from a server. Reports from a server
+// are applied one at a time (the agent server's apply lock).
+func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status) (agentapi.StatusResponse, error) {
+	f.mu.Lock()
+	delete(f.held, server.ID)
+	f.mu.Unlock()
+
+	runners, err := f.store.Read.ListServerRunners(ctx, &server.ID)
+	if err != nil {
+		return agentapi.StatusResponse{}, err
+	}
+	placed := make(map[string]db.Runner, len(runners))
+	for _, rn := range runners {
+		if assigned(rn.Phase) {
+			placed[rn.Name] = rn
+		}
+	}
+
+	resp := agentapi.StatusResponse{Done: []string{}}
+	var changes []change
+	reported := make(map[string]bool, len(st.MicroVMs))
+	refused := false
+	for _, m := range st.MicroVMs {
+		reported[m.Name] = true
+		rn, ok := placed[m.Name]
+		over := agentapi.Over(m.State)
+		switch {
+		case !ok && over:
+			// Unknown, terminated, or placed elsewhere: nothing to do.
+			resp.Done = append(resp.Done, m.Name)
+		case !ok:
+			// Running here, but not expected here: the agent's next full
+			// list leaves it out, so it stops it.
+			resp.Resync = true
+		case !over:
+			if rn.Phase == agentapi.PhaseStarting && m.State == agentapi.VMRunning && m.Listening {
+				changes = append(changes, change{runner: rn, idle: true})
+			}
+		case rn.VMGoneAt == nil:
+			c := change{runner: rn, reportedOver: true,
+				err:  agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes),
+				tail: agentapi.Sanitize(m.ConsoleTail, agentapi.MaxConsoleTailBytes),
+			}
+			c.reason = f.endReason(rn, m.State)
+			refused = refused || (m.State == agentapi.VMRefused && rn.Phase == agentapi.PhaseStarting)
+			changes = append(changes, c)
+		}
+	}
+
+	// A runner the agent has seen but doesn't report is gone, as if it
+	// exited. Seen: the report follows a full list from this instance, and
+	// the agent had read the revision the runner was assigned at.
+	seenUpTo := int64(-1)
+	if st.ObservedController == f.instance {
+		seenUpTo = st.ObservedRevision
+	}
+	for _, rn := range placed {
+		if reported[rn.Name] || rn.VMGoneAt != nil || rn.AssignedRevision > seenUpTo {
+			continue
+		}
+		changes = append(changes, change{runner: rn, reason: f.missingReason(rn)})
+	}
+
+	if refused {
+		f.mu.Lock()
+		f.held[server.ID] = true
+		f.mu.Unlock()
+	}
+	if len(changes) == 0 {
+		return resp, nil
+	}
+
+	terminated, err := f.apply(ctx, changes)
+	if err != nil {
+		return agentapi.StatusResponse{}, err
+	}
+	stored := f.storeTails(ctx, changes)
+	for _, c := range changes {
+		if c.reportedOver && terminated[c.runner.Name] && stored[c.runner.Name] {
+			resp.Done = append(resp.Done, c.runner.Name)
+		}
+	}
+	f.notify.changed(server.ID)
+	if f.wake != nil {
+		woken := map[string]bool{}
+		for _, c := range changes {
+			if !c.idle && !woken[c.runner.ScaleSet] {
+				woken[c.runner.ScaleSet] = true
+				f.wake(c.runner.ScaleSet)
+			}
+		}
+	}
+	return resp, nil
+}
+
+// endReason is why a runner ends when its microVM is reported over.
+func (f *fleet) endReason(rn db.Runner, state string) string {
+	switch {
+	case rn.Phase == agentapi.PhaseStopping:
+		return ""
+	case rn.Phase == agentapi.PhaseBusy:
+		return endCompleted
+	case rn.Phase == agentapi.PhaseStarting && state == agentapi.VMFailed:
+		return endBootFailed
+	case rn.Phase == agentapi.PhaseStarting && state == agentapi.VMRefused:
+		return endRefused
+	default:
+		// The microVM started, and ended before a job: settled later.
+		return endExited
+	}
+}
+
+// missingReason is why a runner ends when the agent has seen it but no
+// longer reports it.
+func (f *fleet) missingReason(rn db.Runner) string {
+	switch rn.Phase {
+	case agentapi.PhaseStopping:
+		return ""
+	case agentapi.PhaseBusy:
+		return endCompleted
+	case agentapi.PhaseIdle:
+		return endExited
+	}
+	// Starting: if the controller restarted before the agent got the JIT
+	// config, nobody is to blame.
+	if jit, _ := f.jit.get(rn.Name); jit == "" {
+		return endInterrupted
+	}
+	return endBootFailed
+}
+
+// apply makes the changes in one transaction, and returns the runners it
+// terminated.
+func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, error) {
+	var terminated map[string]bool
+	err := f.store.Tx(ctx, func(q *db.Queries) error {
+		terminated = map[string]bool{}
+		rev, err := q.NextRevision(ctx)
+		if err != nil {
+			return err
+		}
+		now := f.now().UnixMilli()
+		for _, c := range changes {
+			name := c.runner.Name
+			if c.idle {
+				if _, err := q.MarkIdle(ctx, db.MarkIdleParams{Now: now, Revision: rev, Name: name}); err != nil {
+					return err
+				}
+				continue
+			}
+			if c.reason != "" {
+				if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: c.reason, Error: c.err, Now: now, Revision: rev, Name: name}); err != nil {
+					return err
+				}
+			}
+			if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: name}); err != nil {
+				return err
+			}
+			// Only once no registration of it can run a job: otherwise
+			// its worker removes the registration first.
+			n, err := q.TerminateRunner(ctx, db.TerminateRunnerParams{Now: now, Revision: rev, Name: name})
+			if err != nil {
+				return err
+			}
+			terminated[name] = n > 0
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// JIT configs go as soon as their runner leaves starting.
+	for _, c := range changes {
+		if c.runner.Phase == agentapi.PhaseStarting {
+			f.jit.drop(c.runner.Name)
+		}
+	}
+	return terminated, nil
+}
+
+// storeTails keeps console tails apart from the report's other changes,
+// so one that can't be stored never fails a report. It returns the runners
+// with nothing left to store.
+func (f *fleet) storeTails(ctx context.Context, changes []change) map[string]bool {
+	stored := map[string]bool{}
+	for _, c := range changes {
+		if c.tail == "" {
+			stored[c.runner.Name] = true
+			continue
+		}
+		err := f.store.Tx(ctx, func(q *db.Queries) error {
+			return q.SetConsoleTail(ctx, db.SetConsoleTailParams{ConsoleTail: c.tail, Name: c.runner.Name})
+		})
+		if err != nil {
+			f.logger.Warn("failed to store a console tail", "runner", c.runner.Name, "error", err)
+			continue
+		}
+		stored[c.runner.Name] = true
+	}
+	return stored
+}

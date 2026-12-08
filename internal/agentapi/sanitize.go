@@ -1,4 +1,4 @@
-package agent
+package agentapi
 
 import (
 	"strings"
@@ -6,10 +6,10 @@ import (
 	"unicode/utf8"
 )
 
-// sanitize makes console output and errors safe to show: valid UTF-8, no
+// Sanitize makes console output and errors safe to show: valid UTF-8, no
 // terminal escape sequences, and no control characters but newlines and
 // tabs. It keeps the last max bytes, the end being what explains a failure.
-func sanitize(s string, max int) string {
+func Sanitize(s string, max int) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for i := 0; i < len(s); {

@@ -55,8 +55,8 @@ type agentServer struct {
 	firecracker func() string
 	images      func(server db.Server) []agentapi.ImageSpec
 
-	// reports handles an accepted report: the fleet's work.
-	reports func(ctx context.Context, server db.Server, st agentapi.Status) (agentapi.StatusResponse, error)
+	// fleet applies accepted reports.
+	fleet *fleet
 
 	joinLimit, reportLimit *limiter
 
@@ -100,7 +100,7 @@ type serverState struct {
 func newAgentServer(st *store.Store, logger *slog.Logger) *agentServer {
 	id := make([]byte, 8)
 	rand.Read(id)
-	return &agentServer{
+	s := &agentServer{
 		store: st, notify: newNotifier(), jit: newJITCache(), logger: logger,
 		instance: hex.EncodeToString(id), now: time.Now,
 		firecracker: func() string { return "" },
@@ -109,6 +109,8 @@ func newAgentServer(st *store.Store, logger *slog.Logger) *agentServer {
 		joinLimit:   newLimiter(joinRate, joinBurst, limiterKeys),
 		reportLimit: newLimiter(reportRate, reportBurst, limiterKeys),
 	}
+	newFleet(s)
+	return s
 }
 
 // ensureRevision makes sure the revision counter is at least 1, so a full
@@ -443,11 +445,19 @@ func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
 				// registration is cleaned up rather than handed to the
 				// new run.
 				if rn.Phase == "registering" {
-					_, err = q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: "agent-restarted", Now: now, Revision: rev, Name: rn.Name})
+					_, err = q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endAgentRestarted, Now: now, Revision: rev, Name: rn.Name})
 				} else {
-					_, err = q.StopRunner(ctx, db.StopRunnerParams{EndReason: "agent-restarted", Now: now, Revision: rev, Name: rn.Name})
+					_, err = q.StopRunner(ctx, db.StopRunnerParams{EndReason: endAgentRestarted, Now: now, Revision: rev, Name: rn.Name})
 				}
 				if err != nil {
+					return err
+				}
+				// Their microVMs are gone, so their room is free, and those
+				// with no registration left end here.
+				if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: rn.Name}); err != nil {
+					return err
+				}
+				if _, err := q.TerminateRunner(ctx, db.TerminateRunnerParams{Now: now, Revision: rev, Name: rn.Name}); err != nil {
 					return err
 				}
 				stopped = append(stopped, rn.Name)
@@ -698,43 +708,12 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 		st.wrote, st.lastFacts = now, facts
 		s.mu.Unlock()
 	}
-	resp, err := s.handleReport(ctx, server, report)
+	resp, err := s.fleet.report(ctx, server, report)
 	if err != nil {
 		s.unavailable(w, "status", err)
 		return
 	}
 	writeJSON(w, resp)
-}
-
-// handleReport turns a report's microVMs into runner changes. Without a
-// fleet, it only says which ended microVMs the controller is done with,
-// and asks for a resync when one it doesn't expect is running.
-func (s *agentServer) handleReport(ctx context.Context, server db.Server, st agentapi.Status) (agentapi.StatusResponse, error) {
-	if s.reports != nil {
-		return s.reports(ctx, server, st)
-	}
-	// One query, whatever the report holds: the runners the controller
-	// expects on this server. Any other microVM is one it doesn't know,
-	// has terminated, or placed elsewhere.
-	runners, err := s.store.Read.ListServerRunners(ctx, &server.ID)
-	if err != nil {
-		return agentapi.StatusResponse{}, err
-	}
-	expected := make(map[string]bool, len(runners))
-	for _, rn := range runners {
-		expected[rn.Name] = true
-	}
-	resp := agentapi.StatusResponse{Done: []string{}}
-	for _, m := range st.MicroVMs {
-		switch {
-		case expected[m.Name]:
-		case agentapi.Over(m.State):
-			resp.Done = append(resp.Done, m.Name)
-		default:
-			resp.Resync = true
-		}
-	}
-	return resp, nil
 }
 
 // leaseRenewed is when a server's lease was last renewed, if it has one.

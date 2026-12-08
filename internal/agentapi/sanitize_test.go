@@ -1,4 +1,4 @@
-package agent
+package agentapi
 
 import (
 	"strings"
@@ -20,15 +20,15 @@ func TestSanitize(t *testing.T) {
 		"runner: ✓ listening":                      "runner: ✓ listening",
 		"cut \x1b[":                                "cut ",
 	} {
-		assert.Equal(t, want, sanitize(in, 1<<10), "%q", in)
+		assert.Equal(t, want, Sanitize(in, 1<<10), "%q", in)
 	}
 }
 
 func TestSanitizeKeepsTheEnd(t *testing.T) {
-	out := sanitize(strings.Repeat("a", 100)+"the end", 10)
+	out := Sanitize(strings.Repeat("a", 100)+"the end", 10)
 	assert.Equal(t, "aaathe end", out)
 
-	out = sanitize("ééééé", 5)
+	out = Sanitize("ééééé", 5)
 	assert.True(t, utf8.ValidString(out))
 	assert.LessOrEqual(t, len(out), 5)
 	assert.Equal(t, "éé", out)

@@ -304,7 +304,7 @@ func (r *runtime) applyOneLocked(ra agentapi.Assignment, now time.Time) {
 		}
 		if reason := r.refusalLocked(ra, v.resources); reason != "" {
 			// It can quote the image reference, which came over the network.
-			reason = sanitize(reason, agentapi.MaxErrorBytes)
+			reason = agentapi.Sanitize(reason, agentapi.MaxErrorBytes)
 			v.state, v.err, v.spec.JITConfig, v.spec.CACerts = agentapi.VMRefused, reason, "", ""
 			r.logger.Warn("refused a runner", "runner", ra.Name, "reason", reason)
 		} else {
@@ -497,8 +497,8 @@ func (r *runtime) launch(ctx context.Context, v *vm) {
 			err = errors.New(v.cancelReason)
 		}
 		v.state, v.since = agentapi.VMFailed, time.Now()
-		v.err = sanitize(err.Error(), agentapi.MaxErrorBytes)
-		v.tail = sanitize(tail, agentapi.MaxConsoleTailBytes)
+		v.err = agentapi.Sanitize(err.Error(), agentapi.MaxErrorBytes)
+		v.tail = agentapi.Sanitize(tail, agentapi.MaxConsoleTailBytes)
 		v.tailPending = v.tail != ""
 		r.mu.Unlock()
 		r.logger.Warn("failed to boot a runner", "runner", spec.Name, "error", err)
@@ -546,7 +546,7 @@ func (r *runtime) launch(ctx context.Context, v *vm) {
 	// The console says why a runner ended before it was listening, or
 	// crashed.
 	if !v.listening || v.exit == agentapi.ExitCrashed {
-		v.tail = sanitize(h.ConsoleTail(), agentapi.MaxConsoleTailBytes)
+		v.tail = agentapi.Sanitize(h.ConsoleTail(), agentapi.MaxConsoleTailBytes)
 		v.tailPending = v.tail != ""
 	}
 	r.mu.Unlock()

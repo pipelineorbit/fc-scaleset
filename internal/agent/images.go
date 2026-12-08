@@ -149,7 +149,7 @@ func (s *imageSync) prepare(ctx context.Context, reference string, key imageKey)
 		failures++
 		wait := min(time.Minute<<min(failures-1, 5), 30*time.Minute)
 		s.agent.logger.Warn("failed to prepare an image", "image", reference, "diskGiB", key.diskGiB, "error", err, "retryIn", wait)
-		status.State, status.Error = agentapi.ImageFailed, sanitize(err.Error(), agentapi.MaxErrorBytes)
+		status.State, status.Error = agentapi.ImageFailed, agentapi.Sanitize(err.Error(), agentapi.MaxErrorBytes)
 		s.setImage(key, &imageState{status: status, failures: failures, retryAt: s.now().Add(wait)})
 	}
 	// Never as root: an image's file system comes from a registry. The
