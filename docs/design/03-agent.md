@@ -40,7 +40,7 @@ reserved:                   # kept back for the host
   memoryMiB: 4096
   vcpus: 0
 cpuOvercommit: 1.0          # allocatable vCPUs = cores x this - reserved
-diskOvercommit: 1.0         # allocatable disk = (file system - headroom - images) x this; headroom is 10 GiB or 5%, whichever is more
+diskOvercommit: 1.0         # allocatable disk = (file system - headroom - images - the host's other files) x this; headroom is 10 GiB or 5%, whichever is more
 maxMicroVMs: 0              # 0: as many as fit
 maxParallelLaunches: 4      # root file system copies compete for the disk on ext4
 firecracker:                # optional: use these instead of installing the pinned release

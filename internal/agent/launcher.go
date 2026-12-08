@@ -32,10 +32,6 @@ type fcLauncher struct {
 	// ensureRules puts the network rules back if they're gone, before every
 	// boot.
 	ensureRules func(context.Context) error
-
-	mu sync.Mutex
-	// digests counts the microVMs using each image.
-	digests map[string]int
 }
 
 func (l *fcLauncher) Launch(ctx context.Context, spec VMSpec) (VM, error) {
@@ -54,18 +50,7 @@ func (l *fcLauncher) Launch(ctx context.Context, spec VMSpec) (VM, error) {
 	if err != nil {
 		return nil, err
 	}
-	digest := digestOf(spec.Image)
-	l.mu.Lock()
-	l.digests[digest]++
-	l.mu.Unlock()
-	release := func() {
-		l.slots.Release(slot)
-		l.mu.Lock()
-		if l.digests[digest]--; l.digests[digest] <= 0 {
-			delete(l.digests, digest)
-		}
-		l.mu.Unlock()
-	}
+	release := func() { l.slots.Release(slot) }
 
 	runner := map[string]string{"jitconfig": spec.JITConfig}
 	if spec.CACerts != "" {
@@ -96,17 +81,6 @@ func (l *fcLauncher) Launch(ctx context.Context, spec VMSpec) (VM, error) {
 		close(v.done)
 	}()
 	return v, nil
-}
-
-// inUse is the digests of the images running microVMs use.
-func (l *fcLauncher) inUse() map[string]bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	out := make(map[string]bool, len(l.digests))
-	for d := range l.digests {
-		out[d] = true
-	}
-	return out
 }
 
 // fcVM is a runner's microVM.

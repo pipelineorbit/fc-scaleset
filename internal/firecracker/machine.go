@@ -472,6 +472,7 @@ func (l *Launcher) CleanupStale(ctx context.Context, tapPrefix string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		errs = append(errs, err)
 	}
+	var killed []int
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -481,11 +482,13 @@ func (l *Launcher) CleanupStale(ctx context.Context, tapPrefix string) error {
 			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 				errs = append(errs, fmt.Errorf("failed to kill process %d: %w", pid, err))
 			}
+			killed = append(killed, pid)
 		}
 	}
-	if len(entries) > 0 {
-		// Give the kernel a moment to release killed processes' files.
-		time.Sleep(500 * time.Millisecond)
+	// A process stuck in the kernel can outlive SIGKILL, and may still be
+	// running a job: its jail stays, and the caller tries again later.
+	if alive := waitGone(ctx, "/proc", killed, 5*time.Second); len(alive) > 0 {
+		return errors.Join(append(errs, fmt.Errorf("leftover Firecracker processes %v haven't exited yet", alive))...)
 	}
 	for _, entry := range entries {
 		path := filepath.Join(l.jailsDir(), entry.Name())
@@ -505,6 +508,24 @@ func (l *Launcher) CleanupStale(ctx context.Context, tapPrefix string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// waitGone waits up to timeout for the processes to be gone from procDir,
+// and returns those that aren't.
+func waitGone(ctx context.Context, procDir string, pids []int, timeout time.Duration) []int {
+	deadline := time.Now().Add(timeout)
+	for {
+		var alive []int
+		for _, pid := range pids {
+			if _, err := os.Stat(filepath.Join(procDir, strconv.Itoa(pid))); err == nil {
+				alive = append(alive, pid)
+			}
+		}
+		if len(alive) == 0 || time.Now().After(deadline) || ctx.Err() != nil {
+			return alive
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // findJailedProcesses returns the PIDs of processes that jailer started for

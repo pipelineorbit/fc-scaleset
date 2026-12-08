@@ -291,3 +291,15 @@ func TestStartRejectsInvalidID(t *testing.T) {
 	assert.ErrorContains(t, err, "invalid microVM ID")
 	assert.False(t, strings.Contains(err.Error(), "jailer"))
 }
+
+func TestWaitGone(t *testing.T) {
+	proc := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(proc, "42"), 0o755))
+	require.NoError(t, os.Mkdir(filepath.Join(proc, "43"), 0o755))
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		os.Remove(filepath.Join(proc, "43"))
+	}()
+	assert.Equal(t, []int{42}, waitGone(context.Background(), proc, []int{42, 43}, 300*time.Millisecond), "42 is stuck")
+	assert.Empty(t, waitGone(context.Background(), proc, []int{43}, time.Second))
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
@@ -51,6 +52,13 @@ func (a *Agent) Serve(ctx context.Context) error {
 	defer lock.Close()
 
 	cfg := a.cfg
+	// Tap devices are global: the same lock as the single service's, so
+	// neither cleans up the other's.
+	tapLock, err := lockTaps(cfg.Network.TapPrefix)
+	if err != nil {
+		return err
+	}
+	defer tapLock.Close()
 	subnet, err := cfg.Subnet()
 	if err != nil {
 		return err
@@ -96,12 +104,12 @@ func (a *Agent) Serve(ctx context.Context) error {
 	if user, err := imageUser(); err == nil {
 		store.User = user
 	}
-	launcher := &fcLauncher{fc: fc, slots: slots, host: host, logger: a.logger, ensureRules: applyRules, digests: map[string]int{}}
-	images := newImageSync(a, host, store, launcher.inUse)
+	launcher := &fcLauncher{fc: fc, slots: slots, host: host, logger: a.logger, ensureRules: applyRules}
 	imagesGiB := func() int { return usedGiB(store.Dir) }
+	runnersGiB := func() int { return usedGiB(filepath.Join(cfg.StateDir, "jail")) }
 	// The first measurement applies the rules, before anything that needs
 	// the network.
-	host.measure(applyRules(ctx), imagesGiB())
+	host.measure(applyRules(ctx), imagesGiB(), runnersGiB())
 
 	id, err := a.Join(ctx)
 	if err != nil {
@@ -112,11 +120,26 @@ func (a *Agent) Serve(ctx context.Context) error {
 		return err
 	}
 
+	r := a.newRuntime(session, launcher, host)
+	images := newImageSync(a, host, store, r.imagesInUse)
+	images.freeGiB = func() int {
+		total, free, err := diskGiB(cfg.StateDir)
+		if err != nil {
+			return 0
+		}
+		return free - headroomGiB(total) - r.pendingDiskGiB()
+	}
+	r.onSpecs = images.want
+
+	// The loops end, and are waited for, before the lock is released, so
+	// the next agent never shares the images or jails with them.
 	loops, stop := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	defer stop()
-	go a.hostLoop(loops, host, applyRules, imagesGiB)
-	go images.loop(loops)
-	go func() {
+	wg.Go(func() { a.hostLoop(loops, host, applyRules, imagesGiB, runnersGiB) })
+	wg.Go(func() { images.loop(loops) })
+	wg.Go(func() {
 		t := time.NewTicker(logInterval)
 		defer t.Stop()
 		for {
@@ -129,9 +152,7 @@ func (a *Agent) Serve(ctx context.Context) error {
 			case <-t.C:
 			}
 		}
-	}()
-	r := a.newRuntime(session, launcher, host)
-	r.onSpecs = images.want
+	})
 	err = r.run(ctx)
 	if err != nil {
 		return fmt.Errorf("the agent stopped: %w", err)

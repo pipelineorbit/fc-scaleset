@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -66,7 +67,9 @@ func TestImageSync(t *testing.T) {
 		names = append(names, e.Name())
 	}
 	assert.Equal(t, []string{"sha256-running"}, names)
-	assert.True(t, host.ImageReady("x@sha256:running", 75), "an image in use stays ready")
+	_, _, ok := host.prepared("x@sha256:running", 75)
+	assert.True(t, ok, "an image in use stays for its runners")
+	assert.False(t, host.ImageReady("x@sha256:running", 75), "but takes no new ones")
 	assert.False(t, host.ImageReady(ref, 40))
 }
 
@@ -84,4 +87,72 @@ func TestFirecrackerFromTheConfiguration(t *testing.T) {
 	host.checks = []agentapi.Check{}
 	s.syncFirecracker(context.Background(), "1.19.0")
 	assert.Contains(t, host.NotReady(), "doesn't know Firecracker 1.19.0's SHA-256")
+}
+
+func TestImagesOfTakenRunnersAreKept(t *testing.T) {
+	a := newTestAgent(t, newFakeController(t), "a1")
+	host := newHostView(a.cfg)
+	store := &image.Store{Dir: filepath.Join(t.TempDir(), "images")}
+	var s *imageSync
+	inUse := map[string]bool{}
+	s = newImageSync(a.Agent, host, store, func() map[string]bool {
+		// By the time the runners' images are asked for, a dropped image
+		// takes no new runners.
+		assert.False(t, host.ImageReady("x@sha256:queued", 40), "draining")
+		return inUse
+	})
+	for _, d := range []string{"sha256:queued", "sha256:dropped"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(store.Dir, strings.ReplaceAll(d, ":", "-")), 0o755))
+		host.images[imageKey{d, 40}] = &imageState{status: agentapi.ImageStatus{State: agentapi.ImageReady}, kernel: "/k", rootfs: "/r"}
+	}
+	// A runner was taken for this image, and waits for a launch slot.
+	inUse["sha256:queued"] = true
+	s.want(agentapi.FirecrackerSpec{}, []agentapi.ImageSpec{})
+	s.sync(context.Background())
+	_, _, ok := host.prepared("x@sha256:queued", 40)
+	assert.True(t, ok, "the queued runner still boots from it")
+	assert.False(t, host.ImageReady("x@sha256:queued", 40), "but no new runner takes it")
+	_, err := os.Stat(filepath.Join(store.Dir, "sha256-queued"))
+	assert.NoError(t, err)
+	_, err = os.Stat(filepath.Join(store.Dir, "sha256-dropped"))
+	assert.True(t, os.IsNotExist(err))
+}
+
+func TestImagesNeedRoomAndTheUser(t *testing.T) {
+	a := newTestAgent(t, newFakeController(t), "a1")
+	host := newHostView(a.cfg)
+	store := &image.Store{Dir: filepath.Join(t.TempDir(), "images")}
+	s := newImageSync(a.Agent, host, store, func() map[string]bool { return nil })
+	// The image is in the store already: a copy of its 3 GiB root file
+	// system needs 3 GiB.
+	digest := "sha256:ab"
+	dir := filepath.Join(store.Dir, "sha256-ab")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, image.RootfsFile), nil, 0o644))
+	require.NoError(t, os.Truncate(filepath.Join(dir, image.RootfsFile), 3<<30))
+
+	// The user didn't exist at start, but does now.
+	lookups := 0
+	s.lookupUser = func() (*syscall.Credential, error) {
+		lookups++
+		return &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}, nil
+	}
+	s.freeGiB = func() int { return 2 }
+	s.want(agentapi.FirecrackerSpec{}, []agentapi.ImageSpec{{Reference: "127.0.0.1:1/x@" + digest, DiskGiB: []int{40}}})
+	s.sync(context.Background())
+	st := host.Images()
+	require.Len(t, st, 1)
+	assert.Equal(t, "no space: needs 3 GiB, 2 GiB free", st[0].Error)
+	assert.Equal(t, 1, lookups)
+	assert.NotNil(t, store.User, "looked up once it exists")
+}
+
+func TestAConfiguredFirecrackerThatDoesntRun(t *testing.T) {
+	a := newTestAgent(t, newFakeController(t), "a1")
+	a.cfg.Firecracker = FirecrackerConfig{FirecrackerBin: filepath.Join(t.TempDir(), "missing"), JailerBin: "/opt/jailer"}
+	host := newHostView(a.cfg)
+	host.checks = []agentapi.Check{}
+	s := newImageSync(a.Agent, host, &image.Store{Dir: t.TempDir()}, func() map[string]bool { return nil })
+	s.syncFirecracker(context.Background(), "")
+	assert.Contains(t, host.NotReady(), "--version failed")
 }

@@ -58,13 +58,17 @@ isolation in network namespaces and leave the machine's own network alone.
 The agent has a manual test that CI never builds: the real agent, with
 KVM, Firecracker, a published image and a real runner, against the fake
 controller its tests use. It needs a Linux server you can use as root, the
-`fcs-image` user, and a JIT config for a runner, which is a secret: pass it
-in the environment, never on a command line.
+`fcs-image` user, and a JIT config for a runner. The JIT config is a secret:
+export it in the shell and let `sudo` keep it, never put it on a command
+line, where `ps` and sudo's log would show it.
 
 ```sh
 GOOS=linux GOARCH=amd64 go test -c -tags manual -o agent.test ./internal/agent
-sudo FCS_TEST_JITCONFIG=... FCS_TEST_IMAGE=ghcr.io/...@sha256:... \
-  FCS_TEST_FIRECRACKER_SHA256=<FIRECRACKER_SHA256 from versions.env> \
+# on the server:
+read -rs FCS_TEST_JITCONFIG && export FCS_TEST_JITCONFIG
+export FCS_TEST_IMAGE=ghcr.io/...@sha256:... \
+  FCS_TEST_FIRECRACKER_SHA256=<FIRECRACKER_SHA256 from versions.env>
+sudo --preserve-env=FCS_TEST_JITCONFIG,FCS_TEST_IMAGE,FCS_TEST_FIRECRACKER_SHA256 \
   ./agent.test -test.run TestServeOnARealServer -test.v
 ``` CI also boots the published guest
 image in a microVM (the `smoke` job).

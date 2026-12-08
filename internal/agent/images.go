@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -25,8 +26,14 @@ type imageSync struct {
 	agent *Agent
 	host  *hostView
 	store *image.Store
-	// inUse is the digests running microVMs use, which are kept.
+	// inUse is the digests of the images every runner the agent holds
+	// uses, queued or running: they're kept.
 	inUse func() map[string]bool
+	// freeGiB is the disk a pull or preparation may use: what's free, less
+	// the host's headroom and what taken runners will copy.
+	freeGiB func() int
+	// lookupUser finds the user that prepares images; tests replace it.
+	lookupUser func() (*syscall.Credential, error)
 
 	// now is the clock; tests replace it.
 	now func() time.Time
@@ -38,7 +45,10 @@ type imageSync struct {
 }
 
 func newImageSync(a *Agent, host *hostView, store *image.Store, inUse func() map[string]bool) *imageSync {
-	return &imageSync{agent: a, host: host, store: store, inUse: inUse, now: time.Now, wake: make(chan struct{}, 1)}
+	return &imageSync{
+		agent: a, host: host, store: store, inUse: inUse, now: time.Now, wake: make(chan struct{}, 1),
+		freeGiB: func() int { return 1 << 30 }, lookupUser: imageUser,
+	}
 }
 
 // want sets what the server should have, from an assignments answer.
@@ -83,6 +93,13 @@ func (s *imageSync) sync(ctx context.Context) {
 			s.prepare(ctx, spec.Reference, key)
 		}
 	}
+	// First, no new runner may take what's no longer listed: then the
+	// images of the runners already taken are known, and kept.
+	s.host.mu.Lock()
+	for key, st := range s.host.images {
+		st.draining = !listed[key]
+	}
+	s.host.mu.Unlock()
 	for digest := range s.inUse() {
 		keep[digest] = true
 	}
@@ -135,9 +152,21 @@ func (s *imageSync) prepare(ctx context.Context, reference string, key imageKey)
 		status.State, status.Error = agentapi.ImageFailed, sanitize(err.Error(), agentapi.MaxErrorBytes)
 		s.setImage(key, &imageState{status: status, failures: failures, retryAt: s.now().Add(wait)})
 	}
-	// Never as root: an image's file system comes from a registry.
+	// Never as root: an image's file system comes from a registry. The
+	// user may have been created since the agent started.
 	if s.store.User == nil {
-		fail(fmt.Errorf("the %s user is missing (host/install.sh creates it)", ImageUser))
+		user, err := s.lookupUser()
+		if err != nil {
+			fail(err)
+			return
+		}
+		s.store.User = user
+	}
+	if need, err := s.spaceNeeded(ctx, reference); err != nil {
+		fail(err)
+		return
+	} else if free := s.freeGiB(); need > free {
+		fail(fmt.Errorf("no space: needs %d GiB, %d GiB free", need, max(free, 0)))
 		return
 	}
 	img, err := s.store.Get(ctx, reference)
@@ -167,10 +196,14 @@ func (s *imageSync) syncFirecracker(ctx context.Context, version string) {
 	case cfg.FirecrackerBin != "":
 		bins = FirecrackerBins{Firecracker: cfg.FirecrackerBin, Jailer: cfg.JailerBin}
 		out, cerr := exec.CommandContext(ctx, cfg.FirecrackerBin, "--version").Output()
-		if m := firecrackerVersionOutput.FindSubmatch(out); cerr == nil && m != nil {
-			bins.Version = string(m[1])
-		} else {
+		switch m := firecrackerVersionOutput.FindSubmatch(out); {
+		case cerr != nil:
+			err = fmt.Errorf("%s --version failed: %w", cfg.FirecrackerBin, cerr)
+		case m == nil:
+			// It runs, but says its version in a way this agent doesn't know.
 			bins.Version = "unknown"
+		default:
+			bins.Version = string(m[1])
 		}
 	case version == "":
 		return
@@ -185,6 +218,29 @@ func (s *imageSync) syncFirecracker(ctx context.Context, version string) {
 		return
 	}
 	s.host.firecracker, s.host.firecrackerErr = bins, ""
+}
+
+// spaceNeeded is the disk, in GiB, that preparing reference at one more
+// disk size takes: the pull, if the image isn't in the store yet, and a
+// copy of its root file system, from the sizes it declares.
+func (s *imageSync) spaceNeeded(ctx context.Context, reference string) (int, error) {
+	dir := filepath.Join(s.store.Dir, strings.ReplaceAll(digestOf(reference), ":", "-"))
+	if info, err := os.Stat(filepath.Join(dir, image.RootfsFile)); err == nil {
+		return gibCeil(info.Size()), nil
+	}
+	src, ref, err := image.NewRemote(reference)
+	if err != nil {
+		return 0, err
+	}
+	_, m, err := image.FetchManifest(ctx, src, ref)
+	if err != nil {
+		return 0, err
+	}
+	return gibCeil(m.Kernel.Uncompressed + 2*m.Rootfs.Uncompressed), nil
+}
+
+func gibCeil(bytes int64) int {
+	return int((bytes + 1<<30 - 1) >> 30)
 }
 
 // usedGiB is the disk the store's images take, counted in the blocks they

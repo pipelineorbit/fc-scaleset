@@ -6,8 +6,14 @@ package agent
 // controller: root, KVM, nftables, the fcs-image user, and a JIT config for
 // a real runner in FCS_TEST_JITCONFIG. CI never builds it.
 //
+// The JIT config is a secret: export it in the shell, and let sudo keep it,
+// rather than put it on a command line.
+//
 //	go test -c -tags manual -o agent.test ./internal/agent
-//	sudo FCS_TEST_JITCONFIG=... FCS_TEST_IMAGE=ghcr.io/...@sha256:... ./agent.test -test.run TestServeOnARealServer -test.v
+//	read -rs FCS_TEST_JITCONFIG && export FCS_TEST_JITCONFIG
+//	export FCS_TEST_IMAGE=ghcr.io/...@sha256:... FCS_TEST_FIRECRACKER_SHA256=...
+//	sudo --preserve-env=FCS_TEST_JITCONFIG,FCS_TEST_IMAGE,FCS_TEST_FIRECRACKER_SHA256 \
+//	  ./agent.test -test.run TestServeOnARealServer -test.v
 
 import (
 	"context"
@@ -52,6 +58,20 @@ func TestServeOnARealServer(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Serve(ctx) }()
+	// Whatever fails below, the agent stops its microVMs before the state
+	// directory goes (cleanups run last-in, first-out).
+	stopped := false
+	t.Cleanup(func() {
+		if stopped {
+			return
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Minute):
+			t.Error("the agent didn't stop")
+		}
+	})
 	server := func() *fakeServer {
 		for range 100 {
 			if s := f.server("manual"); s != nil && s.run != nil {
@@ -118,5 +138,6 @@ func TestServeOnARealServer(t *testing.T) {
 	t.Logf("exit: %s", state("fc-manual-1").Exit)
 
 	cancel()
+	stopped = true
 	require.NoError(t, <-done)
 }

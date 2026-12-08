@@ -202,3 +202,22 @@ func syncDir(dir string) error {
 	defer d.Close()
 	return d.Sync()
 }
+
+// lockTaps takes the lock on a tap prefix that the single service takes
+// too, /run/fc-scaleset/tap-<prefix>.lock, held until the file is closed:
+// tap devices are global, whatever the state directory.
+func lockTaps(prefix string) (*os.File, error) {
+	if err := os.MkdirAll("/run/fc-scaleset", 0o755); err != nil {
+		return nil, err
+	}
+	path := filepath.Join("/run/fc-scaleset", "tap-"+prefix+".lock")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("another agent or fc-scaleset service uses the tap prefix %q: set network.tapPrefix", prefix)
+	}
+	return f, nil
+}

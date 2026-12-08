@@ -55,6 +55,9 @@ type imageState struct {
 	// failures in a row, and when to try again after the last.
 	failures int
 	retryAt  time.Time
+	// draining: no longer listed, so no new runner may take it, though the
+	// runners that already have it still boot from it.
+	draining bool
 }
 
 func newHostView(cfg *Config) *hostView {
@@ -88,8 +91,10 @@ func (h *hostView) Allocatable() Resources {
 }
 
 func (h *hostView) ImageReady(reference string, diskGiB int) bool {
-	_, _, ok := h.prepared(reference, diskGiB)
-	return ok
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.images[imageKey{digestOf(reference), diskGiB}]
+	return s != nil && s.status.State == agentapi.ImageReady && !s.draining
 }
 
 // prepared is the kernel and root file system for an image at a disk size,
@@ -115,6 +120,18 @@ func (h *hostView) Host() agentapi.Host {
 	defer h.mu.Unlock()
 	out := h.host
 	out.Checks = slices.Clone(h.checks)
+	// Firecracker is a check too, so a report says why the server isn't
+	// ready when the pinned release can't be installed.
+	fc := agentapi.Check{Name: "firecracker", OK: h.firecracker.Version != "" && h.firecrackerErr == ""}
+	switch {
+	case h.firecrackerErr != "":
+		fc.Message = h.firecrackerErr
+	case !fc.OK:
+		fc.Message = "not installed yet"
+	default:
+		fc.Message = h.firecracker.Version
+	}
+	out.Checks = append(out.Checks, fc)
 	out.Allocatable = agentapi.Allocatable{
 		VCPUs: h.alloc.VCPUs, MemoryMiB: h.alloc.MemoryMiB, DiskGiB: h.alloc.DiskGiB,
 		MicroVMs: h.alloc.MicroVMs, ParallelLaunches: h.cfg.MaxParallelLaunches,
@@ -147,7 +164,7 @@ func digestOf(reference string) string {
 
 // measure runs the host's checks and takes its facts and usage. imagesGiB
 // is the disk the images take, which runners can't have.
-func (h *hostView) measure(networkErr error, imagesGiB int) {
+func (h *hostView) measure(networkErr error, imagesGiB, runnersGiB int) {
 	var checks []agentapi.Check
 	check := func(name string, err error) {
 		c := agentapi.Check{Name: name, OK: err == nil}
@@ -215,7 +232,10 @@ func (h *hostView) measure(networkErr error, imagesGiB int) {
 		checks[len(checks)-1].Message = fmt.Sprintf("%d GiB free", freeGiB)
 	}
 
-	alloc := allocatable(h.cfg, host.CPUs, host.MemoryMiB, totalGiB, imagesGiB, slots)
+	// What else on the file system takes: the host's own files, Docker's.
+	// Runners' copies aren't in it, since admission counts their disk sizes.
+	otherGiB := max(totalGiB-freeGiB-imagesGiB-runnersGiB, 0)
+	alloc := allocatable(h.cfg, host.CPUs, host.MemoryMiB, totalGiB, imagesGiB+otherGiB, slots)
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -224,14 +244,14 @@ func (h *hostView) measure(networkErr error, imagesGiB int) {
 }
 
 // allocatable is what runners may have of a server, after what's reserved
-// for the host and what images take, with the configured overcommit.
-func allocatable(cfg *Config, cpus, memoryMiB, totalGiB, imagesGiB, slots int) Resources {
-	// Headroom the host keeps for itself: logs, packages, the agent.
-	headroom := max(10, totalGiB/20)
+// for the host and what else takes disk (images, the host's own files),
+// with the configured overcommit.
+func allocatable(cfg *Config, cpus, memoryMiB, totalGiB, takenGiB, slots int) Resources {
+	headroom := headroomGiB(totalGiB)
 	alloc := Resources{
 		VCPUs:     int(float64(cpus)*cfg.CPUOvercommit) - cfg.Reserved.VCPUs,
 		MemoryMiB: memoryMiB - cfg.Reserved.MemoryMiB,
-		DiskGiB:   int(float64(totalGiB-headroom-imagesGiB) * cfg.DiskOvercommit),
+		DiskGiB:   int(float64(totalGiB-headroom-takenGiB) * cfg.DiskOvercommit),
 		MicroVMs:  slots,
 	}
 	if cfg.MaxMicroVMs > 0 {
@@ -239,6 +259,12 @@ func allocatable(cfg *Config, cpus, memoryMiB, totalGiB, imagesGiB, slots int) R
 	}
 	alloc.VCPUs, alloc.MemoryMiB, alloc.DiskGiB = max(alloc.VCPUs, 0), max(alloc.MemoryMiB, 0), max(alloc.DiskGiB, 0)
 	return alloc
+}
+
+// headroomGiB is what the host keeps of a file system for itself: logs,
+// packages, the agent. 10 GiB or 5%, whichever is more.
+func headroomGiB(totalGiB int) int {
+	return max(10, totalGiB/20)
 }
 
 // imageUser is the user that prepares root file systems.
@@ -348,7 +374,9 @@ func (c *cpuSample) percent() float64 {
 		return 0
 	}
 	var busy, total uint64
-	for i, f := range fields[1:] {
+	// user nice system idle iowait irq softirq steal: guest and guest_nice
+	// after them are already counted in user and nice.
+	for i, f := range fields[1:min(len(fields), 9)] {
 		v, _ := strconv.ParseUint(f, 10, 64)
 		total += v
 		// idle and iowait
@@ -365,11 +393,11 @@ func (c *cpuSample) percent() float64 {
 
 // hostLoop measures the host and puts the network rules back every
 // hostInterval, until ctx ends.
-func (a *Agent) hostLoop(ctx context.Context, h *hostView, applyRules func(context.Context) error, imagesGiB func() int) {
+func (a *Agent) hostLoop(ctx context.Context, h *hostView, applyRules func(context.Context) error, imagesGiB, runnersGiB func() int) {
 	t := time.NewTicker(hostInterval)
 	defer t.Stop()
 	for {
-		h.measure(applyRules(ctx), imagesGiB())
+		h.measure(applyRules(ctx), imagesGiB(), runnersGiB())
 		if reason := h.NotReady(); reason != "" {
 			a.logger.Warn("the server isn't ready", "reason", reason)
 		}

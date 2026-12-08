@@ -757,3 +757,31 @@ func (r *runtime) snapshot() (agentapi.Status, map[string]sentDiagnostics) {
 	}
 	return st, sent
 }
+
+// imagesInUse is the digests of the images of every runner the agent
+// holds, queued, booting or running: they mustn't be pruned.
+func (r *runtime) imagesInUse() map[string]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[string]bool{}
+	for _, v := range r.vms {
+		if !agentapi.Over(v.state) {
+			out[digestOf(v.spec.Image)] = true
+		}
+	}
+	return out
+}
+
+// pendingDiskGiB is the disk of the runners taken but not booted yet,
+// which their copies will take.
+func (r *runtime) pendingDiskGiB() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, v := range r.vms {
+		if v.state == agentapi.VMPreparing || v.state == agentapi.VMBooting {
+			n += v.resources.DiskGiB
+		}
+	}
+	return n
+}

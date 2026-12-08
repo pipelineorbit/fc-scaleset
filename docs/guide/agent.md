@@ -79,12 +79,15 @@ guests, link-local addresses or the controller.
   set `firecracker.firecrackerBin` and `firecracker.jailerBin`.
 - **Images** are pulled by digest, checked against the
   [runner contract](/guide/images), and prepared at each disk size by the
-  `fcs-image` user, never by root. A failed image is retried after a
-  minute, then two, doubling up to 30.
+  `fcs-image` user, never by root. A pull or preparation that wouldn't fit
+  in what's free, after the headroom and what taken runners will copy,
+  isn't started, and the image is `failed` with "no space". A failed image
+  is retried after a minute, then two, doubling up to 30. An image no
+  longer listed takes no new runners, but stays for those that have it.
 - **Room**: the agent reports what runners may take: the CPUs times
   `cpuOvercommit` less `reserved.vcpus`; the memory less `reserved.memoryMiB`;
-  and the disk less 10 GiB or 5% of the file system, whichever is more, and
-  less what images take, times `diskOvercommit`.
+  and the disk less 10 GiB or 5% of the file system, whichever is more, less
+  what images and the host's other files take, times `diskOvercommit`.
 
 ## Running it
 

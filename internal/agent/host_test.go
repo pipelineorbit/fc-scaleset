@@ -24,6 +24,20 @@ func TestAllocatable(t *testing.T) {
 	assert.Equal(t, Resources{MicroVMs: 8}, allocatable(&cfg, 0, 1024, 5, 30, 16384), "never negative")
 }
 
+func TestFirecrackerIsReportedAsACheck(t *testing.T) {
+	cfg := DefaultConfig()
+	h := newHostView(&cfg)
+	check := func() agentapi.Check {
+		cs := h.Host().Checks
+		return cs[len(cs)-1]
+	}
+	assert.Equal(t, agentapi.Check{Name: "firecracker", Message: "not installed yet"}, check())
+	h.firecrackerErr = "this agent doesn't know Firecracker 1.19.0's SHA-256"
+	assert.Equal(t, agentapi.Check{Name: "firecracker", Message: h.firecrackerErr}, check())
+	h.firecrackerErr, h.firecracker = "", FirecrackerBins{Version: "1.18.0"}
+	assert.Equal(t, agentapi.Check{Name: "firecracker", OK: true, Message: "1.18.0"}, check())
+}
+
 func TestMeminfo(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "meminfo")
 	require.NoError(t, os.WriteFile(path, []byte("MemTotal:       65769984 kB\nMemFree:         1048576 kB\nMemAvailable:   64000000 kB\nHugePages_Total:       0\n"), 0o644))
