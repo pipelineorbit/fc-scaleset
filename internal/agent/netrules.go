@@ -249,7 +249,9 @@ func (c *Config) controllerAddrs(ctx context.Context, resolver *net.Resolver) ([
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	addrs, err := resolver.LookupNetIP(ctx, "ip4", host)
+	// Any family: guests only reach IPv4 addresses, and Render keeps those,
+	// but a controller with only IPv6 ones is fine.
+	addrs, err := resolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve the controller's addresses, which guests are kept from: %w", err)
 	}
@@ -263,13 +265,15 @@ func ApplyNetworkRules(ctx context.Context, r NetworkRules) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o644); err != nil {
-		return fmt.Errorf("failed to turn on IPv4 forwarding: %w", err)
-	}
+	// The rules first: if they fail, forwarding is never turned on without
+	// them.
 	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to apply the network rules: %w: %s", err, bytes.TrimSpace(out))
+	}
+	if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o644); err != nil {
+		return fmt.Errorf("failed to turn on IPv4 forwarding: %w", err)
 	}
 	return allowPastDocker(ctx, r.TapPrefix)
 }

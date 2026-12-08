@@ -235,8 +235,12 @@ check "g0 reaches the internet" yes "$(reaches g0 198.51.100.2)"
 check "g1 reaches the internet" yes "$(reaches g1 198.51.100.2)"
 check "g0 reaches the host's tap address" no "$(reaches g0 172.16.0.1)"
 check "g0 reaches the host's uplink address" no "$(reaches g0 198.51.100.1)"
+# g0 holds g1's address to forge it below: without it for now, a ping to g1
+# leaves g0 instead of staying inside it.
+ip -n "$prefix-g0" addr del 172.16.0.6/32 dev eth0
 ping_from g0 172.16.0.6 || true
 check "packets from g0 that reached g1" 0 "$(arrived "$prefix-g1" from_g0)"
+ip -n "$prefix-g0" addr add 172.16.0.6/32 dev eth0
 ping_from g0 -I 203.0.113.7 198.51.100.10 || true
 ping_from g0 -I 172.16.0.6 198.51.100.11 || true
 ping_from g0 -I 172.16.9.9 198.51.100.12 || true
@@ -275,6 +279,7 @@ if [[ -n $agent ]]; then
     sed 's|^    # 3\. The exceptions.*$|&\n    iifname "fcs*" ip daddr 172.16.0.0/16 accept\n    iifname "fcs*" ip daddr 169.254.0.0/16 accept|' >"$tmp/forced.nft"
   grep -q '169.254.0.0/16 accept' "$tmp/forced.nft"
   ip netns exec "$host" nft -f "$tmp/forced.nft"
+  ip -n "$prefix-g0" addr del 172.16.0.6/32 dev eth0
   ping_from g0 172.16.0.6 || true
   check "packets from g0 that reached g1, with the guests' subnet forced into the exceptions" 0 "$(arrived "$prefix-g1" from_g0)"
   tcp_from_g0 169.254.169.254 80
