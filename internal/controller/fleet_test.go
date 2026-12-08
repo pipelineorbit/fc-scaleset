@@ -356,3 +356,17 @@ func TestUnstoredDiagnosticsAreBounded(t *testing.T) {
 		t.Fatalf("%d tiny diagnostics kept, beyond the budget", n)
 	}
 }
+
+func TestARunnerItsAgentStoppedAtItsStopTimeEndsAsLifetime(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	past := time.Now().Add(-time.Second).UnixMilli()
+	h.place(a, "fc-1", &past)
+	stopped := vm("fc-1", agentapi.VMExited)
+	stopped.Exit = agentapi.ExitStopped
+	r.send(stopped)
+	if rn := h.runner("fc-1"); rn.EndReason != endLifetime {
+		t.Fatalf("ended %q, want %q", rn.EndReason, endLifetime)
+	}
+}

@@ -88,9 +88,9 @@ type change struct {
 	runner db.Runner
 	// idle: the runner is listening. Otherwise its microVM is gone: state
 	// is how it ended, or empty if the agent no longer reports it.
-	idle         bool
-	state, err   string
-	reportedOver bool
+	idle             bool
+	state, exit, err string
+	reportedOver     bool
 }
 
 // diagnostics are an ended microVM's error and console tail, cleaned.
@@ -171,7 +171,7 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 				changes = append(changes, change{runner: rn, idle: true})
 			}
 		case rn.VMGoneAt == nil:
-			c := change{runner: rn, reportedOver: true, state: m.State, err: agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes)}
+			c := change{runner: rn, reportedOver: true, state: m.State, exit: m.Exit, err: agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes)}
 			refused = refused || (m.State == agentapi.VMRefused && rn.Phase == agentapi.PhaseStarting)
 			changes = append(changes, c)
 		}
@@ -226,10 +226,13 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 }
 
 // endReason is why a runner ends when its microVM is reported over.
-func (f *fleet) endReason(rn db.Runner, state string) string {
+func (f *fleet) endReason(rn db.Runner, state, exit string) string {
 	switch {
 	case rn.Phase == agentapi.PhaseStopping:
 		return ""
+	case state == agentapi.VMExited && exit == agentapi.ExitStopped && rn.StopAt != nil && f.now().UnixMilli() >= *rn.StopAt:
+		// Its agent stopped it at its stop time.
+		return endLifetime
 	case rn.Phase == agentapi.PhaseBusy:
 		return endCompleted
 	case rn.Phase == agentapi.PhaseStarting && state == agentapi.VMFailed:
@@ -294,7 +297,7 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 			}
 			reason := f.missingReason(cur)
 			if c.reportedOver {
-				reason = f.endReason(cur, c.state)
+				reason = f.endReason(cur, c.state, c.exit)
 			}
 			if reason != "" {
 				if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: reason, Error: c.err, Now: now, Revision: rev, Name: name}); err != nil {

@@ -1,0 +1,837 @@
+package controller
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/actions/scaleset"
+	"github.com/actions/scaleset/listener"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
+	"github.com/pipelineorbit/fc-scaleset/internal/store"
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
+)
+
+// Worker timings (docs/design/02-controller.md#scale-set-workers).
+const (
+	reconcileEvery = 15 * time.Second
+	// gitHubCallTimeout bounds each GitHub call, retries included, and
+	// gitHubPassBudget all of a pass's calls together, so bookkeeping runs
+	// at least every 45 seconds however slow GitHub is.
+	gitHubCallTimeout = 30 * time.Second
+	gitHubPassBudget  = 30 * time.Second
+	bootTimeout       = 5 * time.Minute
+	// overrunGrace is how long past its stop time a runner may still be
+	// running before the controller ends it: its agent should have.
+	overrunGrace = 5 * time.Minute
+	// completedGrace is how long a runner whose job completed has to exit
+	// by itself before its agent stops it.
+	completedGrace = 30 * time.Second
+	// settleWindow is how long a job message can still make an exit a
+	// completed job.
+	settleWindow = 10 * time.Minute
+	// Listener restarts wait 30 seconds, doubling to 10 minutes, and go
+	// back to 30 seconds once a listener has run for 10 minutes.
+	listenerBackoffMin = 30 * time.Second
+	listenerBackoffMax = 10 * time.Minute
+	listenerHealthy    = 10 * time.Minute
+)
+
+// More end reasons.
+const (
+	endScaledDown         = "scaled-down"
+	endBootTimeout        = "boot-timeout"
+	endRegistrationFailed = "registration-failed"
+	endLifetime           = "lifetime"
+)
+
+// worker runs one scale set: its listener, which records GitHub's job
+// messages, and a reconcile loop, which adds and removes runners and talks
+// to GitHub about registrations.
+type worker struct {
+	name    string
+	cfg     ScaleSetConfig
+	gh      gitHubAPI
+	caCerts string
+	version string
+	owner   string // the session owner GitHub shows
+
+	store  *store.Store
+	jit    *jitCache
+	notify *notifier
+	logger *slog.Logger
+	now    func() time.Time
+	// wakeScheduler, if set, is called when runners are added.
+	wakeScheduler func()
+
+	wakeCh chan struct{}
+
+	mu         sync.Mutex
+	scaleSetID int
+	sess       session
+	stats      *scaleset.RunnerScaleSetStatistic
+	listenErr  string
+	lastErr    string
+}
+
+type workerDeps struct {
+	store         *store.Store
+	jit           *jitCache
+	notify        *notifier
+	logger        *slog.Logger
+	now           func() time.Time
+	wakeScheduler func()
+	version       string
+	owner         string
+}
+
+func newWorker(cfg ScaleSetConfig, gh gitHubAPI, caCerts string, d workerDeps) *worker {
+	if d.now == nil {
+		d.now = time.Now
+	}
+	return &worker{
+		name: cfg.Name, cfg: cfg, gh: gh, caCerts: caCerts, version: d.version, owner: d.owner,
+		store: d.store, jit: d.jit, notify: d.notify, logger: d.logger.With("scaleSet", cfg.Name), now: d.now,
+		wakeScheduler: d.wakeScheduler, wakeCh: make(chan struct{}, 1),
+	}
+}
+
+// wake asks for a reconcile pass soon.
+func (w *worker) wake() {
+	select {
+	case w.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+// listening reports whether the scale set's listener holds a session and
+// has statistics from it: without one, its counts are stale, and nobody
+// would take its runners' jobs.
+func (w *worker) listening() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sess != nil && w.stats != nil
+}
+
+// run runs the listener and the reconcile loop until ctx ends.
+func (w *worker) run(ctx context.Context) {
+	if err := w.recover(ctx); err != nil {
+		w.logger.Error("failed to recover the scale set's runners", "error", err)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { w.listen(ctx) })
+	tick := time.NewTicker(reconcileEvery)
+	defer tick.Stop()
+	for {
+		if err := w.reconcile(ctx); err != nil && ctx.Err() == nil {
+			w.setLastErr(err)
+			w.logger.Error("failed to reconcile", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		case <-tick.C:
+		case <-w.wakeCh:
+		}
+	}
+}
+
+func (w *worker) setLastErr(err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lastErr = err.Error()
+}
+
+// recover ends runners whose JIT config request was out when the
+// controller stopped: nobody has their config, and their registrations are
+// looked up and removed.
+func (w *worker) recover(ctx context.Context) error {
+	runners, err := w.store.Read.ListRunners(ctx, w.name)
+	if err != nil {
+		return err
+	}
+	return w.tx(ctx, func(q *db.Queries, rev int64, now int64) error {
+		for _, rn := range runners {
+			if rn.Phase == "registering" && rn.Registration == "unknown" {
+				if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endInterrupted, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// tx runs fn in a transaction that takes the next revision.
+func (w *worker) tx(ctx context.Context, fn func(q *db.Queries, rev, now int64) error) error {
+	return w.store.Tx(ctx, func(q *db.Queries) error {
+		rev, err := q.NextRevision(ctx)
+		if err != nil {
+			return err
+		}
+		return fn(q, rev, w.now().UnixMilli())
+	})
+}
+
+// changed wakes the agents of servers whose runners changed.
+func (w *worker) changed(servers ...*string) {
+	for _, id := range servers {
+		if id != nil {
+			w.notify.changed(*id)
+		}
+	}
+}
+
+// listen runs the listener, starting it again after a failure.
+func (w *worker) listen(ctx context.Context) {
+	backoff := listenerBackoffMin
+	for ctx.Err() == nil {
+		started := w.now()
+		err := w.listenOnce(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if w.now().Sub(started) >= listenerHealthy {
+			backoff = listenerBackoffMin
+		}
+		w.mu.Lock()
+		w.listenErr = errText(err)
+		w.mu.Unlock()
+		w.logger.Error("the listener stopped; starting it again", "error", err, "in", backoff)
+		w.wake()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, listenerBackoffMax)
+	}
+}
+
+func errText(err error) string {
+	if err == nil {
+		return "stopped"
+	}
+	return err.Error()
+}
+
+// listenOnce sets the scale set up on GitHub, opens a session and runs the
+// listener until it fails or ctx ends.
+func (w *worker) listenOnce(ctx context.Context) error {
+	id, err := w.ensureScaleSet(ctx)
+	if err != nil {
+		return err
+	}
+	sess, err := w.gh.openSession(ctx, id, w.owner)
+	if err != nil {
+		return fmt.Errorf("failed to open a message session: %w", err)
+	}
+	defer func() {
+		w.mu.Lock()
+		w.sess, w.stats = nil, nil
+		w.mu.Unlock()
+		if err := sess.Close(context.WithoutCancel(ctx)); err != nil {
+			w.logger.Warn("failed to close the message session", "error", err)
+		}
+	}()
+	l, err := listener.New(sess, listener.Config{ScaleSetID: id, MaxRunners: w.cfg.MaxRunners, Logger: w.logger.WithGroup("listener")})
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	w.sess, w.listenErr = sess, ""
+	w.mu.Unlock()
+	w.logger.Info("listening for jobs", "scaleSetID", id)
+	return l.Run(ctx, w)
+}
+
+// ensureScaleSet finds or creates the scale set on GitHub, with runner
+// self-updates off, and returns its ID.
+func (w *worker) ensureScaleSet(ctx context.Context) (int, error) {
+	callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+	defer cancel()
+	groupID := 1
+	if g := w.cfg.RunnerGroup; g != "" && g != scaleset.DefaultRunnerGroup {
+		group, err := w.gh.GetRunnerGroupByName(callCtx, g)
+		if err != nil {
+			return 0, fmt.Errorf("failed to find runner group %s: %w", g, err)
+		}
+		groupID = group.ID
+	}
+	labels := make([]scaleset.Label, 0, len(w.cfg.Labels))
+	for _, l := range w.cfg.Labels {
+		labels = append(labels, scaleset.Label{Type: "System", Name: l})
+	}
+	if len(labels) == 0 {
+		labels = append(labels, scaleset.Label{Type: "System", Name: w.cfg.GitHubName()})
+	}
+	rs, err := w.gh.GetRunnerScaleSet(callCtx, groupID, w.cfg.GitHubName())
+	if err != nil {
+		return 0, fmt.Errorf("failed to look up the scale set: %w", err)
+	}
+	switch {
+	case rs == nil:
+		rs, err = w.gh.CreateRunnerScaleSet(callCtx, &scaleset.RunnerScaleSet{
+			Name: w.cfg.GitHubName(), RunnerGroupID: groupID, Labels: labels,
+			RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
+		})
+		if err != nil {
+			return 0, fmt.Errorf("failed to create the scale set: %w", err)
+		}
+	case !rs.RunnerSetting.DisableUpdate:
+		// The images pin the runner version: runners mustn't update.
+		rs, err = w.gh.UpdateRunnerScaleSet(callCtx, rs.ID, &scaleset.RunnerScaleSet{
+			Name: rs.Name, RunnerGroupID: rs.RunnerGroupID, Labels: rs.Labels,
+			RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
+		})
+		if err != nil {
+			return 0, fmt.Errorf("failed to turn off runner self-updates: %w", err)
+		}
+	}
+	w.gh.SetSystemInfo(systemInfo(w.version, rs.ID))
+	if err := w.store.Tx(ctx, func(q *db.Queries) error {
+		return q.SetScaleSetGitHubID(ctx, db.SetScaleSetGitHubIDParams{GitHubID: int64(rs.ID), Name: w.name})
+	}); err != nil {
+		return 0, err
+	}
+	w.mu.Lock()
+	w.scaleSetID = rs.ID
+	w.mu.Unlock()
+	return rs.ID, nil
+}
+
+var _ listener.Scaler = (*worker)(nil)
+
+// Scale records a message from the listener: it acquires the jobs offered,
+// records the job messages and moves runners on, so the message can be
+// acknowledged. A redelivered message changes nothing the second time.
+func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
+	if msg == nil {
+		return nil
+	}
+	w.mu.Lock()
+	if msg.Statistics != nil {
+		w.stats = msg.Statistics
+	}
+	sess := w.sess
+	w.mu.Unlock()
+
+	if len(msg.JobAvailableMessages) > 0 && sess != nil {
+		ids := make([]int64, 0, len(msg.JobAvailableMessages))
+		for _, j := range msg.JobAvailableMessages {
+			ids = append(ids, j.RunnerRequestID)
+		}
+		callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+		_, err := sess.AcquireJobs(callCtx, ids)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("failed to acquire jobs: %w", err)
+		}
+	}
+
+	var servers []*string
+	err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		servers = servers[:0]
+		record := func(base scaleset.JobMessageBase, runner, result string) error {
+			return q.UpsertJob(ctx, w.jobParams(base, runner, result, now))
+		}
+		for _, j := range msg.JobAvailableMessages {
+			if err := record(j.JobMessageBase, "", ""); err != nil {
+				return err
+			}
+		}
+		for _, j := range msg.JobAssignedMessages {
+			if err := record(j.JobMessageBase, "", ""); err != nil {
+				return err
+			}
+		}
+		settle := func(name string) error {
+			_, err := q.SettleExit(ctx, db.SettleExitParams{Name: name, Since: now - settleWindow.Milliseconds()})
+			return err
+		}
+		for _, j := range msg.JobStartedMessages {
+			if err := record(j.JobMessageBase, j.RunnerName, ""); err != nil {
+				return err
+			}
+			n, err := q.MarkBusy(ctx, db.MarkBusyParams{Now: now, Revision: rev, Name: j.RunnerName})
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				w.jit.drop(j.RunnerName)
+				servers = append(servers, w.serverOf(ctx, q, j.RunnerName))
+			}
+			if err := settle(j.RunnerName); err != nil {
+				return err
+			}
+		}
+		for _, j := range msg.JobCompletedMessages {
+			if err := record(j.JobMessageBase, j.RunnerName, j.Result); err != nil {
+				return err
+			}
+			n, err := q.CompleteRunner(ctx, db.CompleteRunnerParams{StopAt: now + completedGrace.Milliseconds(), Now: now, Revision: rev, Name: j.RunnerName})
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				w.jit.drop(j.RunnerName)
+				servers = append(servers, w.serverOf(ctx, q, j.RunnerName))
+			}
+			if err := settle(j.RunnerName); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to record job messages: %w", err)
+	}
+	w.changed(servers...)
+	w.wake()
+	return nil
+}
+
+func (w *worker) serverOf(ctx context.Context, q *db.Queries, runner string) *string {
+	rn, err := q.GetRunner(ctx, runner)
+	if err != nil {
+		return nil
+	}
+	return rn.ServerID
+}
+
+// jobParams is a job message as a jobs row.
+func (w *worker) jobParams(j scaleset.JobMessageBase, runner, result string, now int64) db.UpsertJobParams {
+	ms := func(t time.Time) *int64 {
+		if t.IsZero() {
+			return nil
+		}
+		v := t.UnixMilli()
+		return &v
+	}
+	var runURL string
+	if u, err := url.Parse(w.cfg.URL); err == nil && j.OwnerName != "" && j.RepositoryName != "" && j.WorkflowRunID != 0 {
+		runURL = fmt.Sprintf("%s://%s/%s/%s/actions/runs/%d", u.Scheme, u.Host, url.PathEscape(j.OwnerName), url.PathEscape(j.RepositoryName), j.WorkflowRunID)
+	}
+	var repository string
+	if j.OwnerName != "" && j.RepositoryName != "" {
+		repository = j.OwnerName + "/" + j.RepositoryName
+	}
+	return db.UpsertJobParams{
+		ScaleSet: w.name, RunnerRequestID: j.RunnerRequestID, JobID: j.JobID, Repository: repository,
+		WorkflowRef: j.JobWorkflowRef, JobDisplayName: j.JobDisplayName, EventName: j.EventName,
+		RunURL: runURL, RunnerName: runner, Result: result,
+		QueuedAt: ms(j.QueueTime), RunnerAssignedAt: ms(j.RunnerAssignTime), FinishedAt: ms(j.FinishTime), Now: now,
+	}
+}
+
+// removal is a runner to end through GitHub first.
+type removal struct {
+	runner db.Runner
+	reason string
+}
+
+// reconcile is one pass: bookkeeping first, GitHub calls last.
+func (w *worker) reconcile(ctx context.Context) error {
+	runners, err := w.store.Read.ListRunners(ctx, w.name)
+	if err != nil {
+		return err
+	}
+	now := w.now()
+	var removals []removal
+
+	// Time out runners that never got to listening, and idle ones their
+	// agent kept past their stop time.
+	for _, rn := range runners {
+		switch {
+		case rn.Phase == agentapi.PhaseStarting && rn.StartingAt != nil && now.Sub(time.UnixMilli(*rn.StartingAt)) >= bootTimeout:
+			removals = append(removals, removal{rn, endBootTimeout})
+		case rn.Phase == agentapi.PhaseIdle && rn.StopAt != nil && now.Sub(time.UnixMilli(*rn.StopAt)) >= overrunGrace:
+			removals = append(removals, removal{rn, endLifetime})
+		}
+	}
+
+	// Settle: exits no job message claimed in time are early exits.
+	if err := w.store.Tx(ctx, func(q *db.Queries) error {
+		_, err := q.ExpireExits(ctx, now.Add(-settleWindow).UnixMilli())
+		return err
+	}); err != nil {
+		return err
+	}
+
+	scaleDown, err := w.scale(ctx, runners)
+	if err != nil {
+		return err
+	}
+	for _, rn := range scaleDown {
+		if !slices.ContainsFunc(removals, func(r removal) bool { return r.runner.Name == rn.Name }) {
+			removals = append(removals, removal{rn, endScaledDown})
+		}
+	}
+
+	// GitHub calls, within one budget for the pass.
+	ghCtx, cancel := context.WithTimeout(ctx, gitHubPassBudget)
+	defer cancel()
+	errs := []error{w.register(ghCtx, runners), w.remove(ghCtx, removals), w.cleanUp(ghCtx, runners)}
+	w.saveStatus(ctx)
+	return errors.Join(errs...)
+}
+
+// scale adds or cancels pending runners to meet the desired count, and
+// returns the idle runners to remove for it.
+func (w *worker) scale(ctx context.Context, runners []db.Runner) ([]db.Runner, error) {
+	w.mu.Lock()
+	stats, live := w.stats, w.sess != nil
+	w.mu.Unlock()
+	if !live || stats == nil {
+		// Without a session the counts are stale: change nothing.
+		return nil, nil
+	}
+	desired := min(w.cfg.MaxRunners, w.cfg.MinRunners+stats.TotalAssignedJobs)
+	var active, pending, idle []db.Runner
+	for _, rn := range runners {
+		switch rn.Phase {
+		case "pending":
+			pending = append(pending, rn)
+			active = append(active, rn)
+		case "registering", agentapi.PhaseStarting, agentapi.PhaseBusy:
+			active = append(active, rn)
+		case agentapi.PhaseIdle:
+			idle = append(idle, rn)
+			active = append(active, rn)
+		}
+	}
+	switch {
+	case len(active) < desired:
+		if err := w.addPending(ctx, desired-len(active)); err != nil {
+			return nil, err
+		}
+		if w.wakeScheduler != nil {
+			w.wakeScheduler()
+		}
+		return nil, nil
+	case len(active) > desired:
+		excess := len(active) - desired
+		// Pending runners cost nothing: newest first.
+		var cancelled int
+		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+			cancelled = 0
+			for i := len(pending) - 1; i >= 0 && cancelled < excess; i-- {
+				n, err := q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endScaledDown, Now: now, Revision: rev, Name: pending[i].Name})
+				if err != nil {
+					return err
+				}
+				cancelled += int(n)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		excess -= cancelled
+		if excess <= 0 || w.cfg.IdleTimeout == nil || *w.cfg.IdleTimeout <= 0 {
+			return nil, nil
+		}
+		// Then idle runners idle for idleTimeout, oldest first.
+		timeout := time.Duration(*w.cfg.IdleTimeout)
+		slices.SortFunc(idle, func(a, b db.Runner) int { return cmp.Compare(*a.IdleAt, *b.IdleAt) })
+		var out []db.Runner
+		for _, rn := range idle {
+			if len(out) == excess {
+				break
+			}
+			if rn.IdleAt != nil && w.now().Sub(time.UnixMilli(*rn.IdleAt)) >= timeout {
+				out = append(out, rn)
+			}
+		}
+		return out, nil
+	}
+	return nil, nil
+}
+
+// addPending adds n pending runners with the scale set's shape.
+func (w *worker) addPending(ctx context.Context, n int) error {
+	return w.store.Tx(ctx, func(q *db.Queries) error {
+		now := w.now().UnixMilli()
+		for range n {
+			for {
+				name := newRunnerName()
+				// A name already used picks another.
+				if _, err := q.GetRunner(ctx, name); err == nil {
+					continue
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if err := q.InsertRunner(ctx, db.InsertRunnerParams{
+					Name: name, ScaleSet: w.name, Image: w.cfg.Image, VCPUs: int64(w.cfg.VCPUs),
+					MemoryMiB: int64(w.cfg.MemoryMiB), DiskGiB: int64(w.cfg.DiskGiB), BootArgs: w.cfg.BootArgs, CreatedAt: now,
+				}); err != nil {
+					return err
+				}
+				break
+			}
+		}
+		return nil
+	})
+}
+
+// newRunnerName is fc- and 64 random bits.
+func newRunnerName() string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return "fc-" + hex.EncodeToString(b)
+}
+
+// register asks GitHub for the JIT configs of runners the scheduler placed,
+// and publishes them to their agents.
+func (w *worker) register(ctx context.Context, runners []db.Runner) error {
+	w.mu.Lock()
+	scaleSetID := w.scaleSetID
+	w.mu.Unlock()
+	var errs []error
+	for _, rn := range runners {
+		if rn.Phase != "registering" || rn.Registration != "none" || ctx.Err() != nil {
+			continue
+		}
+		// Registering needs a live listener, which nobody else's has.
+		if !w.listening() || scaleSetID == 0 {
+			continue
+		}
+		errs = append(errs, w.registerOne(ctx, rn, scaleSetID))
+	}
+	return errors.Join(errs...)
+}
+
+func (w *worker) registerOne(ctx context.Context, rn db.Runner, scaleSetID int) error {
+	// Written first, so a crash mid-request leaves a registration to look
+	// up rather than one nobody knows about.
+	var requested int64
+	if err := w.store.Tx(ctx, func(q *db.Queries) error {
+		var err error
+		requested, err = q.MarkRegistrationRequested(ctx, db.MarkRegistrationRequestedParams{
+			NextLookupAt: w.now().Add(time.Minute).UnixMilli(), Name: rn.Name,
+		})
+		return err
+	}); err != nil || requested == 0 {
+		return err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+	jit, err := w.gh.GenerateJitRunnerConfig(callCtx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: rn.Name}, scaleSetID)
+	cancel()
+	if err == nil && (jit == nil || jit.Runner == nil || jit.EncodedJITConfig == "") {
+		err = errors.New("GitHub returned an empty JIT config")
+	}
+	if err == nil && !w.listening() {
+		// Paused or lost the session meanwhile: remove it instead.
+		err = errors.New("the listener stopped while the JIT config was requested")
+		if rmErr := w.removeRegistration(ctx, int64(jit.Runner.ID)); rmErr == nil {
+			w.markRemoved(ctx, rn.Name)
+		}
+	}
+	if err != nil {
+		w.logger.Warn("failed to register a runner", "runner", rn.Name, "error", err)
+		return w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+			_, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{
+				EndReason: endRegistrationFailed, Error: agentapi.Sanitize(err.Error(), agentapi.MaxErrorBytes), Now: now, Revision: rev, Name: rn.Name,
+			})
+			return err
+		})
+	}
+
+	w.jit.put(rn.Name, jit.EncodedJITConfig, w.caCerts)
+	var stopAt *int64
+	if lt := w.cfg.MaxRunnerLifetime; lt != nil && *lt > 0 {
+		v := w.now().Add(time.Duration(*lt)).UnixMilli()
+		stopAt = &v
+	}
+	var started int64
+	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		var err error
+		started, err = q.MarkStarting(ctx, db.MarkStartingParams{GitHubRunnerID: int64(jit.Runner.ID), StopAt: stopAt, Revision: rev, Now: now, Name: rn.Name})
+		return err
+	}); err != nil {
+		w.jit.drop(rn.Name)
+		return err
+	}
+	if started == 0 {
+		// It moved on meanwhile (its server's agent restarted, say): the
+		// registration stays unknown, and is looked up and removed.
+		w.jit.drop(rn.Name)
+		return nil
+	}
+	w.changed(rn.ServerID)
+	return nil
+}
+
+// removeRegistration removes a runner from GitHub, treating one that's
+// gone already as removed.
+func (w *worker) removeRegistration(ctx context.Context, id int64) error {
+	if id == 0 {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+	defer cancel()
+	if err := w.gh.RemoveRunner(callCtx, id); err != nil && !gone(err) {
+		return err
+	}
+	return nil
+}
+
+func (w *worker) markRemoved(ctx context.Context, name string) {
+	if err := w.store.Tx(ctx, func(q *db.Queries) error {
+		_, err := q.MarkRegistrationRemoved(ctx, name)
+		return err
+	}); err != nil {
+		w.logger.Warn("failed to record a removed registration", "runner", name, "error", err)
+	}
+}
+
+// remove ends runners that may be running through GitHub first: only once
+// GitHub has removed the registration does the runner stop. One GitHub
+// refuses to remove has just taken a job, and stays.
+func (w *worker) remove(ctx context.Context, removals []removal) error {
+	var errs []error
+	for _, r := range removals {
+		if ctx.Err() != nil {
+			break
+		}
+		err := w.removeRegistration(ctx, r.runner.GitHubRunnerID)
+		if errors.Is(err, scaleset.JobStillRunningError) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to remove runner %s: %w", r.runner.Name, err))
+			continue
+		}
+		var n int64
+		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+			var err error
+			n, err = q.StopUnbusyRunner(ctx, db.StopUnbusyRunnerParams{EndReason: r.reason, Now: now, Revision: rev, Name: r.runner.Name})
+			return err
+		}); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if n > 0 {
+			w.jit.drop(r.runner.Name)
+			w.changed(r.runner.ServerID)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// cleanUp removes the registrations of runners whose microVM is gone,
+// looks up unknown ones, and terminates runners with nothing left.
+func (w *worker) cleanUp(ctx context.Context, runners []db.Runner) error {
+	var errs []error
+	due, err := w.store.Read.LookupsDue(ctx, w.now().UnixMilli())
+	if err != nil {
+		return err
+	}
+	for _, rn := range due {
+		if rn.ScaleSet != w.name || rn.Phase == "registering" || ctx.Err() != nil {
+			continue
+		}
+		errs = append(errs, w.lookUp(ctx, rn))
+	}
+	for _, rn := range runners {
+		if rn.Phase != agentapi.PhaseStopping || rn.VMGoneAt == nil || ctx.Err() != nil {
+			continue
+		}
+		if rn.Registration == "registered" {
+			if err := w.removeRegistration(ctx, rn.GitHubRunnerID); err != nil {
+				errs = append(errs, fmt.Errorf("failed to remove runner %s: %w", rn.Name, err))
+				continue
+			}
+			w.markRemoved(ctx, rn.Name)
+		}
+		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+			_, err := q.TerminateRunner(ctx, db.TerminateRunnerParams{Now: now, Revision: rev, Name: rn.Name})
+			return err
+		}); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		w.changed(rn.ServerID)
+	}
+	return errors.Join(errs...)
+}
+
+// lookUp looks an unknown registration up by name, now and after 1 and 10
+// minutes, and removes it if it's there. After that it's taken as gone:
+// nobody has its JIT config, and GitHub removes a JIT runner that never
+// runs a job by itself.
+func (w *worker) lookUp(ctx context.Context, rn db.Runner) error {
+	callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+	ref, err := w.gh.GetRunnerByName(callCtx, rn.Name)
+	cancel()
+	if err != nil && !gone(err) {
+		return fmt.Errorf("failed to look up runner %s: %w", rn.Name, err)
+	}
+	if err == nil && ref != nil {
+		if err := w.removeRegistration(ctx, int64(ref.ID)); err != nil {
+			return fmt.Errorf("failed to remove runner %s: %w", rn.Name, err)
+		}
+		w.markRemoved(ctx, rn.Name)
+		return nil
+	}
+	if rn.Lookups >= 2 {
+		w.markRemoved(ctx, rn.Name)
+		return nil
+	}
+	next := w.now().Add(time.Minute)
+	if rn.Lookups == 1 {
+		next = w.now().Add(9 * time.Minute)
+	}
+	at := next.UnixMilli()
+	return w.store.Tx(ctx, func(q *db.Queries) error {
+		return q.ScheduleLookup(ctx, db.ScheduleLookupParams{NextLookupAt: &at, Name: rn.Name})
+	})
+}
+
+// workerStatus is the summary the UI shows.
+type workerStatus struct {
+	Listening  bool             `json:"listening"`
+	ScaleSetID int              `json:"scaleSetID,omitempty"`
+	Desired    int              `json:"desired"`
+	Assigned   int              `json:"assignedJobs"`
+	Phases     map[string]int64 `json:"phases"`
+	Listener   string           `json:"listenerError,omitempty"`
+	LastError  string           `json:"lastError,omitempty"`
+}
+
+func (w *worker) saveStatus(ctx context.Context) {
+	counts, err := w.store.Read.CountRunnersByPhase(ctx)
+	if err != nil {
+		return
+	}
+	w.mu.Lock()
+	st := workerStatus{
+		Listening: w.sess != nil && w.stats != nil, ScaleSetID: w.scaleSetID, Phases: map[string]int64{},
+		Listener: w.listenErr, LastError: w.lastErr,
+	}
+	if w.stats != nil {
+		st.Assigned = w.stats.TotalAssignedJobs
+		st.Desired = min(w.cfg.MaxRunners, w.cfg.MinRunners+w.stats.TotalAssignedJobs)
+	}
+	w.mu.Unlock()
+	for _, c := range counts {
+		if c.ScaleSet == w.name {
+			st.Phases[c.Phase] = c.Runners
+		}
+	}
+	raw, _ := json.Marshal(st)
+	_ = w.store.Tx(ctx, func(q *db.Queries) error {
+		return q.SetScaleSetStatus(ctx, db.SetScaleSetStatusParams{Status: string(raw), Name: w.name})
+	})
+}

@@ -1,0 +1,567 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/actions/scaleset"
+	"github.com/google/uuid"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
+	"github.com/pipelineorbit/fc-scaleset/internal/pki"
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
+)
+
+// fakeGitHub is GitHub as a worker sees it.
+type fakeGitHub struct {
+	mu        sync.Mutex
+	scaleSets map[string]*scaleset.RunnerScaleSet
+	runners   map[string]int // name to ID
+	nextID    int
+	jitErr    error
+	removeErr map[int]error
+	removed   []int
+	lookups   []string
+	sess      *fakeSession
+}
+
+func newFakeGitHub() *fakeGitHub {
+	return &fakeGitHub{scaleSets: map[string]*scaleset.RunnerScaleSet{}, runners: map[string]int{}, nextID: 100, removeErr: map[int]error{}}
+}
+
+func (g *fakeGitHub) GetRunnerGroupByName(_ context.Context, name string) (*scaleset.RunnerGroup, error) {
+	return &scaleset.RunnerGroup{ID: 7, Name: name}, nil
+}
+
+func (g *fakeGitHub) GetRunnerScaleSet(_ context.Context, groupID int, name string) (*scaleset.RunnerScaleSet, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.scaleSets[name], nil
+}
+
+func (g *fakeGitHub) CreateRunnerScaleSet(_ context.Context, rs *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cp := *rs
+	cp.ID = 42
+	g.scaleSets[rs.Name] = &cp
+	return &cp, nil
+}
+
+func (g *fakeGitHub) UpdateRunnerScaleSet(_ context.Context, id int, rs *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cp := *rs
+	cp.ID = id
+	g.scaleSets[rs.Name] = &cp
+	return &cp, nil
+}
+
+func (g *fakeGitHub) GenerateJitRunnerConfig(_ context.Context, s *scaleset.RunnerScaleSetJitRunnerSetting, _ int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.jitErr != nil {
+		return nil, g.jitErr
+	}
+	g.nextID++
+	g.runners[s.Name] = g.nextID
+	return &scaleset.RunnerScaleSetJitRunnerConfig{Runner: &scaleset.RunnerReference{ID: g.nextID, Name: s.Name}, EncodedJITConfig: "fake-jit-" + s.Name}, nil
+}
+
+func (g *fakeGitHub) GetRunnerByName(_ context.Context, name string) (*scaleset.RunnerReference, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lookups = append(g.lookups, name)
+	if id, ok := g.runners[name]; ok {
+		return &scaleset.RunnerReference{ID: id, Name: name}, nil
+	}
+	return nil, nil
+}
+
+func (g *fakeGitHub) RemoveRunner(_ context.Context, id int64) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.removeErr[int(id)]; err != nil {
+		return err
+	}
+	g.removed = append(g.removed, int(id))
+	for name, rid := range g.runners {
+		if rid == int(id) {
+			delete(g.runners, name)
+		}
+	}
+	return nil
+}
+
+func (g *fakeGitHub) SetSystemInfo(scaleset.SystemInfo) {}
+
+func (g *fakeGitHub) openSession(context.Context, int, string) (session, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sess, nil
+}
+
+// fakeSession hands the listener the messages a test sends.
+type fakeSession struct {
+	stats    scaleset.RunnerScaleSetStatistic
+	messages chan *scaleset.RunnerScaleSetMessage
+	mu       sync.Mutex
+	acquired []int64
+	deleted  []int
+	closed   bool
+}
+
+func newFakeSession(assigned int) *fakeSession {
+	return &fakeSession{stats: scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: assigned}, messages: make(chan *scaleset.RunnerScaleSetMessage)}
+}
+
+func (s *fakeSession) GetMessage(ctx context.Context, _, _ int) (*scaleset.RunnerScaleSetMessage, error) {
+	select {
+	case m := <-s.messages:
+		return m, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *fakeSession) DeleteMessage(_ context.Context, id int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleted = append(s.deleted, id)
+	return nil
+}
+
+func (s *fakeSession) AcquireJobs(_ context.Context, ids []int64) ([]int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.acquired = append(s.acquired, ids...)
+	return ids, nil
+}
+
+func (s *fakeSession) Session() scaleset.RunnerScaleSetSession {
+	stats := s.stats
+	return scaleset.RunnerScaleSetSession{SessionID: uuid.New(), Statistics: &stats}
+}
+
+func (s *fakeSession) Close(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	return nil
+}
+
+// workerHarness is a worker on a temporary store, with the agent server it
+// shares the JIT cache and notifier with.
+type workerHarness struct {
+	*harness
+	gh  *fakeGitHub
+	w   *worker
+	now time.Time
+}
+
+func newWorkerHarness(t *testing.T, mutate func(*ScaleSetConfig)) *workerHarness {
+	h := &workerHarness{harness: newHarness(t), gh: newFakeGitHub(), now: time.Now()}
+	idle, lifetime := Duration(10*time.Minute), Duration(6*time.Hour)
+	cfg := ScaleSetConfig{
+		Name: "linux", URL: "https://github.com/acme", MaxRunners: 5,
+		RunnerShape: RunnerShape{Image: repo + ":latest", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, IdleTimeout: &idle, MaxRunnerLifetime: &lifetime},
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	raw, _ := json.Marshal(cfg)
+	h.tx(func(q *db.Queries, _ int64) error {
+		return q.UpsertScaleSet(context.Background(), db.UpsertScaleSetParams{Name: cfg.Name, Config: string(raw), Now: 1})
+	})
+	h.w = newWorker(cfg, h.gh, "ca-pem", workerDeps{
+		store: h.st, jit: h.srv.jit, notify: h.srv.notify, logger: slog.New(slog.DiscardHandler),
+		now: func() time.Time { return h.now }, version: "test", owner: "ctl",
+	})
+	return h
+}
+
+// live gives the worker a session with these statistics, as a running
+// listener would.
+func (h *workerHarness) live(assigned int) *fakeSession {
+	sess := newFakeSession(assigned)
+	h.w.mu.Lock()
+	h.w.sess, h.w.scaleSetID = sess, 42
+	h.w.stats = &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: assigned}
+	h.w.mu.Unlock()
+	return sess
+}
+
+func (h *workerHarness) reconcile() {
+	h.t.Helper()
+	if err := h.w.reconcile(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *workerHarness) phases() map[string]int {
+	h.t.Helper()
+	runners, err := h.st.Read.ListRunners(context.Background(), "linux")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	out := map[string]int{}
+	for _, rn := range runners {
+		out[rn.Phase]++
+	}
+	return out
+}
+
+// placeAs puts a pending runner of the scale set on a server, registering.
+func (h *workerHarness) registering(a agent, name string) {
+	h.t.Helper()
+	h.tx(func(q *db.Queries, rev int64) error {
+		if err := q.InsertRunner(context.Background(), db.InsertRunnerParams{Name: name, ScaleSet: "linux", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1}); err != nil {
+			return err
+		}
+		_, err := q.MarkRegistering(context.Background(), db.MarkRegisteringParams{ServerID: &a.id, ServerName: a.name, Image: repo + "@sha256:1", Now: 1, Revision: rev, Name: name})
+		return err
+	})
+}
+
+func TestWorkerSetsTheScaleSetUpOnGitHub(t *testing.T) {
+	h := newWorkerHarness(t, func(c *ScaleSetConfig) { c.Labels = []string{"fc", "linux"}; c.RunnerGroup = "firecracker" })
+	id, err := h.w.ensureScaleSet(context.Background())
+	if err != nil || id != 42 {
+		t.Fatalf("id %d, %v", id, err)
+	}
+	rs := h.gh.scaleSets["linux"]
+	if !rs.RunnerSetting.DisableUpdate || rs.RunnerGroupID != 7 || len(rs.Labels) != 2 || rs.Labels[1].Name != "linux" {
+		t.Fatalf("created %+v", rs)
+	}
+	row, _ := h.st.Read.GetScaleSet(context.Background(), "linux")
+	if row.GitHubID != 42 {
+		t.Fatalf("github_id %d", row.GitHubID)
+	}
+	// An existing one with self-updates on has them turned off.
+	rs.RunnerSetting.DisableUpdate = false
+	if _, err := h.w.ensureScaleSet(context.Background()); err != nil || !h.gh.scaleSets["linux"].RunnerSetting.DisableUpdate {
+		t.Fatalf("self-updates left on: %v", err)
+	}
+}
+
+func TestWorkerScalesUpAndDown(t *testing.T) {
+	h := newWorkerHarness(t, func(c *ScaleSetConfig) { c.MinRunners = 1 })
+	woke := 0
+	h.w.wakeScheduler = func() { woke++ }
+
+	// Without a live listener, nothing changes.
+	h.reconcile()
+	if len(h.phases()) != 0 {
+		t.Fatal("runners added without a listener")
+	}
+	h.live(3)
+	h.reconcile()
+	if p := h.phases(); p["pending"] != 4 || woke != 1 {
+		t.Fatalf("phases %v, scheduler woken %d times: want min 1 + 3 jobs", p, woke)
+	}
+	// Capped at maxRunners.
+	h.live(10)
+	h.reconcile()
+	if p := h.phases(); p["pending"] != 5 {
+		t.Fatalf("phases %v: want maxRunners", p)
+	}
+	h.live(0)
+	h.reconcile()
+	if p := h.phases(); p["pending"] != 1 {
+		t.Fatalf("phases %v: want the newest pending cancelled down to min", p)
+	}
+}
+
+func TestWorkerRemovesIdleRunnersThroughGitHub(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	for _, name := range []string{"fc-old", "fc-new", "fc-taken"} {
+		h.registering(a, name)
+	}
+	h.live(0)
+	h.reconcile() // registers all three
+	ctx := context.Background()
+	idleAt := map[string]time.Duration{"fc-old": 20 * time.Minute, "fc-new": time.Minute, "fc-taken": 30 * time.Minute}
+	for name, ago := range idleAt {
+		h.tx(func(q *db.Queries, rev int64) error {
+			_, err := q.MarkIdle(ctx, db.MarkIdleParams{Now: h.now.Add(-ago).UnixMilli(), Revision: rev, Name: name})
+			return err
+		})
+	}
+	// fc-taken was just given a job: GitHub refuses.
+	h.gh.removeErr[h.gh.runners["fc-taken"]] = fmt.Errorf("refused: %w", scaleset.JobStillRunningError)
+	h.reconcile()
+	if rn := h.runner("fc-old"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endScaledDown || rn.Registration != "removed" {
+		t.Fatalf("fc-old: %s %q %s", rn.Phase, rn.EndReason, rn.Registration)
+	}
+	if rn := h.runner("fc-taken"); rn.Phase != agentapi.PhaseIdle {
+		t.Fatalf("a runner GitHub refused to remove is %s", rn.Phase)
+	}
+	if rn := h.runner("fc-new"); rn.Phase != agentapi.PhaseIdle {
+		t.Fatalf("a runner idle for a minute was removed: %s", rn.Phase)
+	}
+}
+
+func TestWorkerRegistersPlacedRunners(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	// Not while the listener is down, though it set the scale set up.
+	h.w.mu.Lock()
+	h.w.scaleSetID = 42
+	h.w.mu.Unlock()
+	h.reconcile()
+	if rn := h.runner("fc-1"); rn.Phase != "registering" || rn.Registration != "none" {
+		t.Fatalf("registered without a listener: %s %s", rn.Phase, rn.Registration)
+	}
+	h.live(1)
+	h.reconcile()
+	rn := h.runner("fc-1")
+	if rn.Phase != agentapi.PhaseStarting || rn.Registration != "registered" || rn.GitHubRunnerID != int64(h.gh.runners["fc-1"]) || rn.NextLookupAt != nil {
+		t.Fatalf("after registering: %+v", rn)
+	}
+	if rn.StopAt == nil || *rn.StopAt != h.now.Add(6*time.Hour).UnixMilli() {
+		t.Fatalf("stop time %v", rn.StopAt)
+	}
+	if jit, ca := h.srv.jit.get("fc-1"); jit != "fake-jit-fc-1" || ca != "ca-pem" {
+		t.Fatalf("JIT cache: %q, %q", jit, ca)
+	}
+}
+
+func TestAFailedRegistrationIsLookedUpAndRemoved(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.live(1)
+	// The request reached GitHub, but its answer was lost.
+	h.gh.jitErr = context.DeadlineExceeded
+	h.gh.runners["fc-1"] = 555
+	h.reconcile()
+	rn := h.runner("fc-1")
+	if rn.Phase != agentapi.PhaseStopping || rn.EndReason != endRegistrationFailed || rn.Registration != "unknown" || rn.VMGoneAt == nil {
+		t.Fatalf("after a failed request: %s %q %s", rn.Phase, rn.EndReason, rn.Registration)
+	}
+	// Looked up a minute later, found, and removed.
+	h.now = h.now.Add(time.Minute)
+	h.reconcile()
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseTerminated || rn.Registration != "removed" || !slices.Contains(h.gh.removed, 555) {
+		t.Fatalf("after the lookup: %s %s, removed %v", rn.Phase, rn.Registration, h.gh.removed)
+	}
+}
+
+func TestAnUnknownRegistrationThatNeverAppearsIsGivenUp(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.gh.jitErr = errors.New("502")
+	h.reconcile()
+	for _, after := range []time.Duration{time.Minute, time.Minute, 9 * time.Minute} {
+		if rn := h.runner("fc-1"); rn.Phase == agentapi.PhaseTerminated {
+			t.Fatal("given up before three lookups")
+		}
+		h.now = h.now.Add(after)
+		h.reconcile()
+	}
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseTerminated || len(h.gh.lookups) != 3 {
+		t.Fatalf("%s after %d lookups", rn.Phase, len(h.gh.lookups))
+	}
+}
+
+func TestWorkerRecordsJobMessages(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	for _, name := range []string{"fc-1", "fc-2"} {
+		h.registering(a, name)
+	}
+	sess := h.live(2)
+	h.reconcile()
+	base := func(id int64) scaleset.JobMessageBase {
+		return scaleset.JobMessageBase{RunnerRequestID: id, OwnerName: "acme", RepositoryName: "app", WorkflowRunID: 9, JobDisplayName: "build", QueueTime: h.now}
+	}
+	msg := &scaleset.RunnerScaleSetMessage{
+		MessageID:            1,
+		Statistics:           &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 3},
+		JobAvailableMessages: []*scaleset.JobAvailable{{JobMessageBase: base(3)}},
+		JobStartedMessages:   []*scaleset.JobStarted{{RunnerName: "fc-1", JobMessageBase: base(1)}},
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "fc-2", Result: "succeeded", JobMessageBase: base(2)}},
+	}
+	for range 2 { // a redelivery changes nothing
+		if err := h.w.Scale(context.Background(), msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseBusy {
+		t.Fatalf("fc-1 is %s after JobStarted", rn.Phase)
+	}
+	rn := h.runner("fc-2")
+	if rn.Phase != agentapi.PhaseStopping || rn.Registration != "removed" || rn.EndReason != endCompleted || rn.Desired != agentapi.DesiredRunning || *rn.StopAt > h.now.Add(completedGrace).UnixMilli() {
+		t.Fatalf("fc-2 after JobCompleted: %+v", rn)
+	}
+	if h.srv.jit.size() != 0 {
+		t.Fatal("JIT configs were kept for runners past starting")
+	}
+	if !slices.Equal(sess.acquired, []int64{3, 3}) {
+		t.Fatalf("acquired %v", sess.acquired)
+	}
+	job, err := h.st.Read.GetJob(context.Background(), db.GetJobParams{ScaleSet: "linux", RunnerRequestID: 2})
+	if err != nil || job.Result != "succeeded" || job.RunnerName != "fc-2" || job.Repository != "acme/app" || job.RunURL != "https://github.com/acme/app/actions/runs/9" {
+		t.Fatalf("job: %+v, %v", job, err)
+	}
+	if !h.w.listening() || h.w.stats.TotalAssignedJobs != 3 {
+		t.Fatal("the message's statistics weren't kept")
+	}
+}
+
+func TestAJobMessageSettlesAnExit(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.reconcile()
+	r.send(vm("fc-1", agentapi.VMExited))
+	if rn := h.runner("fc-1"); rn.EndReason != endExited {
+		t.Fatalf("ended %q", rn.EndReason)
+	}
+	// A short job's JobCompleted after its guest exited.
+	h.srv.now = func() time.Time { return h.now }
+	if err := h.w.Scale(context.Background(), &scaleset.RunnerScaleSetMessage{
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "fc-1", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 1}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rn := h.runner("fc-1"); rn.EndReason != endCompleted {
+		t.Fatalf("ended %q after its job message", rn.EndReason)
+	}
+}
+
+func TestWorkerCleansUpAndTimesOut(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	for _, name := range []string{"fc-exited", "fc-slow"} {
+		h.registering(a, name)
+	}
+	h.live(2)
+	h.reconcile()
+	// fc-exited's microVM is gone with its registration still on GitHub.
+	r.send(vm("fc-exited", agentapi.VMExited), vm("fc-slow", agentapi.VMBooting))
+	exitedID := h.gh.runners["fc-exited"]
+	h.reconcile()
+	if rn := h.runner("fc-exited"); rn.Phase != agentapi.PhaseTerminated || !slices.Contains(h.gh.removed, exitedID) {
+		t.Fatalf("fc-exited: %s, removed %v", rn.Phase, h.gh.removed)
+	}
+	// fc-slow never listened: after 5 minutes it's removed, GitHub first.
+	h.now = h.now.Add(bootTimeout)
+	h.reconcile()
+	if rn := h.runner("fc-slow"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endBootTimeout || rn.Desired != agentapi.DesiredStopped {
+		t.Fatalf("fc-slow: %s %q", rn.Phase, rn.EndReason)
+	}
+}
+
+func TestWorkerEndsRequestsTheControllerStoppedMidway(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.tx(func(q *db.Queries, _ int64) error {
+		_, err := q.MarkRegistrationRequested(context.Background(), db.MarkRegistrationRequestedParams{NextLookupAt: h.now.UnixMilli(), Name: "fc-1"})
+		return err
+	})
+	if err := h.w.recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endInterrupted || rn.Registration != "unknown" {
+		t.Fatalf("after recovering: %s %q %s", rn.Phase, rn.EndReason, rn.Registration)
+	}
+}
+
+func TestWorkerListens(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.gh.sess = newFakeSession(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.w.listenOnce(ctx) }()
+	h.gh.sess.messages <- &scaleset.RunnerScaleSetMessage{MessageID: 5, Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 4}}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		h.gh.sess.mu.Lock()
+		deleted := slices.Contains(h.gh.sess.deleted, 5)
+		h.gh.sess.mu.Unlock()
+		if deleted {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !h.w.listening() {
+		t.Fatal("not listening while the session is open")
+	}
+	h.w.mu.Lock()
+	assigned := h.w.stats.TotalAssignedJobs
+	h.w.mu.Unlock()
+	if assigned != 4 {
+		t.Fatalf("statistics %d, want the message's", assigned)
+	}
+	cancel()
+	<-done
+	if h.w.listening() || !h.gh.sess.closed {
+		t.Fatal("still listening, or the session wasn't closed, after the listener stopped")
+	}
+}
+
+func TestNewGitHubClient(t *testing.T) {
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("ghp_notarealtoken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ca, err := pki.NewCA("ghes CA", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caFile := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(caFile, ca.CertPEM(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.DiscardHandler)
+	_, caCerts, err := newGitHubClient(GitHubConfig{Name: "ghes", TokenFile: token, CAFile: caFile}, "https://ghes.example.com/acme", "test", logger)
+	if err != nil || caCerts != string(ca.CertPEM()) {
+		t.Fatalf("caCerts %q, %v", caCerts, err)
+	}
+	_, _, err = newGitHubClient(GitHubConfig{Name: "ghes", TokenFile: filepath.Join(dir, "/ghp_secret")}, "https://github.com/acme", "test", logger)
+	if err == nil || strings.Contains(err.Error(), "ghp_secret") {
+		t.Fatalf("a missing token file: %v", err)
+	}
+}
+
+func TestWorkerEndsAnIdleRunnerKeptPastItsStopTime(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.reconcile()
+	h.tx(func(q *db.Queries, rev int64) error {
+		_, err := q.MarkIdle(context.Background(), db.MarkIdleParams{Now: h.now.UnixMilli(), Revision: rev, Name: "fc-1"})
+		return err
+	})
+	h.now = h.now.Add(6*time.Hour + overrunGrace - time.Second)
+	h.reconcile()
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseIdle {
+		t.Fatalf("ended %s before the grace ran out", rn.Phase)
+	}
+	h.now = h.now.Add(time.Second)
+	h.reconcile()
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endLifetime {
+		t.Fatalf("%s %q", rn.Phase, rn.EndReason)
+	}
+}
