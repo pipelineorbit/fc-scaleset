@@ -350,3 +350,51 @@ func TestPullSetsModesWhateverTheUmask(t *testing.T) {
 		assert.Equal(t, want, info.Mode().Perm(), path)
 	}
 }
+
+func TestConcurrentPreparesOfTheSameSize(t *testing.T) {
+	dir := t.TempDir()
+	rootfs := filepath.Join(dir, RootfsFile)
+	require.NoError(t, os.WriteFile(rootfs, make([]byte, 4096), 0o644))
+	var mu sync.Mutex
+	temps := map[string]bool{}
+	arrived := make(chan struct{}, 2)
+	both := make(chan struct{})
+	s := &Store{Dir: filepath.Join(dir, "store"), Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name != "cp" {
+			return nil, nil
+		}
+		dst := args[len(args)-1]
+		mu.Lock()
+		temps[dst] = true
+		mu.Unlock()
+		// Both preparations are in cp at once.
+		arrived <- struct{}{}
+		<-both
+		return nil, os.WriteFile(dst, make([]byte, 4096), 0o600)
+	}}
+	go func() { <-arrived; <-arrived; close(both) }()
+	img := &Image{Key: "sha256-abc", Rootfs: rootfs}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			path, err := s.Prepare(context.Background(), img, 1<<30)
+			assert.NoError(t, err)
+			assert.Equal(t, filepath.Join(s.Dir, "sha256-abc", "rootfs-1073741824.ext4"), path)
+		})
+	}
+	wg.Wait()
+	assert.Len(t, temps, 2, "each in a file of its own")
+	entries, err := os.ReadDir(filepath.Join(s.Dir, "sha256-abc"))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "no temporary files left")
+}
+
+func TestExecAsSwitchesUser(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root")
+	}
+	nobody := &syscall.Credential{Uid: 65534, Gid: 65534}
+	out, err := execAs(context.Background(), nobody, "sh", "-c", "id -u; id -g; id -G")
+	require.NoError(t, err)
+	assert.Equal(t, "65534\n65534\n65534\n", string(out), "the user, its group, and no supplementary groups")
+}
