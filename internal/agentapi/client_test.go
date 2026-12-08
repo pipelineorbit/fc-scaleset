@@ -268,6 +268,15 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
+func TestValidateServerName(t *testing.T) {
+	for _, ok := range []string{"a", "fsn1-04", "uropa", "node.fsn1", strings.Repeat("a", 63)} {
+		assert.NoError(t, ValidateServerName(ok), ok)
+	}
+	for _, bad := range []string{"", "-a", "a-", ".a", "a.", "Uropa", "a_b", "a b", "a/b", strings.Repeat("a", 64)} {
+		assert.Error(t, ValidateServerName(bad), bad)
+	}
+}
+
 func TestJoinToken(t *testing.T) {
 	ca, err := pki.NewCA("ca", now, time.Hour)
 	require.NoError(t, err)

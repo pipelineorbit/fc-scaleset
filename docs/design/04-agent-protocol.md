@@ -111,13 +111,15 @@ Joining can be retried safely. If the answer is lost, or the agent crashes
 before saving it, it asks again with the same join token and token hash and
 gets the same server back, even when that used up the join token's last use,
 until the join token expires or is deleted. Any other combination can't
-recover it. The controller never has a secret it could leak or would need to
+recover it, so an agent whose join token file now holds a different token
+makes a new server token for it. The controller never has a secret it could leak or would need to
 send twice: it keeps only hashes.
 
 Once its server ID is saved, the agent deletes the join token file, since it
 won't need it again, and warns in its log if it can't.
 
-Server names are unique. Joining with the name of a server that exists fails,
+Server names are unique, and are 1 to 63 lowercase letters, digits, dots
+and hyphens, starting and ending with a letter or digit. Joining with the name of a server that exists fails,
 even a lost one: a lost server may only be cut off from the controller, still
 running jobs, and taking over its name would revoke it. To reuse a name,
 delete the old server first (`ctl server delete`). A new server always gets a
