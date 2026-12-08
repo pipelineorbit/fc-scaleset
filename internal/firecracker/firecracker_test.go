@@ -3,6 +3,7 @@ package firecracker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -113,6 +114,95 @@ func TestConfigure(t *testing.T) {
 	assert.Equal(t, map[string]any{"version": "V2", "network_interfaces": []any{"eth0"}}, body("/mmds/config"))
 	assert.Equal(t, map[string]any{"runner": map[string]any{"jitconfig": "secret"}}, body("/mmds"))
 	assert.Equal(t, map[string]any{"action_type": "InstanceStart"}, body("/actions"))
+}
+
+func TestASpecOverridesTheConfig(t *testing.T) {
+	api := &fakeAPI{}
+	socket := startFakeAPI(t, api)
+	l := NewLauncher(Config{VCPUs: 2, MemoryMiB: 4096, ExtraBootArgs: "quiet", DNS: []netip.Addr{netip.MustParseAddr("1.1.1.1")}})
+	spec := testSpec(t)
+	spec.VCPUs, spec.MemoryMiB, spec.ExtraBootArgs = 8, 32768, "systemd.unified_cgroup_hierarchy=1"
+
+	require.NoError(t, l.configure(context.Background(), NewClient(socket), spec))
+	for _, r := range api.requests {
+		switch r.Path {
+		case "/machine-config":
+			assert.Equal(t, map[string]any{"vcpu_count": 8.0, "mem_size_mib": 32768.0, "smt": false}, r.Body)
+		case "/boot-source":
+			assert.True(t, strings.HasSuffix(r.Body["boot_args"].(string), ":1.1.1.1 systemd.unified_cgroup_hierarchy=1"), r.Body["boot_args"])
+		}
+	}
+}
+
+func TestStartRefusesABinaryWithAnotherName(t *testing.T) {
+	l := NewLauncher(Config{FirecrackerBin: "/usr/local/bin/firecracker", JailerBin: "/usr/local/bin/jailer"})
+	spec := testSpec(t)
+	spec.FirecrackerBin = "/opt/fc/firecracker-v1.18.0"
+	_, err := l.Start(context.Background(), spec)
+	assert.ErrorContains(t, err, "must be named firecracker")
+
+	// With no binary in the Config, the name is still firecracker.
+	bare := NewLauncher(Config{})
+	assert.Equal(t, "firecracker", bare.execName())
+	_, err = bare.Start(context.Background(), spec)
+	assert.ErrorContains(t, err, "must be named firecracker")
+}
+
+func TestJailerCommandUsesTheSpecsBinaries(t *testing.T) {
+	cfg := Config{FirecrackerBin: "/usr/local/bin/firecracker", JailerBin: "/usr/local/bin/jailer", ChrootBase: "/srv/jail"}
+	spec := testSpec(t)
+	for name, tc := range map[string]struct {
+		cfg                 Config
+		firecracker, jailer string
+		want                [2]string
+	}{
+		"the Config's":     {cfg: cfg, want: [2]string{"/usr/local/bin/jailer", "/usr/local/bin/firecracker"}},
+		"the Spec's":       {cfg: cfg, firecracker: "/var/lib/fcs/bin/firecracker-1.18.0/firecracker", jailer: "/var/lib/fcs/bin/firecracker-1.18.0/jailer", want: [2]string{"/var/lib/fcs/bin/firecracker-1.18.0/jailer", "/var/lib/fcs/bin/firecracker-1.18.0/firecracker"}},
+		"an empty Config":  {firecracker: "/opt/fc/firecracker", jailer: "/opt/fc/jailer", want: [2]string{"/opt/fc/jailer", "/opt/fc/firecracker"}},
+		"one of each kind": {cfg: cfg, jailer: "/opt/fc/jailer", want: [2]string{"/opt/fc/jailer", "/usr/local/bin/firecracker"}},
+	} {
+		s := spec
+		s.FirecrackerBin, s.JailerBin = tc.firecracker, tc.jailer
+		cmd := NewLauncher(tc.cfg).jailerCommand(s, 10003)
+		assert.Equal(t, tc.want[0], cmd.Path, name)
+		args := strings.Join(cmd.Args, " ")
+		assert.Contains(t, args, "--exec-file "+tc.want[1]+" ", name)
+		assert.Contains(t, args, "--id fc-1234abcd --exec-file", name)
+		assert.Contains(t, args, "--uid 10003 --gid 10003", name)
+	}
+}
+
+func TestTailBuffer(t *testing.T) {
+	tb := &tailBuffer{max: 8}
+	for _, s := range []string{"abc", "defg", "hij"} {
+		n, err := tb.Write([]byte(s))
+		require.NoError(t, err)
+		assert.Equal(t, len(s), n)
+	}
+	assert.Equal(t, "cdefghij", tb.String())
+	_, _ = tb.Write([]byte("0123456789"))
+	assert.Equal(t, "23456789", tb.String())
+}
+
+func TestStartErrorKeepsTheTailOutOfItsMessage(t *testing.T) {
+	err := error(&StartError{Err: errors.New("firecracker exited before its API socket appeared"), tail: "panic: no rootfs"})
+	assert.Equal(t, "firecracker exited before its API socket appeared", err.Error())
+	var withTail interface{ ConsoleTail() string }
+	require.ErrorAs(t, err, &withTail)
+	assert.Equal(t, "panic: no rootfs", withTail.ConsoleTail())
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("broken") }
+
+func TestAFailingConsoleStopsNothing(t *testing.T) {
+	tb := &tailBuffer{max: 64}
+	w := io.MultiWriter(ignoreErrors{failingWriter{}}, tb)
+	n, err := w.Write([]byte("still here"))
+	require.NoError(t, err)
+	assert.Equal(t, 10, n)
+	assert.Equal(t, "still here", tb.String())
 }
 
 func TestConfigureStopsAtFirstError(t *testing.T) {
