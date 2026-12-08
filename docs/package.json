@@ -1,0 +1,21 @@
+{
+  "name": "fc-scaleset-docs",
+  "private": true,
+  "type": "module",
+  "description": "The fc-scaleset documentation site (VitePress) and its hand-drawn diagrams.",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview",
+    "diagrams": "node diagrams/src/build.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "opentype.js": "2.0.0",
+    "roughjs": "4.6.6",
+    "subset-font": "2.9.0",
+    "vitepress": "1.6.4"
+  }
+}

@@ -9,10 +9,10 @@ draws `../<name>.svg`.
 Edit `diagrams/<name>.mjs`, then rebuild (Node 20 or newer):
 
 ```sh
-cd docs/diagrams/src
+cd docs
 npm ci
-npm run build              # every diagram
-node build.mjs agent       # only agent.svg
+npm run diagrams                    # every diagram
+node diagrams/src/build.mjs agent   # only agent.svg
 ```
 
 The build fails when text doesn't fit the shape it's in. Commit the `.mjs`
