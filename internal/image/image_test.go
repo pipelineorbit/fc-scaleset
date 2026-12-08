@@ -330,3 +330,23 @@ func TestExecAsPassesNoEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "PATH=/usr/sbin:/usr/bin:/sbin:/bin\nLC_ALL=C\n", string(out))
 }
+
+func TestPullSetsModesWhateverTheUmask(t *testing.T) {
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	s := &Store{Dir: filepath.Join(t.TempDir(), "images"), User: &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}}
+	img, err := s.Pull(context.Background(), pushArtifact(t, validArtifact(t)), "x", "latest")
+	require.NoError(t, err)
+	// The unprivileged preparer has to reach and read them.
+	for path, want := range map[string]os.FileMode{
+		s.Dir:                    0o755,
+		filepath.Dir(img.Rootfs): 0o755,
+		img.Rootfs:               0o644,
+		img.Kernel:               0o644,
+		filepath.Join(filepath.Dir(img.Rootfs), InfoFile): 0o644,
+	} {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, want, info.Mode().Perm(), path)
+	}
+}

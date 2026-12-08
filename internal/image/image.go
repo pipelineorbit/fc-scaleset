@@ -88,6 +88,18 @@ type Store struct {
 // preparationEnv is the whole environment of commands run as Store.User.
 var preparationEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
 
+// mkdirStore creates the store's directory. With a User, the mode is set
+// whatever the umask, since the user has to reach the images in it.
+func (s *Store) mkdirStore() error {
+	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+		return err
+	}
+	if s.User != nil {
+		return os.Chmod(s.Dir, 0o755)
+	}
+	return nil
+}
+
 // execAs runs a command as user, as network.ExecRunner does as root.
 func execAs(ctx context.Context, user *syscall.Credential, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -289,7 +301,7 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 		return img, nil
 	}
 
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+	if err := s.mkdirStore(); err != nil {
 		return nil, err
 	}
 	tmp, err := os.MkdirTemp(s.Dir, ".pull-")
@@ -316,6 +328,12 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 			return nil, fmt.Errorf("image info: %w", err)
 		}
 		if err := os.WriteFile(filepath.Join(tmp, InfoFile), info, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	// Explicit modes, whatever the umask: Store.User reads these files.
+	for _, name := range []string{KernelFile, RootfsFile, InfoFile} {
+		if err := os.Chmod(filepath.Join(tmp, name), 0o644); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
 	}
