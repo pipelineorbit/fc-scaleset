@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
+	"github.com/pipelineorbit/fc-scaleset/internal/network"
 )
 
 // NetworkRules is what the guests' nftables table is made from.
@@ -115,6 +117,10 @@ func (r NetworkRules) Render() (string, error) {
 	if err := validInterfaceName(r.Uplink); err != nil {
 		return "", err
 	}
+	// The rules treat every interface named <tapPrefix>* as a guest's.
+	if strings.HasPrefix(r.Uplink, r.TapPrefix) {
+		return "", fmt.Errorf("the uplink %s starts with the tap prefix %q, so the rules would treat it as a guest's: set network.tapPrefix", r.Uplink, r.TapPrefix)
+	}
 	if !r.Subnet.IsValid() || !r.Subnet.Addr().Is4() {
 		return "", errors.New("the guests' subnet isn't an IPv4 prefix")
 	}
@@ -169,6 +175,18 @@ func isBlocked(a netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// checkTapPrefix refuses a host interface, other than a guest's tap, whose
+// name starts with the tap prefix: the rules would treat its traffic as a
+// guest's, which could cut the host off.
+func checkTapPrefix(prefix string, interfaces []string) error {
+	for _, name := range interfaces {
+		if strings.HasPrefix(name, prefix) && !network.IsSlotTap(prefix, name) {
+			return fmt.Errorf("the interface %s starts with the tap prefix %q, so the rules would treat it as a guest's: set network.tapPrefix", name, prefix)
+		}
+	}
+	return nil
 }
 
 // validInterfaceName accepts the names nftables and iptables rules can
@@ -267,6 +285,17 @@ func (c *Config) controllerAddrs(ctx context.Context, resolver Resolver) ([]neti
 func ApplyNetworkRules(ctx context.Context, r NetworkRules) error {
 	script, err := r.Render()
 	if err != nil {
+		return err
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return err
+	}
+	names := make([]string, len(ifaces))
+	for i, iface := range ifaces {
+		names[i] = iface.Name
+	}
+	if err := checkTapPrefix(r.TapPrefix, names); err != nil {
 		return err
 	}
 	// The rules first: if they fail, forwarding is never turned on without

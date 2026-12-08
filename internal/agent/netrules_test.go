@@ -92,6 +92,17 @@ func TestNetworkRulesRefuseOddInterfaceNames(t *testing.T) {
 	}
 }
 
+func TestTheTapPrefixMustNotMatchHostInterfaces(t *testing.T) {
+	r := testRules(t)
+	r.TapPrefix, r.Uplink = "e", "eth0"
+	_, err := r.Render()
+	assert.ErrorContains(t, err, "the uplink eth0 starts with the tap prefix")
+
+	assert.NoError(t, checkTapPrefix("fcs", []string{"lo", "enp34s0", "docker0", "fcs0", "fcs17"}))
+	assert.ErrorContains(t, checkTapPrefix("fcs", []string{"enp34s0", "fcs0", "fcsvlan"}), "the interface fcsvlan starts with")
+	assert.ErrorContains(t, checkTapPrefix("en", []string{"enp34s0"}), "enp34s0")
+}
+
 func TestDefaultRouteInterface(t *testing.T) {
 	routes := `Iface	Destination	Gateway 	Flags	RefCnt	Use	Metric	Mask		MTU	Window	IRTT
 enp34s0	0031E941	00000000	0001	0	0	0	C0FFFFFF	0	0	0
