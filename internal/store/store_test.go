@@ -49,7 +49,7 @@ func TestOpenRestrictsFiles(t *testing.T) {
 
 	// Reopening restricts files left with a wider mode, as after a restore.
 	require.NoError(t, s.Close())
-	for _, name := range []string{DatabaseFile, DatabaseFile + "-wal", DatabaseFile + "-shm"} {
+	for _, name := range files {
 		path := filepath.Join(dir, name)
 		if _, err := os.Stat(path); err != nil {
 			require.NoError(t, os.WriteFile(path, nil, 0o644))
