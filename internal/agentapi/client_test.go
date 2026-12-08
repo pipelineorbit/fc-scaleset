@@ -196,6 +196,22 @@ func TestPEMPool(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestClientRefusesMalformedAnswers(t *testing.T) {
+	for name, body := range map[string]string{
+		"trailing data": `{"revision":1}{"revision":2}`,
+		"cut short":     `{"revision":1,"runners":[`,
+		"not JSON":      `<html>`,
+	} {
+		srv, ca := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}), nil)
+		c := newClient(t, srv.URL, ca.Cert.Raw)
+		_, _, err := c.WithIdentity("t", Run{Number: 1, ID: "a"}).Assignments(context.Background(), 0, time.Second)
+		require.Error(t, err, name)
+		assert.True(t, Retryable(err), name)
+	}
+}
+
 func TestNewClientRefusesPlainHTTP(t *testing.T) {
 	for _, u := range []string{"http://ctl:8443", "ctl:8443", "https://user:hunter2@ctl:8443", "https://ctl:8443?x=1", "https://user:hunter2@[::1"} {
 		_, err := NewClient(u, nil)

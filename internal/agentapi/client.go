@@ -159,8 +159,16 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return controller, readError(resp)
 	}
-	dec := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes))
-	if err := dec.Decode(out); err != nil {
+	// The whole body, so an answer cut short or followed by anything else
+	// is an error to retry, not a success.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return controller, fmt.Errorf("failed to read the controller's answer to %s: %w", path, err)
+	}
+	if len(raw) > maxResponseBytes {
+		return controller, fmt.Errorf("the controller's answer to %s is larger than %d bytes", path, maxResponseBytes)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
 		return controller, fmt.Errorf("failed to read the controller's answer to %s: %w", path, err)
 	}
 	return controller, nil
