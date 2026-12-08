@@ -126,3 +126,12 @@ func TestParseDuration(t *testing.T) {
 		assert.Error(t, err, bad)
 	}
 }
+
+func TestParseDurationRefusesOverflow(t *testing.T) {
+	if _, err := ParseDuration("106752d"); err == nil {
+		t.Error("106752d overflows time.Duration but was accepted")
+	}
+	if d, err := ParseDuration("106751d"); err != nil || d <= 0 {
+		t.Errorf("106751d: %v, %v", d, err)
+	}
+}

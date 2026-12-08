@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,6 +132,15 @@ func (h *harness) connect(a agent, run agentapi.Run) *agentapi.Client {
 // config.
 func (h *harness) place(a agent, name string, stopAt *int64) {
 	h.t.Helper()
+	h.placeOnly(a, name, stopAt, true)
+	h.srv.jit.put(name, "jit-"+name, "ca-certs")
+	h.srv.notify.changed(a.id)
+}
+
+// placeOnly puts a runner on a server as far as registering, and on to
+// starting if start is set.
+func (h *harness) placeOnly(a agent, name string, stopAt *int64, start bool) {
+	h.t.Helper()
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
 	if err := h.st.Tx(ctx, func(q *db.Queries) error {
@@ -144,13 +154,48 @@ func (h *harness) place(a agent, name string, stopAt *int64) {
 		if _, err := q.MarkRegistering(ctx, db.MarkRegisteringParams{ServerID: &a.id, ServerName: a.name, Image: "img@sha256:1", Now: now, Revision: rev, Name: name}); err != nil {
 			return err
 		}
+		if !start {
+			return nil
+		}
 		_, err = q.MarkStarting(ctx, db.MarkStartingParams{GitHubRunnerID: 7, StopAt: stopAt, Revision: rev, Now: now, Name: name})
 		return err
 	}); err != nil {
 		h.t.Fatal(err)
 	}
-	h.srv.jit.put(name, "jit-"+name, "ca-certs")
-	h.srv.notify.changed(a.id)
+}
+
+// between runs fn once, the next time a request is about to take a
+// server's apply lock: after it was authenticated, before it acts.
+func (h *harness) between(fn func()) {
+	var done atomic.Bool
+	h.srv.beforeLock = func(string) {
+		if done.CompareAndSwap(false, true) {
+			fn()
+		}
+	}
+}
+
+// commitRun records a run as if its connect had just committed.
+func (h *harness) commitRun(a agent, run agentapi.Run) {
+	h.t.Helper()
+	ctx := context.Background()
+	if err := h.st.Tx(ctx, func(q *db.Queries) error {
+		_, err := q.ConnectServer(ctx, db.ConnectServerParams{RunNumber: run.Number, RunID: run.ID, Now: time.Now().UnixMilli(), ID: a.id})
+		return err
+	}); err != nil {
+		h.t.Error(err)
+	}
+}
+
+func (h *harness) facts(a agent) serverFacts {
+	h.t.Helper()
+	server, err := h.st.Read.GetServer(context.Background(), a.id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var facts serverFacts
+	_ = json.Unmarshal([]byte(server.Facts), &facts)
+	return facts
 }
 
 func (h *harness) runner(name string) db.Runner {
@@ -310,6 +355,82 @@ func TestConnectFromANewRunStopsTheOldRunsRunners(t *testing.T) {
 	}
 }
 
+func TestConnectFromANewRunStopsRegisteringRunners(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("fsn1-01")
+	h.connect(a, run1)
+	h.placeOnly(a, "fc-1", nil, false)
+
+	h.connect(a, agentapi.Run{Number: 2, ID: "bbbb"})
+	rn := h.runner("fc-1")
+	if rn.Phase != agentapi.PhaseStopping || rn.EndReason != "agent-restarted" || rn.VMGoneAt == nil {
+		t.Fatalf("a registering runner survived the restart: %s, ended %q", rn.Phase, rn.EndReason)
+	}
+}
+
+func TestConcurrentConnectsFromOneRun(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	h.connect(a, run1)
+	run2 := agentapi.Run{Number: 2, ID: "bbbb"}
+	// Both are authenticated against run 1; the other commits first.
+	h.between(func() {
+		if _, _, err := h.as(a, run2).Connect(ctx, agentapi.ConnectRequest{}); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, _, err := h.as(a, run2).Connect(ctx, agentapi.ConnectRequest{}); err != nil {
+		t.Fatalf("a concurrent retry of the same run was refused: %v", err)
+	}
+}
+
+func TestWorkFromAReplacedRunIsRefused(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	c1 := h.connect(a, run1)
+	h.place(a, "fc-1", nil)
+
+	// Authenticated as run 1, then run 2 connects before it acts.
+	run2 := agentapi.Run{Number: 2, ID: "bbbb"}
+	h.between(func() { h.commitRun(a, run2) })
+	_, _, err := c1.Status(ctx, agentapi.Status{Seq: 1, Host: hostJSON(t, 8), Images: json.RawMessage(`[]`)})
+	wantCode(t, err, agentapi.CodeRunSuperseded)
+	if facts := h.facts(a); facts.CPUs != 0 {
+		t.Fatal("a replaced run's report was applied")
+	}
+
+	c2 := h.as(a, run2)
+	h.between(func() { h.commitRun(a, agentapi.Run{Number: 3, ID: "cccc"}) })
+	got, _, err := c2.Assignments(ctx, 0, 0)
+	wantCode(t, err, agentapi.CodeRunSuperseded)
+	if len(got.Runners) != 0 {
+		t.Fatal("a replaced run was sent assignments")
+	}
+}
+
+func TestReportsAreAppliedInOrder(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	c := h.connect(a, run1)
+	images := json.RawMessage(`[]`)
+
+	// Report 5 is overtaken by report 6 while it waits to be applied.
+	h.between(func() {
+		if _, _, err := c.Status(ctx, agentapi.Status{Seq: 6, Host: hostJSON(t, 16), Images: images}); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, _, err := c.Status(ctx, agentapi.Status{Seq: 5, Host: hostJSON(t, 8), Images: images}); err != nil {
+		t.Fatal(err)
+	}
+	if facts := h.facts(a); facts.CPUs != 16 {
+		t.Fatalf("the older report overwrote the newer: %d CPUs", facts.CPUs)
+	}
+}
+
 func TestAssignments(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
@@ -402,8 +523,8 @@ func (h *harness) waitPolling(serverID string) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		h.srv.mu.Lock()
-		l := h.srv.leases[serverID]
-		polling := l != nil && l.poll != nil
+		st := h.srv.servers[serverID]
+		polling := st != nil && st.poll != nil
 		h.srv.mu.Unlock()
 		if polling {
 			// Past registering; give it a moment to reach the wait.
@@ -458,6 +579,28 @@ func TestANewPollEndsThePrevious(t *testing.T) {
 	h.srv.shutdown()
 	if r := waitFor(t, second); r.err != nil {
 		t.Fatalf("shutdown: %v", r.err)
+	}
+}
+
+func TestAnImageChangeWakesPollsWithTheNewImages(t *testing.T) {
+	h := newHarness(t)
+	var ref atomic.Pointer[string]
+	old, updated := "img@sha256:1", "img@sha256:2"
+	ref.Store(&old)
+	h.srv.images = func(db.Server) []agentapi.ImageSpec {
+		return []agentapi.ImageSpec{{Reference: *ref.Load(), DiskGiB: []int{20}}}
+	}
+	a := h.join("fsn1-01")
+	c := h.connect(a, run1)
+	rev, _ := h.st.Read.CurrentRevision(context.Background())
+
+	ch := poll(c, rev, 30*time.Second)
+	h.waitPolling(a.id)
+	ref.Store(&updated)
+	h.srv.notify.changedAll()
+	r := waitFor(t, ch)
+	if r.err != nil || len(r.a.Images) != 1 || r.a.Images[0].Reference != updated {
+		t.Fatalf("woken poll: %+v, %v", r.a, r.err)
 	}
 }
 

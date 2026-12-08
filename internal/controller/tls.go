@@ -111,43 +111,51 @@ func (s *servingCert) get() (*tls.Certificate, error) {
 	return s.cert, nil
 }
 
-// certFiles is the operator's certificate, read again when its files
-// change, so a renewed one is served without a restart.
+// certFiles is the operator's certificate, read again when either file
+// changes, so a renewed one is served without a restart.
 type certFiles struct {
 	cert, key string
 
-	mu       sync.Mutex
-	loaded   *tls.Certificate
-	modified time.Time
+	mu     sync.Mutex
+	loaded *tls.Certificate
+	// seen is the files as they were when loaded was read.
+	seen [2]os.FileInfo
+}
+
+// sameFile reports whether a file is unchanged: the same file (not one
+// renamed over it), size and modification time.
+func sameFile(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 func (c *certFiles) get() (*tls.Certificate, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var latest time.Time
-	for _, f := range []string{c.cert, c.key} {
+	// Stat before reading: a change made during the read is seen next
+	// time.
+	var now [2]os.FileInfo
+	for i, f := range []string{c.cert, c.key} {
 		info, err := os.Stat(f)
 		if err != nil {
 			if c.loaded != nil {
 				return c.loaded, nil
 			}
-			return nil, err
+			return nil, fmt.Errorf("failed to load the agent API's certificate: %w", err)
 		}
-		if info.ModTime().After(latest) {
-			latest = info.ModTime()
-		}
+		now[i] = info
 	}
-	if c.loaded != nil && !latest.After(c.modified) {
+	if c.loaded != nil && sameFile(c.seen[0], now[0]) && sameFile(c.seen[1], now[1]) {
 		return c.loaded, nil
 	}
 	cert, err := tls.LoadX509KeyPair(c.cert, c.key)
 	if err != nil {
 		if c.loaded != nil {
-			// Halfway through a renewal, say: keep serving the last good one.
+			// Halfway through a renewal, say: keep serving the last good
+			// one, and try again at the next handshake.
 			return c.loaded, nil
 		}
 		return nil, fmt.Errorf("failed to load the agent API's certificate: %w", err)
 	}
-	c.loaded, c.modified = &cert, latest
+	c.loaded, c.seen = &cert, now
 	return c.loaded, nil
 }

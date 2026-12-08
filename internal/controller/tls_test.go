@@ -107,6 +107,11 @@ func TestServingCertIsRenewedBeforeItExpires(t *testing.T) {
 
 func writePair(t *testing.T, dir, host string, mtime time.Time) {
 	t.Helper()
+	writePairAt(t, dir, host, mtime, mtime)
+}
+
+func writePairAt(t *testing.T, dir, host string, certTime, keyTime time.Time) {
+	t.Helper()
 	ca, err := pki.NewCA("operator CA", time.Now(), time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -116,12 +121,15 @@ func writePair(t *testing.T, dir, host string, mtime time.Time) {
 		t.Fatal(err)
 	}
 	certPEM, keyPEM := pemPair(t, cert)
-	for name, data := range map[string][]byte{"tls.crt": certPEM, "tls.key": keyPEM} {
+	for name, f := range map[string]struct {
+		data  []byte
+		mtime time.Time
+	}{"tls.crt": {certPEM, certTime}, "tls.key": {keyPEM, keyTime}} {
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, data, 0o600); err != nil {
+		if err := os.WriteFile(path, f.data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chtimes(path, mtime, mtime); err != nil {
+		if err := os.Chtimes(path, f.mtime, f.mtime); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -156,6 +164,27 @@ func TestCertFilesAreReloadedWhenTheyChange(t *testing.T) {
 	}
 	if got.Leaf.Subject.CommonName != "second.example" {
 		t.Fatalf("served %s after the files changed", got.Leaf.Subject.CommonName)
+	}
+}
+
+func TestCertFilesSeeEveryReplacement(t *testing.T) {
+	dir := t.TempDir()
+	start := time.Now().Add(-time.Hour)
+	// The key's time is later than the certificate's.
+	writePairAt(t, dir, "first.example", start, start.Add(10*time.Minute))
+	c := &certFiles{cert: filepath.Join(dir, "tls.crt"), key: filepath.Join(dir, "tls.key")}
+	if _, err := c.get(); err != nil {
+		t.Fatal(err)
+	}
+	// A new pair whose newest time is the same as before.
+	writePairAt(t, dir, "second.example", start.Add(5*time.Minute), start.Add(10*time.Minute))
+	if got, _ := c.get(); got.Leaf.Subject.CommonName != "second.example" {
+		t.Fatalf("served %s after the certificate changed", got.Leaf.Subject.CommonName)
+	}
+	// A pair restored with older times.
+	writePair(t, dir, "third.example", start.Add(-24*time.Hour))
+	if got, _ := c.get(); got.Leaf.Subject.CommonName != "third.example" {
+		t.Fatalf("served %s after older files replaced it", got.Leaf.Subject.CommonName)
 	}
 }
 
