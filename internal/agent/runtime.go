@@ -173,6 +173,12 @@ func (r *runtime) watch(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		// Not the controller's answer, a proxy's say: retried with backoff.
+		if err == nil && controller == "" {
+			err = errors.New("the answer had no controller instance")
+		} else if err == nil && since == 0 && !a.Full {
+			err = errors.New("the answer to a request for every assignment wasn't a full list")
+		}
 		if err != nil {
 			if err := r.handleError(ctx, "watch", err); err != nil {
 				return err
@@ -290,6 +296,8 @@ func (r *runtime) applyOneLocked(ra agentapi.Assignment, now time.Time) {
 			since:     now,
 		}
 		if reason := r.refusalLocked(ra, v.resources); reason != "" {
+			// It can quote the image reference, which came over the network.
+			reason = sanitize(reason, agentapi.MaxErrorBytes)
 			v.state, v.err, v.spec.JITConfig, v.spec.CACerts = agentapi.VMRefused, reason, "", ""
 			r.logger.Warn("refused a runner", "runner", ra.Name, "reason", reason)
 		} else {
@@ -435,7 +443,27 @@ func (r *runtime) reconcile(ctx context.Context) {
 func (r *runtime) launch(ctx context.Context, v *vm) {
 	defer r.microVMs.Done()
 	r.mu.Lock()
-	v.state, v.since = agentapi.VMBooting, time.Now()
+	// It may have been stopped since reconcile started this goroutine.
+	now := time.Now()
+	reason := ""
+	switch {
+	case r.shuttingDown:
+		reason = "the agent stopped before it booted"
+	case v.wantStopped:
+		reason = "stopped before it booted"
+	case !v.deadline.IsZero() && !now.Before(v.deadline):
+		reason = "its stop time passed before it booted"
+	}
+	if reason != "" {
+		v.state, v.err, v.since = agentapi.VMFailed, reason, now
+		v.spec.JITConfig, v.spec.CACerts = "", ""
+		v.cancelLaunch()
+		r.mu.Unlock()
+		<-r.launches
+		wake(r.reportWake)
+		return
+	}
+	v.state, v.since = agentapi.VMBooting, now
 	spec := v.spec
 	// The agent keeps the JIT config only until the microVM has it.
 	v.spec.JITConfig, v.spec.CACerts = "", ""
@@ -617,7 +645,11 @@ func (r *runtime) reportLoop(ctx context.Context) error {
 // report sends the server's full state.
 func (r *runtime) report(ctx context.Context) error {
 	st, sent := r.snapshot()
-	resp, _, err := r.session.Client.Status(ctx, st)
+	resp, controller, err := r.session.Client.Status(ctx, st)
+	if err == nil && controller == "" {
+		// A proxy's answer: nothing was delivered.
+		err = errors.New("the answer had no controller instance")
+	}
 	if err != nil {
 		var apiErr *agentapi.Error
 		if errors.As(err, &apiErr) && apiErr.Status == http.StatusRequestEntityTooLarge {

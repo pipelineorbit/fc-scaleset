@@ -51,6 +51,9 @@ type fakeController struct {
 	// failNext answers the next requests to a path with this error.
 	failNext map[string][]fakeError
 	seen     map[string][]time.Time
+	// proxyAnswers is how many more requests to a path get a proxy's 200,
+	// null without a controller instance, before the controller sees them.
+	proxyAnswers map[string]int
 }
 
 type fakeRunner struct {
@@ -89,7 +92,7 @@ func newFakeController(t *testing.T) *fakeController {
 		t: t, ca: ca, instance: "c1",
 		joinTokens: map[string]*fakeJoinToken{}, servers: map[string]*fakeServer{},
 		runners: map[string]*fakeRunner{}, changed: make(chan struct{}),
-		reports: map[string][]agentapi.Status{}, failNext: map[string][]fakeError{}, seen: map[string][]time.Time{},
+		reports: map[string][]agentapi.Status{}, failNext: map[string][]fakeError{}, seen: map[string][]time.Time{}, proxyAnswers: map[string]int{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+agentapi.PathJoin, f.join)
@@ -298,6 +301,12 @@ func (f *fakeController) allReports(serverID string) []agentapi.Status {
 // after connect is checked, and answers the error itself.
 func (f *fakeController) authLocked(w http.ResponseWriter, r *http.Request) *fakeServer {
 	f.seen[r.URL.Path] = append(f.seen[r.URL.Path], time.Now())
+	if f.proxyAnswers[r.URL.Path] > 0 {
+		f.proxyAnswers[r.URL.Path]--
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("null"))
+		return nil
+	}
 	if errs := f.failNext[r.URL.Path]; len(errs) > 0 {
 		f.failNext[r.URL.Path] = errs[1:]
 		agentapi.WriteError(w, errs[0].status, errs[0].code, "test", errs[0].retryAfter)

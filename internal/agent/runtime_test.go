@@ -663,3 +663,47 @@ func TestFailedReportsBackOff(t *testing.T) {
 	assert.GreaterOrEqual(t, reqs[1].Sub(reqs[0]), 900*time.Millisecond, "a second after the first failure")
 	assert.GreaterOrEqual(t, reqs[2].Sub(reqs[1]), 1900*time.Millisecond, "two after the second")
 }
+
+func TestAProxysAnswersAreNotTheControllers(t *testing.T) {
+	h := start(t, Resources{VCPUs: 1, MemoryMiB: 1024, DiskGiB: 100, MicroVMs: 10})
+	h.eventually("watching", func() bool { return len(h.f.requests(agentapi.PathAssignments)) > 1 })
+	h.f.mu.Lock()
+	h.f.proxyAnswers[agentapi.PathAssignments] = 2
+	h.f.proxyAnswers[agentapi.PathStatus] = 1
+	h.f.mu.Unlock()
+	start := len(h.f.requests(agentapi.PathAssignments))
+	// Refused, so it has an error to deliver; the first report carrying it
+	// gets the proxy's answer, which delivers nothing.
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.eventually("the error delivered", func() bool { return h.reportedError("fc-1") != "" })
+	assert.LessOrEqual(t, len(h.f.requests(agentapi.PathAssignments))-start, 5, "the proxy's answers are retried with backoff, not at once")
+}
+
+func TestALaunchStoppedBeforeItStartsDoesntBoot(t *testing.T) {
+	a := newTestAgent(t, newFakeController(t), "a1")
+	l := &fakeLauncher{vms: map[string]*fakeVM{}, fail: map[string]error{}}
+	r := a.newRuntime(&Session{}, l, &fakeHost{})
+	v := &vm{spec: VMSpec{Name: "fc-1", JITConfig: "secret"}, state: agentapi.VMPreparing, started: true, wantStopped: true, cancelLaunch: func() {}}
+	r.vms["fc-1"] = v
+	r.launches <- struct{}{}
+	r.microVMs.Add(1)
+	r.launch(context.Background(), v)
+	assert.Equal(t, agentapi.VMFailed, v.state)
+	assert.Equal(t, "stopped before it booted", v.err)
+	assert.Empty(t, v.spec.JITConfig)
+	assert.Nil(t, l.vm("fc-1"), "never launched")
+	assert.Len(t, r.launches, 0, "the launch slot is free")
+}
+
+func TestRefusalReasonsAreCleaned(t *testing.T) {
+	h := start(t, roomy)
+	bad := runner("fc-1")
+	bad.Image = testImage + "\x1b[31m" + strings.Repeat("x", 4096)
+	bad.MemoryMiB = 1024
+	h.f.assign(h.serverID, bad)
+	h.reportedAs("fc-1", agentapi.VMRefused)
+	h.eventually("the error delivered", func() bool { return h.reportedError("fc-1") != "" })
+	e := h.reportedError("fc-1")
+	assert.NotContains(t, e, "\x1b")
+	assert.LessOrEqual(t, len(e), agentapi.MaxErrorBytes)
+}
