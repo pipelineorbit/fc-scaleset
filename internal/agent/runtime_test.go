@@ -105,6 +105,7 @@ type fakeVM struct {
 	exit      string
 	cleared   bool
 	stops     int
+	failStops int
 	tail      string
 }
 
@@ -128,6 +129,11 @@ func (v *fakeVM) ClearMetadata(context.Context) error {
 func (v *fakeVM) Stop(context.Context) error {
 	v.mu.Lock()
 	v.stops++
+	if v.failStops > 0 {
+		v.failStops--
+		v.mu.Unlock()
+		return errors.New("still running")
+	}
 	v.mu.Unlock()
 	v.end(agentapi.ExitStopped)
 	return nil
@@ -728,4 +734,19 @@ func TestALaunchThatBootsAsItsCancelledIsStoppedLikeAnyOther(t *testing.T) {
 	h.reportedAs("fc-1", agentapi.VMExited)
 	assert.Equal(t, agentapi.ExitStopped, h.vmState("fc-1").Exit)
 	assert.Equal(t, 1, h.launcher.vm("fc-1").stops)
+}
+
+func TestAFailedStopIsTriedAgain(t *testing.T) {
+	h := start(t, roomy)
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.reportedAs("fc-1", agentapi.VMRunning)
+	v := h.launcher.vm("fc-1")
+	v.mu.Lock()
+	v.failStops = 1
+	v.mu.Unlock()
+	h.f.update("fc-1", func(a *agentapi.Assignment) { a.Desired = agentapi.DesiredStopped; a.Phase = agentapi.PhaseStopping })
+	h.reportedAs("fc-1", agentapi.VMExited)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	assert.Equal(t, 2, v.stops)
 }

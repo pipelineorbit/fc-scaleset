@@ -426,12 +426,12 @@ func (r *runtime) reconcile(ctx context.Context) {
 				v.cancelReason = "its stop time passed before it booted"
 			}
 			v.cancelLaunch()
-		case v.state == agentapi.VMRunning && !v.stopRequested && (v.wantStopped || passed):
+		case (v.state == agentapi.VMRunning || v.state == agentapi.VMStopping) && !v.stopRequested && (v.wantStopped || passed):
 			v.stopRequested = true
 			v.state, v.since = agentapi.VMStopping, now
 			changed = true
 			r.microVMs.Add(1)
-			go r.stop(v.handle, v.spec.Name)
+			go r.stop(v)
 		}
 	}
 	if changed {
@@ -502,7 +502,7 @@ func (r *runtime) launch(ctx context.Context, v *vm) {
 		v.stopRequested = true
 		v.state = agentapi.VMStopping
 		r.microVMs.Add(1)
-		go r.stop(h, spec.Name)
+		go r.stop(v)
 	}
 	r.mu.Unlock()
 	wake(r.reportWake)
@@ -544,12 +544,17 @@ func (r *runtime) launch(ctx context.Context, v *vm) {
 	wake(r.reportWake)
 }
 
-func (r *runtime) stop(h VM, name string) {
+func (r *runtime) stop(v *vm) {
 	defer r.microVMs.Done()
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := h.Stop(ctx); err != nil {
-		r.logger.Warn("failed to stop a microVM", "runner", name, "error", err)
+	if err := v.handle.Stop(ctx); err != nil {
+		r.logger.Warn("failed to stop a microVM; trying again", "runner", v.spec.Name, "error", err)
+		// Still there: reconcile tries again.
+		r.mu.Lock()
+		v.stopRequested = false
+		r.mu.Unlock()
+		wake(r.reconcileWake)
 	}
 }
 
@@ -563,11 +568,11 @@ func (r *runtime) shutdown() {
 		case v.state == agentapi.VMPreparing && !v.started:
 			v.state, v.err, v.since = agentapi.VMFailed, "the agent stopped before it booted", now
 			v.spec.JITConfig, v.spec.CACerts = "", ""
-		case v.state == agentapi.VMRunning && !v.stopRequested:
+		case (v.state == agentapi.VMRunning || v.state == agentapi.VMStopping) && v.handle != nil && !v.stopRequested:
 			v.stopRequested = true
 			v.state, v.since = agentapi.VMStopping, now
 			r.microVMs.Add(1)
-			go r.stop(v.handle, v.spec.Name)
+			go r.stop(v)
 		}
 	}
 	r.mu.Unlock()
