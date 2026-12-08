@@ -54,6 +54,9 @@ type fakeController struct {
 	// proxyAnswers is how many more requests to a path get a proxy's 200,
 	// null without a controller instance, before the controller sees them.
 	proxyAnswers map[string]int
+	// firecracker and images go in every assignments answer.
+	firecracker agentapi.FirecrackerSpec
+	images      []agentapi.ImageSpec
 }
 
 type fakeRunner struct {
@@ -350,7 +353,7 @@ func (f *fakeController) assignments(w http.ResponseWriter, r *http.Request) {
 			f.mu.Unlock()
 			return
 		}
-		out := agentapi.Assignments{Revision: f.revision, Full: since == 0, Runners: []agentapi.Assignment{}}
+		out := agentapi.Assignments{Revision: f.revision, Full: since == 0, Runners: []agentapi.Assignment{}, Firecracker: f.firecracker, Images: f.images}
 		for _, fr := range f.runners {
 			if fr.serverID != s.id || (since == 0 && fr.a.Phase == agentapi.PhaseTerminated) || (since > 0 && fr.a.Revision <= since) {
 				continue

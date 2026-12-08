@@ -1,0 +1,23 @@
+[Unit]
+Description=fc-scaleset agent: GitHub Actions runners in Firecracker microVMs, for a controller
+Documentation=https://pipelineorbit.github.io/fc-scaleset/
+Wants=network-online.target
+After=network-online.target nftables.service docker.service
+
+[Service]
+Type=exec
+# The agent applies its own network rules, so it needs no network-up.
+ExecStart=/usr/local/bin/fc-scaleset agent --config /etc/fc-scaleset/agent.yaml
+Restart=on-failure
+RestartSec=15
+# 3: the controller deleted this server. 4: another process connected as
+# it. Both need a person: join again, or stop the other copy.
+RestartPreventExitStatus=3 4
+# SIGTERM goes to the agent only: it stops its microVMs in order and sends
+# a last report. Anything left after the timeout is killed.
+KillMode=mixed
+TimeoutStopSec=90
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

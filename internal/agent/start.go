@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"time"
 
@@ -28,18 +29,25 @@ const (
 
 // Agent is one server's agent.
 type Agent struct {
-	cfg     *Config
-	logger  *slog.Logger
-	version string
+	cfg      *Config
+	logger   *slog.Logger
+	version  string
+	releases Releases
 
 	// Tests replace these.
-	sleep  func(context.Context, time.Duration) error
-	jitter func() float64
+	sleep      func(context.Context, time.Duration) error
+	jitter     func() float64
+	releaseURL func(version string) string
+	httpClient *http.Client
 }
 
-// New returns the agent for cfg. version is sent when it connects.
-func New(cfg *Config, logger *slog.Logger, version string) *Agent {
-	return &Agent{cfg: cfg, logger: logger, version: version, sleep: sleep, jitter: rand.Float64}
+// New returns the agent for cfg. version is sent when it connects, and
+// releases are the Firecracker releases it may install.
+func New(cfg *Config, logger *slog.Logger, version string, releases Releases) *Agent {
+	return &Agent{
+		cfg: cfg, logger: logger, version: version, releases: releases,
+		sleep: sleep, jitter: rand.Float64, releaseURL: releaseURL, httpClient: http.DefaultClient,
+	}
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

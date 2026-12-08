@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"net"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -23,12 +25,47 @@ func (c *AgentNetworkConfig) Validate() error {
 	return c.LogConfig.Validate()
 }
 
+// AgentConfig is the configuration of the agent command.
+type AgentConfig struct {
+	LogConfig
+	ConfigFile string
+}
+
+func (c *AgentConfig) Validate() error {
+	return c.LogConfig.Validate()
+}
+
+//go:embed versions.env
+var versionsEnv string
+
+// firecrackerReleases are the releases this build may install: the one
+// versions.env pins, with its SHA-256.
+func firecrackerReleases() agent.Releases {
+	vars := map[string]string{}
+	for _, line := range strings.Split(versionsEnv, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && !strings.HasPrefix(k, "#") {
+			vars[k] = v
+		}
+	}
+	return agent.Releases{vars["FIRECRACKER_VERSION"]: vars["FIRECRACKER_SHA256"]}
+}
+
 func newAgentCommand(a actions) *cobra.Command {
+	var cfg AgentConfig
 	cmd := &cobra.Command{
 		Use:   "agent",
-		Short: "Commands for the agent that runs on every server",
-		Args:  cobra.NoArgs,
+		Short: "Run the agent that boots a server's microVMs for a controller",
+		Long: "Join the controller with the join token the first time, then boot and stop this server's microVMs as the controller assigns them. " +
+			"Runs as root on a server with KVM. See docs/design/03-agent.md.",
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: commandRunner(&cfg, func(ctx context.Context) error {
+			return a.agent(ctx, cfg)
+		}, nil),
 	}
+	cmd.Flags().StringVar(&cfg.ConfigFile, "config", agent.DefaultConfigFile, "The agent's configuration file")
+	addLogFlags(cmd.Flags(), &cfg.LogConfig)
 	network := &cobra.Command{
 		Use:   "network",
 		Short: "The guests' network rules",
@@ -58,6 +95,14 @@ func newAgentCommand(a actions) *cobra.Command {
 	}
 	cmd.AddCommand(network)
 	return cmd
+}
+
+func runAgent(ctx context.Context, c AgentConfig) error {
+	cfg, err := agent.LoadConfig(c.ConfigFile)
+	if err != nil {
+		return err
+	}
+	return agent.New(cfg, c.Logger(), version, firecrackerReleases()).Serve(ctx)
 }
 
 func agentNetwork(ctx context.Context, c AgentNetworkConfig) error {

@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/pflag"
 	"oras.land/oras-go/v2/registry"
 
+	"github.com/pipelineorbit/fc-scaleset/internal/agent"
 	"github.com/pipelineorbit/fc-scaleset/internal/image"
 )
 
@@ -33,7 +34,7 @@ var (
 func main() {
 	if err := newCommand(defaultActions()).Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
+		os.Exit(agent.ExitStatus(err))
 	}
 }
 
@@ -45,11 +46,12 @@ type actions struct {
 	push   func(context.Context, PushConfig) error
 	smoke  func(context.Context, SmokeConfig) error
 
+	agent        func(context.Context, AgentConfig) error
 	agentNetwork func(context.Context, AgentNetworkConfig) error
 }
 
 func defaultActions() actions {
-	return actions{run: run, delete: deleteScaleSet, pull: pullImage, push: pushImage, smoke: smoke, agentNetwork: agentNetwork}
+	return actions{run: run, delete: deleteScaleSet, pull: pullImage, push: pushImage, smoke: smoke, agent: runAgent, agentNetwork: agentNetwork}
 }
 
 // DeleteConfig is the configuration of the delete command.

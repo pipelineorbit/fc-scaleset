@@ -283,3 +283,23 @@ func TestAgentNetworkCommands(t *testing.T) {
 	assert.Equal(t, "/tmp/agent.yaml", got[1].ConfigFile)
 	assert.True(t, got[1].Apply)
 }
+
+func TestAgentCommand(t *testing.T) {
+	var got AgentConfig
+	a := defaultActions()
+	a.agent = func(_ context.Context, c AgentConfig) error { got = c; return nil }
+	cmd := newCommand(a)
+	cmd.SetArgs([]string{"agent", "--config", "/tmp/agent.yaml", "--log-format", "json"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "/tmp/agent.yaml", got.ConfigFile)
+	assert.Equal(t, "json", got.LogFormat)
+}
+
+func TestFirecrackerReleasesComeFromVersionsEnv(t *testing.T) {
+	releases := firecrackerReleases()
+	require.Len(t, releases, 1)
+	for version, sum := range releases {
+		assert.Regexp(t, `^[0-9]+\.[0-9]+\.[0-9]+$`, version)
+		assert.Regexp(t, `^[0-9a-f]{64}$`, sum)
+	}
+}

@@ -180,7 +180,15 @@ func mkdirAllSynced(path string, mode os.FileMode) error {
 			return err
 		}
 	}
-	if err := os.Mkdir(path, mode); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := os.Mkdir(path, mode); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil
+		}
+		return err
+	}
+	// The mode asked for, whatever the umask: fcs-image has to reach the
+	// images under the state directory.
+	if err := os.Chmod(path, mode); err != nil {
 		return err
 	}
 	return syncDir(filepath.Dir(path))

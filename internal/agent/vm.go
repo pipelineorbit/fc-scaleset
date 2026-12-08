@@ -57,6 +57,8 @@ type Resources struct {
 // images it has ready, and the facts and checks it reports. The agent's is
 // the host loop's and the images loop's; tests use a fake.
 type HostView interface {
+	// NotReady says why the server can't boot microVMs yet, or "" if it can.
+	NotReady() string
 	// Allocatable is what runners may take in all, before any are placed.
 	Allocatable() Resources
 	// ImageReady reports whether an image is ready at a disk size.

@@ -18,9 +18,16 @@ import (
 const testImage = "ghcr.io/pipelineorbit/fc-runner-images/ubuntu-24.04@sha256:3b1f"
 
 type fakeHost struct {
-	mu    sync.Mutex
-	alloc Resources
-	ready map[string]bool
+	mu       sync.Mutex
+	notReady string
+	alloc    Resources
+	ready    map[string]bool
+}
+
+func (h *fakeHost) NotReady() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.notReady
 }
 
 func (h *fakeHost) Allocatable() Resources {
@@ -322,6 +329,15 @@ func TestRefusesWhatDoesntFit(t *testing.T) {
 	h.f.assign(h.serverID, other)
 	h.reportedAs("fc-3", agentapi.VMRefused)
 	assert.Contains(t, h.reportedError("fc-3"), "isn't ready here at 40 GiB")
+
+	h.host.mu.Lock()
+	h.host.notReady = "kvm: /dev/kvm is missing"
+	h.host.mu.Unlock()
+	small := runner("fc-4")
+	small.MemoryMiB = 1024
+	h.f.assign(h.serverID, small)
+	h.reportedAs("fc-4", agentapi.VMRefused)
+	assert.Equal(t, "the server isn't ready: kvm: /dev/kvm is missing", h.vmState("fc-4").Error)
 
 	// A repeat of a refused runner doesn't take it.
 	h.f.update("fc-2", func(*agentapi.Assignment) {})

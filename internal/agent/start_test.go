@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -32,7 +33,7 @@ func newTestAgent(t *testing.T, f *fakeController, name string) *testAgent {
 	cfg.StateDir = filepath.Join(dir, "state")
 	cfg.JoinTokenFile = filepath.Join(dir, "join-token")
 	require.NoError(t, cfg.Validate())
-	ta := &testAgent{Agent: New(&cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "0.1.0-test")}
+	ta := &testAgent{Agent: New(&cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "0.1.0-test", nil)}
 	ta.jitter = func() float64 { return 0 }
 	ta.sleep = func(ctx context.Context, d time.Duration) error {
 		ta.sleeps = append(ta.sleeps, d)
@@ -150,6 +151,8 @@ func TestConnectStopsAtTheWrongCertificate(t *testing.T) {
 }
 
 func TestStateDirectoriesAreCreated(t *testing.T) {
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
 	base := t.TempDir()
 	dir := filepath.Join(base, "a", "b", "c")
 	require.NoError(t, mkdirAllSynced(dir, 0o700))
