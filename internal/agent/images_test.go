@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,10 @@ func TestImageSync(t *testing.T) {
 	store := &image.Store{Dir: filepath.Join(t.TempDir(), "images")}
 	inUse := map[string]bool{}
 	s := newImageSync(a.Agent, host, store, func() map[string]bool { return inUse })
+	// Whether or not this machine has the user.
+	s.lookupUser = func() (*syscall.Credential, error) {
+		return nil, errors.New("the fcs-image user is missing (host/install.sh creates it)")
+	}
 	ctx := context.Background()
 	ref := "127.0.0.1:1/acme/runner@sha256:" + "ab"
 	specs := []agentapi.ImageSpec{{Reference: ref, DiskGiB: []int{40}}}
@@ -75,13 +80,23 @@ func TestImageSync(t *testing.T) {
 
 func TestFirecrackerFromTheConfiguration(t *testing.T) {
 	a := newTestAgent(t, newFakeController(t), "a1")
-	bin := filepath.Join(t.TempDir(), "firecracker")
+	dir := t.TempDir()
+	bin, jailer := filepath.Join(dir, "firecracker"), filepath.Join(dir, "jailer")
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\necho 'Firecracker v1.17.2'\n"), 0o755))
-	a.cfg.Firecracker = FirecrackerConfig{FirecrackerBin: bin, JailerBin: "/opt/jailer"}
+	require.NoError(t, os.WriteFile(jailer, []byte("#!/bin/sh\necho 'Jailer v1.17.2'\n"), 0o755))
+	a.cfg.Firecracker = FirecrackerConfig{FirecrackerBin: bin, JailerBin: jailer}
 	host := newHostView(a.cfg)
 	s := newImageSync(a.Agent, host, &image.Store{Dir: t.TempDir()}, func() map[string]bool { return nil })
 	s.syncFirecracker(context.Background(), "1.18.0")
-	assert.Equal(t, FirecrackerBins{Version: "1.17.2", Firecracker: bin, Jailer: "/opt/jailer"}, host.firecrackerBins(), "the configured binaries win over the pinned release")
+	assert.Equal(t, FirecrackerBins{Version: "1.17.2", Firecracker: bin, Jailer: jailer}, host.firecrackerBins(), "the configured binaries win over the pinned release")
+
+	// A jailer that doesn't run is as bad as no Firecracker.
+	require.NoError(t, os.Chmod(jailer, 0o644))
+	a.cfg.Firecracker = FirecrackerConfig{FirecrackerBin: bin, JailerBin: jailer}
+	host.checks = []agentapi.Check{}
+	s.syncFirecracker(context.Background(), "")
+	assert.Contains(t, host.NotReady(), jailer+" --version failed")
+	require.NoError(t, os.Chmod(jailer, 0o755))
 
 	a.cfg.Firecracker = FirecrackerConfig{}
 	host.checks = []agentapi.Check{}

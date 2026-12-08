@@ -54,11 +54,11 @@ func (a *Agent) Serve(ctx context.Context) error {
 	cfg := a.cfg
 	// Tap devices are global: the same lock as the single service's, so
 	// neither cleans up the other's.
-	tapLock, err := lockTaps(cfg.Network.TapPrefix)
+	hostLock, err := lockHost(cfg.Network.TapPrefix)
 	if err != nil {
 		return err
 	}
-	defer tapLock.Close()
+	defer hostLock.Close()
 	subnet, err := cfg.Subnet()
 	if err != nil {
 		return err
@@ -93,6 +93,10 @@ func (a *Agent) Serve(ctx context.Context) error {
 	}
 
 	applyRules := func(ctx context.Context) error {
+		// A single service started since would rewrite the table too.
+		if err := otherTapUsers(cfg.Network.TapPrefix); err != nil {
+			return err
+		}
 		rules, err := cfg.NetworkRules(ctx, net.DefaultResolver)
 		if err != nil {
 			return err

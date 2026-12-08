@@ -196,9 +196,12 @@ func (s *imageSync) syncFirecracker(ctx context.Context, version string) {
 	case cfg.FirecrackerBin != "":
 		bins = FirecrackerBins{Firecracker: cfg.FirecrackerBin, Jailer: cfg.JailerBin}
 		out, cerr := exec.CommandContext(ctx, cfg.FirecrackerBin, "--version").Output()
+		_, jerr := exec.CommandContext(ctx, cfg.JailerBin, "--version").Output()
 		switch m := firecrackerVersionOutput.FindSubmatch(out); {
 		case cerr != nil:
 			err = fmt.Errorf("%s --version failed: %w", cfg.FirecrackerBin, cerr)
+		case jerr != nil:
+			err = fmt.Errorf("%s --version failed: %w", cfg.JailerBin, jerr)
 		case m == nil:
 			// It runs, but says its version in a way this agent doesn't know.
 			bins.Version = "unknown"

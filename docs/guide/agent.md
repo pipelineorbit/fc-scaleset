@@ -96,7 +96,9 @@ sudo fc-scaleset agent --config /etc/fc-scaleset/agent.yaml
 ```
 
 [host/fc-scaleset-agent.service](https://github.com/pipelineorbit/fc-scaleset/blob/main/host/fc-scaleset-agent.service)
-runs it under systemd. Two exit statuses need a person rather than a
+runs it under systemd. A server has one agent, and the agent doesn't start
+beside today's single service: both write the guests' nftables table. It
+says which one it found. Two exit statuses need a person rather than a
 restart, so the unit doesn't restart after them:
 
 | Status | Means | Do |

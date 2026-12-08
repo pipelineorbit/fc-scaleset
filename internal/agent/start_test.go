@@ -372,3 +372,28 @@ func TestCAFileWhenTheTokenHasNoCA(t *testing.T) {
 		require.NoError(t, err)
 	})
 }
+
+func TestOneAgentPerServerAndNoSingleServiceBesideIt(t *testing.T) {
+	old := runDir
+	runDir = t.TempDir()
+	defer func() { runDir = old }()
+
+	lock, err := lockHost("fcs")
+	require.NoError(t, err)
+	_, err = lockHost("other")
+	assert.ErrorContains(t, err, "another agent is running on this server")
+	require.NoError(t, lock.Close())
+
+	// A single service holds its tap lock, under another prefix.
+	service, err := flockFile(filepath.Join(runDir, "tap-legacy.lock"))
+	require.NoError(t, err)
+	_, err = lockHost("fcs")
+	assert.ErrorContains(t, err, `tap prefix "legacy" runs on this server`)
+	assert.ErrorContains(t, otherTapUsers("fcs"), "legacy")
+	require.NoError(t, service.Close())
+
+	lock, err = lockHost("fcs")
+	require.NoError(t, err)
+	assert.NoError(t, otherTapUsers("fcs"), "its own lock isn't another's")
+	require.NoError(t, lock.Close())
+}
