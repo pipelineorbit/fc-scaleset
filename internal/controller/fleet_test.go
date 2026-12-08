@@ -306,3 +306,24 @@ func TestAnEndFollowsThePhaseWhenItsWritten(t *testing.T) {
 		t.Fatalf("a busy runner ended %q, want %q", rn.EndReason, endCompleted)
 	}
 }
+
+func TestDiagnosticsTakeOneTransactionAReportAtMost(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	r.send(vm("fc-quiet", agentapi.VMRunning))
+	if n := h.srv.fleet.diagnosticTxs.Load(); n != 0 {
+		t.Fatalf("%d transactions for a report without diagnostics", n)
+	}
+	var vms []agentapi.MicroVM
+	for _, name := range []string{"fc-1", "fc-2", "fc-3"} {
+		h.place(a, name, nil)
+		m := vm(name, agentapi.VMFailed)
+		m.Error = "failed"
+		vms = append(vms, m)
+	}
+	r.send(vms...)
+	if n := h.srv.fleet.diagnosticTxs.Load(); n != 1 {
+		t.Fatalf("%d transactions for one report's diagnostics", n)
+	}
+}

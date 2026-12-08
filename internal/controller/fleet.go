@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
@@ -42,8 +43,10 @@ type fleet struct {
 	// beforeApply, if set, runs before a report's changes are written: for
 	// tests.
 	beforeApply func()
-	// failDiagnostics, if set, makes storing diagnostics fail: for tests.
+	// failDiagnostics, if set, makes storing diagnostics fail, and
+	// diagnosticTxs counts the transactions that store them: for tests.
 	failDiagnostics func() bool
+	diagnosticTxs   atomic.Int64
 
 	// wake, if set, is told about a change that may free room or need a
 	// scale set's worker: a runner that stopped or whose microVM is gone.
@@ -333,28 +336,42 @@ func (f *fleet) storeDiagnostics(ctx context.Context, serverID string, diags []d
 		todo[d.name] = d
 	}
 
+	if len(todo) == 0 {
+		return map[string]bool{}
+	}
+	// One transaction for all of them: the store has one writer, which
+	// reports and placements wait for.
+	names := slices.Sorted(maps.Keys(todo))
+	err := f.store.Tx(ctx, func(q *db.Queries) error {
+		f.diagnosticTxs.Add(1)
+		if f.failDiagnostics != nil && f.failDiagnostics() {
+			return errors.New("the disk is full")
+		}
+		for _, name := range names {
+			d := todo[name]
+			if _, err := q.SetRunnerDiagnostics(ctx, db.SetRunnerDiagnosticsParams{Error: d.err, ConsoleTail: d.tail, Name: d.name, ServerID: &serverID}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	stored := map[string]bool{}
 	failed := map[string]diagnostics{}
 	size := 0
-	for _, name := range slices.Sorted(maps.Keys(todo)) {
-		d := todo[name]
-		err := f.store.Tx(ctx, func(q *db.Queries) error {
-			if f.failDiagnostics != nil && f.failDiagnostics() {
-				return errors.New("the disk is full")
-			}
-			_, err := q.SetRunnerDiagnostics(ctx, db.SetRunnerDiagnosticsParams{Error: d.err, ConsoleTail: d.tail, Name: d.name, ServerID: &serverID})
-			return err
-		})
+	for _, name := range names {
 		stored[name] = err == nil
 		if err == nil {
 			continue
 		}
+		d := todo[name]
 		if size += len(d.err) + len(d.tail); size > maxUnstoredBytes {
 			f.logger.Warn("dropped a microVM's diagnostics that couldn't be stored", "runner", name, "error", err)
 			continue
 		}
-		f.logger.Warn("failed to store a microVM's diagnostics; will try again", "runner", name, "error", err)
 		failed[name] = d
+	}
+	if err != nil {
+		f.logger.Warn("failed to store microVMs' diagnostics; will try again", "microVMs", len(failed), "error", err)
 	}
 	if len(failed) > 0 {
 		f.mu.Lock()
