@@ -39,6 +39,9 @@ type fleet struct {
 	// counts as gone if the agent applied a full list from this instance.
 	instance string
 
+	// beforeApply, if set, runs before a report's changes are written: for
+	// tests.
+	beforeApply func()
 	// failDiagnostics, if set, makes storing diagnostics fail: for tests.
 	failDiagnostics func() bool
 
@@ -81,10 +84,10 @@ func (f *fleet) isHeld(serverID string) bool {
 // change is what a report does to one runner.
 type change struct {
 	runner db.Runner
-	// idle: the runner is listening. Otherwise its microVM is gone, and
-	// reason says why it ends (empty for a runner already stopping).
+	// idle: the runner is listening. Otherwise its microVM is gone: state
+	// is how it ended, or empty if the agent no longer reports it.
 	idle         bool
-	reason, err  string
+	state, err   string
 	reportedOver bool
 }
 
@@ -157,8 +160,7 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 				changes = append(changes, change{runner: rn, idle: true})
 			}
 		case rn.VMGoneAt == nil:
-			c := change{runner: rn, reportedOver: true, err: agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes)}
-			c.reason = f.endReason(rn, m.State)
+			c := change{runner: rn, reportedOver: true, state: m.State, err: agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes)}
 			refused = refused || (m.State == agentapi.VMRefused && rn.Phase == agentapi.PhaseStarting)
 			changes = append(changes, c)
 		}
@@ -175,7 +177,7 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 		if reported[rn.Name] || rn.VMGoneAt != nil || rn.AssignedRevision > seenUpTo {
 			continue
 		}
-		changes = append(changes, change{runner: rn, reason: f.missingReason(rn)})
+		changes = append(changes, change{runner: rn})
 	}
 
 	if refused {
@@ -257,8 +259,13 @@ func (f *fleet) missingReason(rn db.Runner) string {
 }
 
 // apply makes the changes in one transaction, and returns the runners it
-// terminated.
+// terminated. Each runner is read again inside it: a job message may have
+// moved it on since the report was read, and its end reason follows the
+// phase it's in now.
 func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, error) {
+	if f.beforeApply != nil {
+		f.beforeApply()
+	}
 	var terminated map[string]bool
 	err := f.store.Tx(ctx, func(q *db.Queries) error {
 		terminated = map[string]bool{}
@@ -275,8 +282,19 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 				}
 				continue
 			}
-			if c.reason != "" {
-				if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: c.reason, Error: c.err, Now: now, Revision: rev, Name: name}); err != nil {
+			cur, err := q.GetRunner(ctx, name)
+			if err != nil {
+				return err
+			}
+			if cur.ServerID == nil || *cur.ServerID != *c.runner.ServerID || !assigned(cur.Phase) {
+				continue
+			}
+			reason := f.missingReason(cur)
+			if c.reportedOver {
+				reason = f.endReason(cur, c.state)
+			}
+			if reason != "" {
+				if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: reason, Error: c.err, Now: now, Revision: rev, Name: name}); err != nil {
 					return err
 				}
 			}

@@ -287,3 +287,22 @@ func TestDiagnosticsThatFailToStoreAreTriedAgain(t *testing.T) {
 		t.Fatalf("error %q, tail %q", rn.Error, rn.ConsoleTail)
 	}
 }
+
+func TestAnEndFollowsThePhaseWhenItsWritten(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	h.place(a, "fc-1", nil)
+	// JobStarted lands after the report was read, before it's applied.
+	h.srv.fleet.beforeApply = func() {
+		h.tx(func(q *db.Queries, rev int64) error {
+			_, err := q.MarkBusy(ctx, db.MarkBusyParams{Now: 1, Revision: rev, Name: "fc-1"})
+			return err
+		})
+	}
+	r.send(vm("fc-1", agentapi.VMExited))
+	if rn := h.runner("fc-1"); rn.EndReason != endCompleted {
+		t.Fatalf("a busy runner ended %q, want %q", rn.EndReason, endCompleted)
+	}
+}
