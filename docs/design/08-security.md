@@ -22,6 +22,11 @@ each part.
 | UI sessions | A hash in the database; the cookie in your browser | Readable by page scripts (`HttpOnly`) |
 | Metrics token | A file on the controller | In logs |
 
+The controller refuses to start when a file holding a secret (an App's
+private key, a token, the UI password, the metrics token, a TLS key) is
+readable by anyone but its owner, and its errors never quote a value that
+was meant to be a path to one.
+
 Apart from the CA key, the database holds no secret that grants access: token
 and session hashes, and history. It does hold repository and workflow names,
 runner names, and for 7 days the console tails of runners that failed before a

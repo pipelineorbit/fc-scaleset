@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	caValidity      = 20 * 365 * 24 * time.Hour
+	// caValidity is the design's 10 years (docs/design/04-agent-protocol.md).
+	caValidity      = 10 * 365 * 24 * time.Hour
 	servingValidity = 365 * 24 * time.Hour
 	// renewBefore is how long before it expires the serving certificate is
 	// replaced, without a restart.

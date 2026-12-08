@@ -209,6 +209,9 @@ func LoadConfig(path string, knownFirecracker map[string]string) (*Config, error
 	return ParseConfig(raw, knownFirecracker)
 }
 
+// yamlValue is how yaml quotes a value in its errors.
+var yamlValue = regexp.MustCompile("`[^`]*`")
+
 // ParseConfig parses and checks a configuration. Unknown keys are errors,
 // and every problem is listed at once. knownFirecracker is the releases
 // agents of this build can install.
@@ -217,7 +220,9 @@ func ParseConfig(raw []byte, knownFirecracker map[string]string) (*Config, error
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("failed to parse the controller's configuration: %w", err)
+		// yaml quotes the values it can't decode, which may be a secret
+		// pasted into the wrong place.
+		return nil, fmt.Errorf("failed to parse the controller's configuration: %s", yamlValue.ReplaceAllString(err.Error(), "a value"))
 	}
 	var more any
 	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
@@ -299,6 +304,11 @@ func (c *Config) Validate(knownFirecracker map[string]string) error {
 		}
 		if c.Web.PasswordFile == "" {
 			add("web.passwordFile is required: the UI has a password")
+		} else {
+			addErr(secretFile("web.passwordFile", c.Web.PasswordFile))
+		}
+		if c.Web.MetricsTokenFile != "" {
+			addErr(secretFile("web.metricsTokenFile", c.Web.MetricsTokenFile))
 		}
 		for _, p := range c.Web.TrustedProxies {
 			if _, err := parsePrefixOrAddr(p); err != nil {
@@ -337,9 +347,9 @@ func (c *Config) Validate(knownFirecracker map[string]string) error {
 			if g.App.ClientID == "" || g.App.InstallationID <= 0 {
 				add("github %s: app needs clientID and installationID", g.Name)
 			}
-			addErr(readable("github "+g.Name+" app.privateKeyFile", g.App.PrivateKeyFile))
+			addErr(secretFile("github "+g.Name+" app.privateKeyFile", g.App.PrivateKeyFile))
 		default:
-			addErr(readable("github "+g.Name+" tokenFile", g.TokenFile))
+			addErr(secretFile("github "+g.Name+" tokenFile", g.TokenFile))
 		}
 		if g.CAFile != "" {
 			addErr(checkCAFile("github "+g.Name+" caFile", g.CAFile))
@@ -412,19 +422,20 @@ func bothOrNeither(what, cert, key string) error {
 	if (cert == "") != (key == "") {
 		return fmt.Errorf("%s.certFile and %s.keyFile: set both, or neither", what, what)
 	}
-	for _, f := range []string{cert, key} {
-		if f != "" {
-			if err := readable(what+" certificate", f); err != nil {
-				return err
-			}
-		}
+	if cert == "" {
+		return nil
 	}
-	return nil
+	if err := readable(what+".certFile", cert); err != nil {
+		return err
+	}
+	return secretFile(what+".keyFile", key)
 }
 
 func readable(what, path string) error {
 	if !filepath.IsAbs(path) {
-		return fmt.Errorf("%s %q must be an absolute path", what, path)
+		// Not quoted: a secret pasted where its file's path belongs would
+		// otherwise end up in the logs.
+		return fmt.Errorf("%s must be an absolute path to a file", what)
 	}
 	// A regular file only: opening a FIFO would block, and a device could
 	// be read forever.
@@ -440,6 +451,22 @@ func readable(what, path string) error {
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	return f.Close()
+}
+
+// secretFile checks a file that holds a secret: readable by the
+// controller, and by nobody but its owner (docs/design/08-security.md).
+func secretFile(what, path string) error {
+	if err := readable(what, path); err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("%s %s is mode %#o: a secret must be readable only by the controller's user (chmod 600)", what, path, perm)
+	}
+	return nil
 }
 
 // checkCAFile checks a caFile: PEM certificates and nothing else, small

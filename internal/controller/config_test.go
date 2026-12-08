@@ -176,3 +176,35 @@ func TestCAFileMustBeARegularFile(t *testing.T) {
 		t.Fatal("checking a FIFO blocked")
 	}
 }
+
+func TestSecretFilesMustBePrivate(t *testing.T) {
+	dir := files(t)
+	base := config(dir)
+	shared := filepath.Join(dir, "shared")
+	require.NoError(t, os.WriteFile(shared, []byte("fake"), 0o600))
+	require.NoError(t, os.Chmod(shared, 0o640))
+	for name, raw := range map[string]string{
+		"an App key":       strings.Replace(base, dir+"/acme.pem", shared, 1),
+		"a token file":     strings.Replace(base, dir+"/ghes.token", shared, 1),
+		"a UI password":    base + "web: {listen: '127.0.0.1:8080', passwordFile: " + shared + "}\n",
+		"a metrics token":  base + "web: {listen: '127.0.0.1:8080', passwordFile: " + dir + "/acme.pem, metricsTokenFile: " + shared + "}\n",
+		"an agent TLS key": strings.Replace(base, "url: https://ctl.example.com:8443", "url: https://ctl.example.com:8443\n  certFile: "+dir+"/ghes-ca.pem\n  keyFile: "+shared, 1),
+	} {
+		_, err := ParseConfig([]byte(raw), known)
+		assert.ErrorContains(t, err, "readable only by the controller's user", name)
+	}
+}
+
+func TestConfigErrorsDontQuoteSecrets(t *testing.T) {
+	const secret = "ghp_notarealtoken0123456789"
+	base := config(files(t))
+	for name, raw := range map[string]string{
+		"a token in place of its file": strings.Replace(base, "tokenFile: ", "tokenFile: "+secret+" #", 1),
+		"a token where a number goes":  strings.Replace(base, "installationID: 42", "installationID: "+secret, 1),
+	} {
+		_, err := ParseConfig([]byte(raw), known)
+		require.Error(t, err, name)
+		// yaml quotes the first 7 characters of a long value.
+		assert.NotContains(t, err.Error(), secret[:7], name)
+	}
+}

@@ -42,6 +42,10 @@ func TestCAIsMadeOnceAndKept(t *testing.T) {
 	if !first.Cert.Equal(again.Cert) {
 		t.Fatal("a second load made another CA")
 	}
+	// The design's 10 years.
+	if years := first.Cert.NotAfter.Sub(time.Now()).Hours() / 24 / 365; years < 9.9 || years > 10.1 {
+		t.Fatalf("the CA is valid for %.1f years", years)
+	}
 	st.Close()
 
 	// A restarted controller serves from the same CA, so agents still
