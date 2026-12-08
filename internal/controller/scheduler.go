@@ -117,6 +117,9 @@ type scaleSetView struct {
 	// first.
 	digests []string
 	usable  string // why the scale set can't be placed, or ""
+	// tooBig is set when the current image's root file system doesn't fit
+	// the scale set's disk: agents aren't asked to prepare it.
+	tooBig bool
 }
 
 // serverView is a server and the room its runners hold.
@@ -175,6 +178,7 @@ func scaleSetViews(ctx context.Context, q *db.Queries) ([]scaleSetView, error) {
 		case row.ImageDigest == "":
 			v.usable = "its image hasn't passed the image check yet"
 		case row.ImageRootfsBytes > int64(v.config.DiskGiB)<<30:
+			v.tooBig = true
 			v.usable = fmt.Sprintf("its image's root file system (%d bytes) is bigger than its %d GiB disk", row.ImageRootfsBytes, v.config.DiskGiB)
 		}
 		out = append(out, v)
@@ -538,7 +542,7 @@ func (s *scheduler) imagesFor(ctx context.Context, server db.Server) ([]agentapi
 		sizes[ref][disk] = true
 	}
 	for _, ss := range scaleSets {
-		if len(ss.digests) == 0 || ss.config.Image == "" || !sv.fits(ss.config) {
+		if len(ss.digests) == 0 || ss.config.Image == "" || ss.tooBig || !sv.fits(ss.config) {
 			continue
 		}
 		ref, err := registry.ParseReference(ss.config.Image)

@@ -605,3 +605,17 @@ func TestADiskLoweredBelowTheImageMakesAScaleSetUnschedulable(t *testing.T) {
 		t.Fatalf("reason %q", why)
 	}
 }
+
+func TestImagesForSkipAnImageTooBigForItsDisk(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	h.tx(func(q *db.Queries, _ int64) error {
+		return q.SetScaleSetImage(context.Background(), db.SetScaleSetImageParams{ImageDigest: "sha256:1", ImageRootfsBytes: 21 << 30, RecentDigests: `["sha256:1"]`, Name: "linux"})
+	})
+	a, _ := h.server("fsn1-01", roomy())
+	server, _ := h.st.Read.GetServer(context.Background(), a.id)
+	got, err := h.s.imagesFor(context.Background(), server)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("agents asked to prepare an image that can't fit: %+v, %v", got, err)
+	}
+}
