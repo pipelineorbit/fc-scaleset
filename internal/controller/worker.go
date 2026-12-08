@@ -84,6 +84,11 @@ type worker struct {
 	// tests.
 	failPublish func() error
 
+	// sessionMu is held for reading while a runner is published, and for
+	// writing while the session ends, so a runner is only published while
+	// the listener that will take its jobs is up.
+	sessionMu sync.RWMutex
+
 	mu         sync.Mutex
 	scaleSetID int
 	sess       session
@@ -271,9 +276,7 @@ func (w *worker) listenOnce(ctx context.Context) error {
 		return fmt.Errorf("failed to open a message session: %w", err)
 	}
 	defer func() {
-		w.mu.Lock()
-		w.sess, w.stats = nil, nil
-		w.mu.Unlock()
+		w.endSession()
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.callTimeout)
 		defer cancel()
 		if err := sess.Close(closeCtx); err != nil {
@@ -291,6 +294,16 @@ func (w *worker) listenOnce(ctx context.Context) error {
 	w.mu.Unlock()
 	w.logger.Info("listening for jobs", "scaleSetID", id)
 	return l.Run(ctx, w)
+}
+
+// endSession marks the listener down. It waits for a runner being
+// published, which only happens while the listener is up.
+func (w *worker) endSession() {
+	w.sessionMu.Lock()
+	defer w.sessionMu.Unlock()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.sess, w.stats = nil, nil
 }
 
 // ensureScaleSet finds or creates the scale set on GitHub, with runner
@@ -562,12 +575,13 @@ func (w *worker) reconcile(ctx context.Context) error {
 		}
 	}
 
-	// GitHub calls, within one budget for the pass. Each of the three gets
-	// at least a third of it, and they take turns going first, so a backlog
-	// in one can't starve the others.
+	// GitHub calls, within one budget for the pass. Each kind gets at least
+	// its share of it, and they take turns going first, so a backlog in one
+	// can't starve the others.
 	phases := []func(gh context.Context) error{
 		func(gh context.Context) error { return w.register(ctx, gh, runners) },
 		func(gh context.Context) error { return w.remove(ctx, gh, removals) },
+		func(gh context.Context) error { return w.lookUpDue(ctx, gh) },
 		func(gh context.Context) error { return w.cleanUp(ctx, gh, runners) },
 	}
 	w.passes++
@@ -729,12 +743,18 @@ func (w *worker) registerOne(ctx, gh context.Context, rn db.Runner, scaleSetID i
 	if err == nil && (jit == nil || jit.Runner == nil || jit.EncodedJITConfig == "") {
 		err = errors.New("GitHub returned an empty JIT config")
 	}
+	// Held until the runner is published, so the session can't end between
+	// the check and the commit.
+	w.sessionMu.RLock()
 	if err == nil && !w.listening() {
+		w.sessionMu.RUnlock()
 		// Paused or lost the session meanwhile: remove it instead.
 		err = errors.New("the listener stopped while the JIT config was requested")
 		if rmErr := w.removeRegistration(gh, int64(jit.Runner.ID)); rmErr == nil {
 			w.markRemoved(ctx, rn.Name)
 		}
+	} else if err != nil {
+		w.sessionMu.RUnlock()
 	}
 	if err != nil {
 		w.logger.Warn("failed to register a runner", "runner", rn.Name, "error", err)
@@ -753,7 +773,7 @@ func (w *worker) registerOne(ctx, gh context.Context, rn db.Runner, scaleSetID i
 		stopAt = &v
 	}
 	var started int64
-	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+	err = w.tx(ctx, func(q *db.Queries, rev, now int64) error {
 		var err error
 		if w.failPublish != nil {
 			if err := w.failPublish(); err != nil {
@@ -762,7 +782,9 @@ func (w *worker) registerOne(ctx, gh context.Context, rn db.Runner, scaleSetID i
 		}
 		started, err = q.MarkStarting(ctx, db.MarkStartingParams{GitHubRunnerID: int64(jit.Runner.ID), StopAt: stopAt, Revision: rev, Now: now, Name: rn.Name})
 		return err
-	}); err != nil {
+	})
+	w.sessionMu.RUnlock()
+	if err != nil {
 		w.jit.drop(rn.Name)
 		return err
 	}
@@ -833,20 +855,26 @@ func (w *worker) remove(ctx, gh context.Context, removals []removal) error {
 	return errors.Join(errs...)
 }
 
-// cleanUp removes the registrations of runners whose microVM is gone,
-// looks up unknown ones, and terminates runners with nothing left.
-func (w *worker) cleanUp(ctx, gh context.Context, runners []db.Runner) error {
-	var errs []error
+// lookUpDue looks up the unknown registrations that are due.
+func (w *worker) lookUpDue(ctx, gh context.Context) error {
 	due, err := w.store.Read.LookupsDue(ctx, w.now().UnixMilli())
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, rn := range rotated(due, w.passes) {
 		if rn.ScaleSet != w.name || rn.Phase == "registering" || gh.Err() != nil {
 			continue
 		}
 		errs = append(errs, w.lookUp(ctx, gh, rn))
 	}
+	return errors.Join(errs...)
+}
+
+// cleanUp removes the registrations of runners whose microVM is gone, and
+// terminates runners with nothing left.
+func (w *worker) cleanUp(ctx, gh context.Context, runners []db.Runner) error {
+	var errs []error
 	for _, rn := range rotated(runners, w.passes) {
 		if rn.Phase != agentapi.PhaseStopping || rn.VMGoneAt == nil {
 			continue
@@ -861,14 +889,9 @@ func (w *worker) cleanUp(ctx, gh context.Context, runners []db.Runner) error {
 			}
 			w.markRemoved(ctx, rn.Name)
 		}
-		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
-			_, err := q.TerminateRunner(ctx, db.TerminateRunnerParams{Now: now, Revision: rev, Name: rn.Name})
-			return err
-		}); err != nil {
+		if err := w.terminate(ctx, rn); err != nil {
 			errs = append(errs, err)
-			continue
 		}
-		w.changed(rn.ServerID)
 	}
 	return errors.Join(errs...)
 }
@@ -889,11 +912,11 @@ func (w *worker) lookUp(ctx, gh context.Context, rn db.Runner) error {
 			return fmt.Errorf("failed to remove runner %s: %w", rn.Name, err)
 		}
 		w.markRemoved(ctx, rn.Name)
-		return nil
+		return w.terminate(ctx, rn)
 	}
 	if rn.Lookups >= 2 {
 		w.markRemoved(ctx, rn.Name)
-		return nil
+		return w.terminate(ctx, rn)
 	}
 	next := w.now().Add(time.Minute)
 	if rn.Lookups == 1 {
@@ -903,6 +926,22 @@ func (w *worker) lookUp(ctx, gh context.Context, rn db.Runner) error {
 	return w.store.Tx(ctx, func(q *db.Queries) error {
 		return q.ScheduleLookup(ctx, db.ScheduleLookupParams{NextLookupAt: &at, Name: rn.Name})
 	})
+}
+
+// terminate ends a runner with nothing left of it, if that's so.
+func (w *worker) terminate(ctx context.Context, rn db.Runner) error {
+	var n int64
+	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		var err error
+		n, err = q.TerminateRunner(ctx, db.TerminateRunnerParams{Now: now, Revision: rev, Name: rn.Name})
+		return err
+	}); err != nil {
+		return err
+	}
+	if n > 0 {
+		w.changed(rn.ServerID)
+	}
+	return nil
 }
 
 // workerStatus is the summary the UI shows.

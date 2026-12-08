@@ -30,7 +30,9 @@ type fakeGitHub struct {
 	nextID    int
 	jitErr    error
 	jitBlocks bool // JIT requests wait until their context ends
-	removeErr map[int]error
+	// lookupBlocks makes lookups by name wait until their context ends.
+	lookupBlocks bool
+	removeErr    map[int]error
 	// removeBlocks are runner IDs whose removal waits until its context
 	// ends.
 	removeBlocks map[int]bool
@@ -89,7 +91,14 @@ func (g *fakeGitHub) GenerateJitRunnerConfig(ctx context.Context, s *scaleset.Ru
 	return &scaleset.RunnerScaleSetJitRunnerConfig{Runner: &scaleset.RunnerReference{ID: g.nextID, Name: s.Name}, EncodedJITConfig: "fake-jit-" + s.Name}, nil
 }
 
-func (g *fakeGitHub) GetRunnerByName(_ context.Context, name string) (*scaleset.RunnerReference, error) {
+func (g *fakeGitHub) GetRunnerByName(ctx context.Context, name string) (*scaleset.RunnerReference, error) {
+	g.mu.Lock()
+	block := g.lookupBlocks
+	g.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.lookups = append(g.lookups, name)
@@ -722,5 +731,62 @@ func TestWorkerStopsABusyRunnerKeptPastItsStopTime(t *testing.T) {
 	h.reconcile()
 	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endLifetime || rn.Desired != agentapi.DesiredStopped {
 		t.Fatalf("%s %q desired %s", rn.Phase, rn.EndReason, rn.Desired)
+	}
+}
+
+func TestTheSessionEndsOnlyAfterARunnerBeingPublished(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.live(1)
+	ended := make(chan struct{})
+	h.w.failPublish = func() error {
+		h.w.failPublish = nil
+		// The listener stops while the runner is being published.
+		go func() {
+			h.w.endSession()
+			close(ended)
+		}()
+		select {
+		case <-ended:
+			t.Error("the session ended while a runner was being published")
+		case <-time.After(100 * time.Millisecond):
+		}
+		return nil
+	}
+	h.reconcile()
+	<-ended
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStarting {
+		t.Fatalf("fc-1 is %s", rn.Phase)
+	}
+	if h.w.listening() {
+		t.Fatal("still listening after the session ended")
+	}
+}
+
+func TestALookupBacklogDoesntStarveCleanUp(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.w.passBudget = 120 * time.Millisecond
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	for _, name := range []string{"fc-lost-1", "fc-lost-2", "fc-done"} {
+		h.registering(a, name)
+	}
+	h.live(3)
+	// Two requests whose answers were lost, and one that worked.
+	h.gh.jitErr = errors.New("502")
+	h.w.register(context.Background(), context.Background(), []db.Runner{h.runner("fc-lost-1"), h.runner("fc-lost-2")})
+	h.gh.jitErr = nil
+	h.reconcile()
+	r.send(vm("fc-done", agentapi.VMExited))
+	h.gh.mu.Lock()
+	h.gh.lookupBlocks = true
+	h.gh.mu.Unlock()
+	h.now = h.now.Add(time.Minute)
+	for range 4 {
+		h.w.reconcile(context.Background())
+	}
+	if rn := h.runner("fc-done"); rn.Phase != agentapi.PhaseTerminated {
+		t.Fatalf("clean-up starved behind lookups: fc-done is %s", rn.Phase)
 	}
 }
