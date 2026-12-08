@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -37,7 +38,12 @@ const DefaultLogLimit = 32 << 20
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
-// Config holds the settings shared by every microVM a Launcher starts.
+// ConsoleTailBytes is how much of each microVM's console is kept in memory,
+// so its end is known even after the log file stopped at its limit.
+const ConsoleTailBytes = 16 << 10
+
+// Config holds the settings shared by every microVM a Launcher starts. A
+// Spec can override the size, boot arguments and binaries.
 type Config struct {
 	FirecrackerBin string
 	JailerBin      string
@@ -75,8 +81,38 @@ type Spec struct {
 	// Metadata is the initial MMDS content, read by the guest at boot.
 	Metadata any
 	// Console, if set, also receives the serial console and Firecracker's
-	// own output.
+	// own output. It must not block: Firecracker waits while it writes. Its
+	// errors are ignored, so it can't stop the console either.
 	Console io.Writer
+	// VCPUs, MemoryMiB, ExtraBootArgs, FirecrackerBin and JailerBin
+	// override the Config's when set, so one launcher can boot several
+	// sizes, and two Firecracker releases during an upgrade. Releases must
+	// keep the binaries' names, which jails and cleanup go by.
+	VCPUs          int
+	MemoryMiB      int
+	ExtraBootArgs  string
+	FirecrackerBin string
+	JailerBin      string
+}
+
+// withDefaults fills what spec leaves out from the Config.
+func (l *Launcher) withDefaults(spec Spec) Spec {
+	if spec.VCPUs == 0 {
+		spec.VCPUs = l.cfg.VCPUs
+	}
+	if spec.MemoryMiB == 0 {
+		spec.MemoryMiB = l.cfg.MemoryMiB
+	}
+	if spec.ExtraBootArgs == "" {
+		spec.ExtraBootArgs = l.cfg.ExtraBootArgs
+	}
+	if spec.FirecrackerBin == "" {
+		spec.FirecrackerBin = l.cfg.FirecrackerBin
+	}
+	if spec.JailerBin == "" {
+		spec.JailerBin = l.cfg.JailerBin
+	}
+	return spec
 }
 
 // Launcher starts microVMs.
@@ -108,8 +144,9 @@ func (l *Launcher) jailsDir() string {
 
 // BootArgs returns the kernel command line for a microVM.
 func (l *Launcher) BootArgs(spec Spec) string {
+	spec = l.withDefaults(spec)
 	args := BaseBootArgs + " " + spec.Slot.KernelIPArg(spec.ID, l.cfg.DNS)
-	if extra := strings.TrimSpace(l.cfg.ExtraBootArgs); extra != "" {
+	if extra := strings.TrimSpace(spec.ExtraBootArgs); extra != "" {
 		args += " " + extra
 	}
 	return args
@@ -121,6 +158,10 @@ func (l *Launcher) BootArgs(spec Spec) string {
 func (l *Launcher) Start(ctx context.Context, spec Spec) (*Machine, error) {
 	if !validID.MatchString(spec.ID) {
 		return nil, fmt.Errorf("invalid microVM ID %q", spec.ID)
+	}
+	spec = l.withDefaults(spec)
+	if filepath.Base(spec.FirecrackerBin) != filepath.Base(l.cfg.FirecrackerBin) {
+		return nil, fmt.Errorf("firecracker binary %s must be named %s, which jails and cleanup go by", spec.FirecrackerBin, filepath.Base(l.cfg.FirecrackerBin))
 	}
 	uid := l.cfg.UIDBase + spec.Slot.Index
 	jailDir := filepath.Join(l.jailsDir(), spec.ID)
@@ -180,14 +221,16 @@ func (l *Launcher) start(ctx context.Context, spec Spec, uid int, root string, c
 	if err != nil {
 		return nil, err
 	}
-	var output io.Writer = &cappedWriter{w: logFile, remaining: l.cfg.LogLimit}
+	tail := &tailBuffer{max: ConsoleTailBytes}
+	outputs := []io.Writer{&cappedWriter{w: logFile, remaining: l.cfg.LogLimit}, tail}
 	if spec.Console != nil {
-		output = io.MultiWriter(output, spec.Console)
+		outputs = append(outputs, ignoreErrors{spec.Console})
 	}
+	output := io.MultiWriter(outputs...)
 
-	cmd := exec.Command(l.cfg.JailerBin,
+	cmd := exec.Command(spec.JailerBin,
 		"--id", spec.ID,
-		"--exec-file", l.cfg.FirecrackerBin,
+		"--exec-file", spec.FirecrackerBin,
 		"--uid", strconv.Itoa(uid),
 		"--gid", strconv.Itoa(uid),
 		"--chroot-base-dir", l.cfg.ChrootBase,
@@ -210,6 +253,7 @@ func (l *Launcher) start(ctx context.Context, spec Spec, uid int, root string, c
 		ID:        spec.ID,
 		Slot:      spec.Slot,
 		logPath:   logPath,
+		tail:      tail,
 		StartedAt: time.Now(),
 		cmd:       cmd,
 		client:    NewClient(filepath.Join(root, apiSocketName)),
@@ -232,13 +276,14 @@ func (l *Launcher) start(ctx context.Context, spec Spec, uid int, root string, c
 }
 
 func (l *Launcher) configure(ctx context.Context, c *Client, spec Spec) error {
+	spec = l.withDefaults(spec)
 	metadata := spec.Metadata
 	if metadata == nil {
 		metadata = struct{}{}
 	}
 	steps := []func() error{
 		func() error {
-			return c.PutMachineConfig(ctx, MachineConfig{VCPUCount: l.cfg.VCPUs, MemSizeMiB: l.cfg.MemoryMiB})
+			return c.PutMachineConfig(ctx, MachineConfig{VCPUCount: spec.VCPUs, MemSizeMiB: spec.MemoryMiB})
 		},
 		func() error {
 			return c.PutBootSource(ctx, BootSource{KernelImagePath: kernelName, BootArgs: l.BootArgs(spec)})
@@ -336,6 +381,7 @@ type Machine struct {
 	StartedAt time.Time
 
 	logPath string
+	tail    *tailBuffer
 
 	cmd     *exec.Cmd
 	client  *Client
@@ -350,6 +396,10 @@ func (m *Machine) Done() <-chan struct{} { return m.done }
 // LogPath is the microVM's console log: the guest's serial console and
 // Firecracker's own messages.
 func (m *Machine) LogPath() string { return m.logPath }
+
+// ConsoleTail is the last ConsoleTailBytes of the console and Firecracker's
+// messages, whatever the log file kept.
+func (m *Machine) ConsoleTail() string { return m.tail.String() }
 
 // ExitErr is Firecracker's exit error. Only valid after Done is closed.
 func (m *Machine) ExitErr() error { return m.exitErr }
@@ -494,4 +544,40 @@ func PruneLogs(dir string, maxAge time.Duration) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// tailBuffer keeps the last max bytes written to it. It never fails.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(p) >= t.max {
+		t.buf = append(t.buf[:0], p[len(p)-t.max:]...)
+		return len(p), nil
+	}
+	if over := len(t.buf) + len(p) - t.max; over > 0 {
+		t.buf = append(t.buf[:0], t.buf[over:]...)
+	}
+	t.buf = append(t.buf, p...)
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
+}
+
+// ignoreErrors keeps a writer's errors from stopping the others in an
+// io.MultiWriter, which would stall Firecracker's output.
+type ignoreErrors struct{ w io.Writer }
+
+func (i ignoreErrors) Write(p []byte) (int, error) {
+	_, _ = i.w.Write(p)
+	return len(p), nil
 }
