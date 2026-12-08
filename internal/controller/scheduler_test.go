@@ -564,3 +564,30 @@ func TestAPassStartedByARefusalSeesItsHold(t *testing.T) {
 		t.Fatalf("a pass woken by the refusal placed on %q (%s)", server, why)
 	}
 }
+
+func TestImagesForKeepARegisteringRunnersImage(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	a, r := h.server("fsn1-01", roomy(), "sha256:1")
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if _, image := h.placedOn("fc-1"); image != repo+"@sha256:1" {
+		t.Fatalf("placed with %q", image)
+	}
+	// A rollout while fc-1 registers: the new digest becomes ready there.
+	h.scaleSet("linux", nil, "sha256:2", "sha256:1")
+	h.report(r, roomy(), nil, "sha256:1", "sha256:2")
+	server, err := h.st.Read.GetServer(context.Background(), a.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.s.imagesFor(context.Background(), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(got, func(i agentapi.ImageSpec) bool {
+		return i.Reference == repo+"@sha256:1" && slices.Contains(i.DiskGiB, 20)
+	}) {
+		t.Fatalf("the registering runner's image was dropped: %+v", got)
+	}
+}

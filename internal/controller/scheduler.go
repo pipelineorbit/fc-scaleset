@@ -512,7 +512,8 @@ func labelsText(labels map[string]string) string {
 // imagesFor is the images a server should have ready: for every scale set
 // it can run, the current digest at the scale set's disk size, and, until
 // that's ready there, the newest earlier digest that is
-// (docs/design/02-controller.md#images-and-firecracker).
+// (docs/design/02-controller.md#images-and-firecracker); and the images its
+// runners were placed with.
 func (s *scheduler) imagesFor(ctx context.Context, server db.Server) ([]agentapi.ImageSpec, error) {
 	scaleSets, err := scaleSetViews(ctx, s.store.Read)
 	if err != nil {
@@ -547,6 +548,18 @@ func (s *scheduler) imagesFor(ctx context.Context, server db.Server) ([]agentapi
 		add(repo+ss.digests[0], disk)
 		if d := sv.readyDigest(ss, disk); d != "" && d != ss.digests[0] {
 			add(repo+d, disk)
+		}
+	}
+	// And whatever the server's runners were placed with: one still
+	// registering isn't known to the agent yet, so nothing else keeps its
+	// image there through a rollout.
+	runners, err := s.store.Read.ListServerRunners(ctx, &server.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, rn := range runners {
+		if rn.Image != "" && rn.VMGoneAt == nil {
+			add(rn.Image, int(rn.DiskGiB))
 		}
 	}
 	out := make([]agentapi.ImageSpec, 0, len(sizes))
