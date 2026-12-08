@@ -148,6 +148,30 @@ func TestStartRefusesABinaryWithAnotherName(t *testing.T) {
 	assert.ErrorContains(t, err, "must be named firecracker")
 }
 
+func TestJailerCommandUsesTheSpecsBinaries(t *testing.T) {
+	cfg := Config{FirecrackerBin: "/usr/local/bin/firecracker", JailerBin: "/usr/local/bin/jailer", ChrootBase: "/srv/jail"}
+	spec := testSpec(t)
+	for name, tc := range map[string]struct {
+		cfg                 Config
+		firecracker, jailer string
+		want                [2]string
+	}{
+		"the Config's":     {cfg: cfg, want: [2]string{"/usr/local/bin/jailer", "/usr/local/bin/firecracker"}},
+		"the Spec's":       {cfg: cfg, firecracker: "/var/lib/fcs/bin/firecracker-1.18.0/firecracker", jailer: "/var/lib/fcs/bin/firecracker-1.18.0/jailer", want: [2]string{"/var/lib/fcs/bin/firecracker-1.18.0/jailer", "/var/lib/fcs/bin/firecracker-1.18.0/firecracker"}},
+		"an empty Config":  {firecracker: "/opt/fc/firecracker", jailer: "/opt/fc/jailer", want: [2]string{"/opt/fc/jailer", "/opt/fc/firecracker"}},
+		"one of each kind": {cfg: cfg, jailer: "/opt/fc/jailer", want: [2]string{"/opt/fc/jailer", "/usr/local/bin/firecracker"}},
+	} {
+		s := spec
+		s.FirecrackerBin, s.JailerBin = tc.firecracker, tc.jailer
+		cmd := NewLauncher(tc.cfg).jailerCommand(s, 10003)
+		assert.Equal(t, tc.want[0], cmd.Path, name)
+		args := strings.Join(cmd.Args, " ")
+		assert.Contains(t, args, "--exec-file "+tc.want[1]+" ", name)
+		assert.Contains(t, args, "--id fc-1234abcd --exec-file", name)
+		assert.Contains(t, args, "--uid 10003 --gid 10003", name)
+	}
+}
+
 func TestTailBuffer(t *testing.T) {
 	tb := &tailBuffer{max: 8}
 	for _, s := range []string{"abc", "defg", "hij"} {

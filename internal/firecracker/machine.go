@@ -239,17 +239,7 @@ func (l *Launcher) start(ctx context.Context, spec Spec, uid int, root string, c
 	}
 	output := io.MultiWriter(outputs...)
 
-	cmd := exec.Command(spec.JailerBin,
-		"--id", spec.ID,
-		"--exec-file", spec.FirecrackerBin,
-		"--uid", strconv.Itoa(uid),
-		"--gid", strconv.Itoa(uid),
-		"--chroot-base-dir", l.cfg.ChrootBase,
-		// No --cgroup settings: with version 2, jailer then leaves cgroups alone.
-		"--cgroup-version", "2",
-		"--",
-		"--api-sock", "/"+apiSocketName,
-	)
+	cmd := l.jailerCommand(spec, uid)
 	cmd.Stdout = output
 	cmd.Stderr = output
 	// Its own process group, so Ctrl-C in a terminal reaches only this
@@ -284,6 +274,23 @@ func (l *Launcher) start(ctx context.Context, spec Spec, uid int, root string, c
 		return m, err
 	}
 	return m, nil
+}
+
+// jailerCommand runs jailer for spec, which starts Firecracker in the jail
+// as uid.
+func (l *Launcher) jailerCommand(spec Spec, uid int) *exec.Cmd {
+	spec = l.withDefaults(spec)
+	return exec.Command(spec.JailerBin,
+		"--id", spec.ID,
+		"--exec-file", spec.FirecrackerBin,
+		"--uid", strconv.Itoa(uid),
+		"--gid", strconv.Itoa(uid),
+		"--chroot-base-dir", l.cfg.ChrootBase,
+		// No --cgroup settings: with version 2, jailer then leaves cgroups alone.
+		"--cgroup-version", "2",
+		"--",
+		"--api-sock", "/"+apiSocketName,
+	)
 }
 
 func (l *Launcher) configure(ctx context.Context, c *Client, spec Spec) error {
