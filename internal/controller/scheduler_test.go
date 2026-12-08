@@ -619,3 +619,26 @@ func TestImagesForSkipAnImageTooBigForItsDisk(t *testing.T) {
 		t.Fatalf("agents asked to prepare an image that can't fit: %+v, %v", got, err)
 	}
 }
+
+func TestAnAcceptedImageKeepsItsRepository(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	moved := "ghcr.io/acme/new-images"
+	// Accepted under repo, then the configuration moves to another
+	// repository whose image is rejected: the scale set keeps running the
+	// accepted one, under the repository it came from.
+	h.scaleSet("linux", func(c *ScaleSetConfig) { c.Image = moved + ":latest" }, "sha256:1")
+	h.tx(func(q *db.Queries, _ int64) error {
+		return q.SetScaleSetImage(context.Background(), db.SetScaleSetImageParams{ImageDigest: "sha256:1", RecentDigests: `["` + repo + `@sha256:1"]`, Name: "linux"})
+	})
+	a, _ := h.server("fsn1-01", roomy(), "sha256:1")
+	server, _ := h.st.Read.GetServer(context.Background(), a.id)
+	got, err := h.s.imagesFor(context.Background(), server)
+	if err != nil || len(got) != 1 || got[0].Reference != repo+"@sha256:1" {
+		t.Fatalf("images %+v, %v", got, err)
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	if _, image := h.placedOn("fc-1"); image != repo+"@sha256:1" {
+		t.Fatalf("placed with %q", image)
+	}
+}

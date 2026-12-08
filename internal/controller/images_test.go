@@ -107,7 +107,7 @@ func TestANewDigestRollsOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := h.row()
-	if row.ImageDigest != sha('a') || row.RecentDigests != fmt.Sprintf(`[%q]`, sha('a')) {
+	if row.ImageDigest != sha('a') || row.RecentDigests != fmt.Sprintf(`[%q]`, repo+"@"+sha('a')) {
 		t.Fatalf("digest %s, recent %s", row.ImageDigest, row.RecentDigests)
 	}
 	select {
@@ -131,7 +131,7 @@ func TestANewDigestRollsOut(t *testing.T) {
 	}
 	var recent []string
 	_ = json.Unmarshal([]byte(h.row().RecentDigests), &recent)
-	if len(recent) != recentDigests || recent[0] != sha('g') || recent[4] != sha('c') {
+	if len(recent) != recentDigests || recent[0] != repo+"@"+sha('g') || recent[4] != repo+"@"+sha('c') {
 		t.Fatalf("recent %v", recent)
 	}
 }

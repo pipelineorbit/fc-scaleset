@@ -113,10 +113,16 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 		return r.reject(ctx, cfg.Name, row, digest, fmt.Sprintf("its root file system is %d bytes, more than the scale set's %d GiB disk", m.Rootfs.Uncompressed, cfg.DiskGiB))
 	}
 
+	// Kept as full references: the configured repository can change, and
+	// an earlier digest is only found under the one it was accepted from.
+	repo := repositoryOf(cfg.Image)
+	if repo == "" {
+		return fmt.Errorf("image reference %q doesn't parse", cfg.Image)
+	}
 	var recent []string
 	_ = json.Unmarshal([]byte(row.RecentDigests), &recent)
-	recent = slices.DeleteFunc(recent, func(d string) bool { return d == digest })
-	recent = append([]string{digest}, recent...)
+	recent = slices.DeleteFunc(recent, func(r string) bool { return r == digest || digestOf(r) == digest })
+	recent = append([]string{repo + "@" + digest}, recent...)
 	recent = recent[:min(len(recent), recentDigests)]
 	raw, _ := json.Marshal(recent)
 	now := r.now()
