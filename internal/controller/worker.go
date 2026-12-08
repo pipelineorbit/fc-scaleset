@@ -89,9 +89,10 @@ type worker struct {
 	// runner changes exclusive, so a decision never mixes old phases with
 	// new counts.
 	scaleMu sync.Mutex
-	// afterSnapshot, if set, runs once a pass has read its runners: for
-	// tests.
+	// afterSnapshot, if set, runs once a pass has read its runners, and
+	// failRecord, if set, fails recording job messages: for tests.
 	afterSnapshot func()
+	failRecord    func() error
 
 	// sessionMu is held for reading while a runner is published, and for
 	// writing while the session ends, so a runner is only published while
@@ -412,13 +413,13 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	// by a scaling decision, never one without the other.
 	w.scaleMu.Lock()
 	defer w.scaleMu.Unlock()
-	w.mu.Lock()
-	if msg.Statistics != nil {
-		w.stats = msg.Statistics
-	}
-	w.mu.Unlock()
 	var servers []*string
 	err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		if w.failRecord != nil {
+			if err := w.failRecord(); err != nil {
+				return err
+			}
+		}
 		servers = servers[:0]
 		record := func(base scaleset.JobMessageBase, runner, result string) error {
 			return q.UpsertJob(ctx, w.jobParams(base, runner, result, now))
@@ -473,6 +474,13 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to record job messages: %w", err)
+	}
+	// Published only once the changes they go with are committed: a
+	// message that fails is redelivered, statistics and all.
+	if msg.Statistics != nil {
+		w.mu.Lock()
+		w.stats = msg.Statistics
+		w.mu.Unlock()
 	}
 	w.changed(servers...)
 	w.wake()

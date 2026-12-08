@@ -1028,3 +1028,23 @@ func TestAScalingDecisionNeverMixesOldPhasesWithNewCounts(t *testing.T) {
 		t.Fatalf("fc-idle was removed by old phases with new counts, leaving no runner: %s %q", rn.Phase, rn.EndReason)
 	}
 }
+
+func TestAMessageThatFailsToRecordLeavesTheStatisticsAlone(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.live(3)
+	h.w.failRecord = func() error { return errors.New("the disk is full") }
+	err := h.w.Scale(context.Background(), &scaleset.RunnerScaleSetMessage{
+		MessageID:            2,
+		Statistics:           &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 0},
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "fc-1", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 1}}},
+	})
+	if err == nil {
+		t.Fatal("the failed message was acknowledged")
+	}
+	h.w.mu.Lock()
+	assigned := h.w.stats.TotalAssignedJobs
+	h.w.mu.Unlock()
+	if assigned != 3 {
+		t.Fatalf("the failed message's statistics were kept: %d assigned jobs", assigned)
+	}
+}
