@@ -91,6 +91,9 @@ type vm struct {
 	tail          string
 	// tailPending: tail hasn't been in an accepted report yet.
 	tailPending bool
+	// errDelivered: err has been in an accepted report. Like a tail, it's
+	// sent until then, and not after, so it takes no more room.
+	errDelivered bool
 	// done: the controller is finished with it, so it's no longer reported.
 	done bool
 	// terminated: the runner is terminated, or a full list left it out, so
@@ -215,18 +218,23 @@ func (r *runtime) handleError(ctx context.Context, request string, err error) er
 		return err
 	}
 	if agentapi.HasCode(err, agentapi.CodeReconnectRequired) {
-		_, _, cerr := r.session.Client.Connect(ctx, agentapi.ConnectRequest{AgentVersion: r.agent.version})
-		if cerr == nil {
-			r.logger.Info("connected again, as the controller asked")
-			r.mu.Lock()
-			r.full = true
-			r.mu.Unlock()
+		// The same run again, retried as connecting always is: with backoff,
+		// Retry-After and a minute for an unsupported version.
+		cerr := r.agent.retry(ctx, "connect", func() error {
+			_, _, err := r.session.Client.Connect(ctx, agentapi.ConnectRequest{AgentVersion: r.agent.version})
+			return err
+		}, agentapi.Fatal)
+		if cerr != nil {
+			if agentapi.Fatal(cerr) {
+				return cerr
+			}
 			return nil
 		}
-		if agentapi.Fatal(cerr) {
-			return cerr
-		}
-		err = cerr
+		r.logger.Info("connected again, as the controller asked")
+		r.mu.Lock()
+		r.full = true
+		r.mu.Unlock()
+		return nil
 	}
 	r.logger.Warn("failed to reach the controller; retrying", "request", request, "error", err)
 	return nil
@@ -373,9 +381,11 @@ func (r *runtime) reconcileLoop(ctx context.Context) error {
 
 // reconcile boots what's taken and stops what should stop.
 func (r *runtime) reconcile(ctx context.Context) {
-	now := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// After the lock: an answer applied meanwhile may hold a stop time
+	// that's already passed.
+	now := time.Now()
 	if r.shuttingDown {
 		return
 	}
@@ -436,24 +446,27 @@ func (r *runtime) launch(ctx context.Context, v *vm) {
 	<-r.launches
 	r.mu.Lock()
 	v.cancelLaunch()
+	var tail string
 	if err == nil && v.cancelReason != "" {
 		// The launch finished as it was cancelled: stop what it booted.
 		r.mu.Unlock()
 		_ = h.Stop(context.WithoutCancel(ctx))
+		tail = h.ConsoleTail()
 		r.mu.Lock()
 		err = errors.New(v.cancelReason)
 	}
 	if err != nil {
+		var t interface{ ConsoleTail() string }
+		if errors.As(err, &t) {
+			tail = t.ConsoleTail()
+		}
 		if v.cancelReason != "" {
 			err = errors.New(v.cancelReason)
 		}
 		v.state, v.since = agentapi.VMFailed, time.Now()
 		v.err = sanitize(err.Error(), agentapi.MaxErrorBytes)
-		var t interface{ ConsoleTail() string }
-		if errors.As(err, &t) {
-			v.tail = sanitize(t.ConsoleTail(), agentapi.MaxConsoleTailBytes)
-			v.tailPending = v.tail != ""
-		}
+		v.tail = sanitize(tail, agentapi.MaxConsoleTailBytes)
+		v.tailPending = v.tail != ""
 		r.mu.Unlock()
 		r.logger.Warn("failed to boot a runner", "runner", spec.Name, "error", err)
 		wake(r.reportWake)
@@ -485,6 +498,14 @@ func (r *runtime) launch(ctx context.Context, v *vm) {
 		wake(r.reportWake)
 		<-h.Done()
 	case <-h.Done():
+		// A guest that printed the line and exited at once: both are ready.
+		select {
+		case <-h.Listening():
+			r.mu.Lock()
+			v.listening = true
+			r.mu.Unlock()
+		default:
+		}
 	}
 	exit := h.Exit()
 	r.mu.Lock()
@@ -545,6 +566,7 @@ func (r *runtime) reportLoop(ctx context.Context) error {
 	t := time.NewTimer(0)
 	defer t.Stop()
 	var last, notBefore time.Time
+	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -569,11 +591,18 @@ func (r *runtime) reportLoop(ctx context.Context) error {
 			if err := r.handleError(ctx, "status", err); err != nil {
 				return err
 			}
+			// Backoff, as for every retry, or longer if the controller says
+			// so: a failing controller isn't sent a report every second.
+			wait := agentapi.Backoff(failures, r.agent.jitter())
+			failures++
 			var apiErr *agentapi.Error
-			if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
-				next = max(next, apiErr.RetryAfter)
-				notBefore = time.Now().Add(apiErr.RetryAfter)
+			if errors.As(err, &apiErr) {
+				wait = max(wait, apiErr.RetryAfter)
 			}
+			next = max(next, wait)
+			notBefore = time.Now().Add(wait)
+		} else {
+			failures = 0
 		}
 		if !t.Stop() {
 			select {
@@ -587,7 +616,7 @@ func (r *runtime) reportLoop(ctx context.Context) error {
 
 // report sends the server's full state.
 func (r *runtime) report(ctx context.Context) error {
-	st, tails := r.snapshot()
+	st, sent := r.snapshot()
 	resp, _, err := r.session.Client.Status(ctx, st)
 	if err != nil {
 		var apiErr *agentapi.Error
@@ -600,14 +629,20 @@ func (r *runtime) report(ctx context.Context) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, name := range tails {
+	for name, d := range sent {
 		if v := r.vms[name]; v != nil {
-			v.tailPending = false
+			if d.tail {
+				v.tailPending = false
+			}
+			if d.err == v.err {
+				v.errDelivered = true
+			}
 		}
 	}
 	for _, name := range resp.Done {
-		// A running microVM is never done, and a tail is delivered first.
-		if v := r.vms[name]; v != nil && agentapi.Over(v.state) && !v.tailPending {
+		// A running microVM is never done, and its diagnostics are
+		// delivered first.
+		if v := r.vms[name]; v != nil && agentapi.Over(v.state) && !v.tailPending && (v.err == "" || v.errDelivered) {
 			v.done = true
 		}
 	}
@@ -618,9 +653,14 @@ func (r *runtime) report(ctx context.Context) error {
 	return nil
 }
 
-// snapshot is the next report, and the runners whose console tails are in
-// it.
-func (r *runtime) snapshot() (agentapi.Status, []string) {
+// sentDiagnostics is what a report carried for one runner.
+type sentDiagnostics struct {
+	err  string
+	tail bool
+}
+
+// snapshot is the next report, and the diagnostics in it, by runner.
+func (r *runtime) snapshot() (agentapi.Status, map[string]sentDiagnostics) {
 	host, _ := json.Marshal(r.host.Host())
 	images, _ := json.Marshal(r.host.Images())
 	r.mu.Lock()
@@ -638,23 +678,26 @@ func (r *runtime) snapshot() (agentapi.Status, []string) {
 	diagnostics := !r.noDiagnostics
 	r.noDiagnostics = false
 	budget := agentapi.MaxDiagnosticsBytes
-	var tails []string
+	sent := map[string]sentDiagnostics{}
 	for _, name := range slices.Sorted(maps.Keys(r.vms)) {
 		v := r.vms[name]
 		if v.done {
 			continue
 		}
 		m := agentapi.MicroVM{Name: name, State: v.state, Listening: v.listening, Exit: v.exit, Since: v.since.UTC()}
-		if diagnostics && v.err != "" && len(v.err) <= budget {
-			m.Error = v.err
+		var d sentDiagnostics
+		if diagnostics && v.err != "" && !v.errDelivered && len(v.err) <= budget {
+			m.Error, d.err = v.err, v.err
 			budget -= len(v.err)
 		}
 		if diagnostics && v.tailPending && len(v.tail) <= budget {
-			m.ConsoleTail = v.tail
+			m.ConsoleTail, d.tail = v.tail, true
 			budget -= len(v.tail)
-			tails = append(tails, name)
+		}
+		if d.err != "" || d.tail {
+			sent[name] = d
 		}
 		st.MicroVMs = append(st.MicroVMs, m)
 	}
-	return st, tails
+	return st, sent
 }

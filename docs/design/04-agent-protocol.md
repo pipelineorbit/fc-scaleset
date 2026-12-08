@@ -351,9 +351,10 @@ Diagnostics, `error` and `consoleTail`, are cleaned by the agent: valid UTF-8,
 no NUL bytes, no control characters other than newlines and tabs, and no
 terminal escape sequences. The controller checks them again, and stores them
 apart from the report's other changes, so a diagnostic it can't store never
-fails a report. Each console tail is delivered once: it goes with the next
+fails a report. Each error and console tail is delivered once: it goes with the next
 report that has room for it in the diagnostics budget, until a report that
-includes it is accepted, and later reports leave it out.
+includes it is accepted, and later reports leave it out. The agent stops
+reporting a microVM listed in `done` only once both are delivered.
 
 If a report is lost, the next one, 10 seconds later, says everything again.
 

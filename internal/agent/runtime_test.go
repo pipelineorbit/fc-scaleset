@@ -50,6 +50,9 @@ type fakeLauncher struct {
 	block     chan struct{}
 	active    int
 	maxActive int
+	// ready makes Launch return a microVM that has already listened and
+	// exited.
+	ready bool
 }
 
 func (l *fakeLauncher) Launch(ctx context.Context, spec VMSpec) (VM, error) {
@@ -75,6 +78,10 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec VMSpec) (VM, error) {
 		return nil, err
 	}
 	v := &fakeVM{spec: spec, listening: make(chan struct{}), done: make(chan struct{}), tail: "booting " + spec.Name + "\x1b[0m\n"}
+	if l.ready {
+		close(v.listening)
+		v.end(agentapi.ExitGuestReboot)
+	}
 	l.vms[spec.Name] = v
 	return v, nil
 }
@@ -213,6 +220,19 @@ func (h *harness) vmState(name string) agentapi.MicroVM {
 	return agentapi.MicroVM{}
 }
 
+// reportedError is the error a report carried for a runner: each is sent
+// until a report with it is accepted, then not again.
+func (h *harness) reportedError(name string) string {
+	for _, st := range h.f.allReports(h.serverID) {
+		for _, m := range st.MicroVMs {
+			if m.Name == name && m.Error != "" {
+				return m.Error
+			}
+		}
+	}
+	return ""
+}
+
 func (h *harness) eventually(what string, cond func() bool) {
 	h.t.Helper()
 	require.Eventually(h.t, cond, 5*time.Second, 5*time.Millisecond, what)
@@ -284,14 +304,14 @@ func TestRefusesWhatDoesntFit(t *testing.T) {
 
 	h.f.assign(h.serverID, runner("fc-2"))
 	h.reportedAs("fc-2", agentapi.VMRefused)
-	assert.Equal(t, "needs 16384 MiB of memory, 8192 free", h.vmState("fc-2").Error)
+	assert.Equal(t, "needs 16384 MiB of memory, 8192 free", h.reportedError("fc-2"))
 
 	other := runner("fc-3")
 	other.Image = testImage + "-other"
 	other.MemoryMiB = 1024
 	h.f.assign(h.serverID, other)
 	h.reportedAs("fc-3", agentapi.VMRefused)
-	assert.Contains(t, h.vmState("fc-3").Error, "isn't ready here at 40 GiB")
+	assert.Contains(t, h.reportedError("fc-3"), "isn't ready here at 40 GiB")
 
 	// A repeat of a refused runner doesn't take it.
 	h.f.update("fc-2", func(*agentapi.Assignment) {})
@@ -351,7 +371,7 @@ func TestEnforcesStopTimes(t *testing.T) {
 	passed.StopIn = &zero
 	h.f.assign(h.serverID, passed)
 	h.reportedAs("fc-2", agentapi.VMFailed)
-	assert.Equal(t, "its stop time passed before it booted", h.vmState("fc-2").Error)
+	assert.Equal(t, "its stop time passed before it booted", h.reportedError("fc-2"))
 	assert.Nil(t, h.launcher.vm("fc-2"))
 }
 
@@ -362,7 +382,7 @@ func TestBootFailures(t *testing.T) {
 	h.launcher.mu.Unlock()
 	h.f.assign(h.serverID, runner("fc-1"))
 	h.reportedAs("fc-1", agentapi.VMFailed)
-	assert.Equal(t, "copy root file system: no space left on device", h.vmState("fc-1").Error)
+	assert.Equal(t, "copy root file system: no space left on device", h.reportedError("fc-1"))
 
 	// It's never retried in this run.
 	h.f.update("fc-1", func(*agentapi.Assignment) {})
@@ -551,7 +571,7 @@ func TestAStopDuringBootCancelsTheLaunch(t *testing.T) {
 	h.reportedAs("fc-1", agentapi.VMBooting)
 	h.f.update("fc-1", func(a *agentapi.Assignment) { a.Desired = agentapi.DesiredStopped; a.Phase = agentapi.PhaseStopping })
 	h.reportedAs("fc-1", agentapi.VMFailed)
-	assert.Equal(t, "stopped before it booted", h.vmState("fc-1").Error)
+	assert.Equal(t, "stopped before it booted", h.reportedError("fc-1"))
 	assert.Nil(t, h.launcher.vm("fc-1"), "the launch was cancelled")
 	close(block)
 }
@@ -597,4 +617,49 @@ func TestAnEmptyControllerIsntPolledInALoop(t *testing.T) {
 	assert.GreaterOrEqual(t, n, 2)
 	h.f.assign(h.serverID, runner("fc-1"))
 	h.reportedAs("fc-1", agentapi.VMRunning)
+}
+
+func TestErrorsAreDeliveredOnceAndBeforeDone(t *testing.T) {
+	h := start(t, Resources{VCPUs: 1, MemoryMiB: 1024, DiskGiB: 100, MicroVMs: 10})
+	// Refused for room; the 413 makes the next report go without
+	// diagnostics, and done mustn't hide the error meanwhile.
+	h.f.fail(agentapi.PathStatus, 413, agentapi.CodeTooLarge)
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.eventually("the error delivered", func() bool { return h.reportedError("fc-1") != "" })
+	var with int
+	for _, st := range h.f.allReports(h.serverID) {
+		for _, m := range st.MicroVMs {
+			if m.Error != "" {
+				with++
+			}
+		}
+	}
+	assert.Equal(t, 1, with, "sent until accepted, then not again")
+}
+
+func TestAGuestThatListensAndExitsAtOnceWasListening(t *testing.T) {
+	h := start(t, roomy)
+	h.launcher.mu.Lock()
+	h.launcher.ready = true
+	h.launcher.mu.Unlock()
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.reportedAs("fc-1", agentapi.VMExited)
+	assert.True(t, h.vmState("fc-1").Listening)
+}
+
+func TestFailedReportsBackOff(t *testing.T) {
+	h := start(t, roomy)
+	h.f.assign(h.serverID, runner("fc-1"))
+	h.reportedAs("fc-1", agentapi.VMRunning)
+	before := len(h.f.requests(agentapi.PathStatus))
+	h.f.fail(agentapi.PathStatus, 503, agentapi.CodeUnavailable)
+	h.f.fail(agentapi.PathStatus, 503, agentapi.CodeUnavailable)
+	// Changes keep waking the report loop meanwhile.
+	h.f.assign(h.serverID, runner("fc-2"))
+	h.f.assign(h.serverID, runner("fc-3"))
+	h.reportedAs("fc-3", agentapi.VMRunning)
+	reqs := h.f.requests(agentapi.PathStatus)[before:]
+	require.GreaterOrEqual(t, len(reqs), 3)
+	assert.GreaterOrEqual(t, reqs[1].Sub(reqs[0]), 900*time.Millisecond, "a second after the first failure")
+	assert.GreaterOrEqual(t, reqs[2].Sub(reqs[1]), 1900*time.Millisecond, "two after the second")
 }
