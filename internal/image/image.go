@@ -159,7 +159,7 @@ func NewRepository(source string) (*remote.Repository, string, error) {
 // Export copies the image's kernel, root file system (sparse) and image info,
 // if it has any, into dir, the layout fc-runner-images' build.sh writes. It
 // refuses to replace files that are already there.
-func (img *Image) Export(dir string) error {
+func (img *Image) Export(ctx context.Context, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -169,14 +169,16 @@ func (img *Image) Export(dir string) error {
 		files[info] = InfoFile
 	}
 	for src, name := range files {
-		if err := copySparse(src, filepath.Join(dir, name)); err != nil {
+		if err := copySparse(ctx, src, filepath.Join(dir, name)); err != nil {
 			return fmt.Errorf("failed to export %s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-func copySparse(src, dst string) error {
+// copySparse copies src to a new file dst, leaving holes for blocks of
+// zeros. A copy that fails or is cancelled is deleted.
+func copySparse(ctx context.Context, src, dst string) (err error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -186,12 +188,30 @@ func copySparse(src, dst string) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			os.Remove(dst)
+		}
+	}()
 	w := &sparseWriter{f: out}
-	if _, err := io.Copy(w, in); err != nil {
+	if _, err := io.Copy(w, contextReader{ctx, in}); err != nil {
 		out.Close()
 		return err
 	}
 	return w.Close()
+}
+
+// contextReader stops a long copy once ctx ends.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // DockerConfigPath returns the Docker config file that holds registry
@@ -227,6 +247,12 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 	key := strings.ReplaceAll(desc.Digest.String(), ":", "-")
 	dir := filepath.Join(s.Dir, key)
 	img := &Image{Key: key, Source: source + "@" + desc.Digest.String(), Kernel: filepath.Join(dir, KernelFile), Rootfs: filepath.Join(dir, RootfsFile)}
+	// Checked before a cached copy is used too, so an image an older
+	// release accepted doesn't escape the contract.
+	m, err := fetchManifest(ctx, src, desc)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", source, err)
+	}
 	// The directory only appears, by a rename, once the image is complete.
 	if _, err := os.Stat(img.Rootfs); err == nil {
 		s.logger().Info("Image is already in the store", slog.String("image", img.Source))
@@ -236,10 +262,6 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 		return img, nil
 	}
 
-	m, err := fetchManifest(ctx, src, desc)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", source, err)
-	}
 	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
 		return nil, err
 	}

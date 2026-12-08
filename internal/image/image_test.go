@@ -143,13 +143,14 @@ func TestPull(t *testing.T) {
 	assert.Equal(t, "20261130.1", img.Info.Version)
 	assert.Equal(t, "2.338.2", img.Info.Tools["actions-runner"])
 
-	// A second pull of the same digest uses the store.
+	// A second pull of the same digest uses the store, after checking the
+	// manifest again.
 	fetches := target.fetches
 	again, err := s.Pull(ctx, target, "registry.example/images/ubuntu-24.04:latest", "latest")
 	require.NoError(t, err)
 	assert.Equal(t, img.Key, again.Key)
 	assert.Equal(t, "6.18.66", again.Info.KernelVersion)
-	assert.Equal(t, fetches, target.fetches)
+	assert.Equal(t, fetches+1, target.fetches, "only the manifest")
 
 	entries, err := os.ReadDir(s.Dir)
 	require.NoError(t, err)

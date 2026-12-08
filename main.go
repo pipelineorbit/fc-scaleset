@@ -537,7 +537,7 @@ func exportImage(ctx context.Context, logger *slog.Logger, c PullConfig) error {
 	if err != nil {
 		return err
 	}
-	if err := img.Export(c.Dir); err != nil {
+	if err := img.Export(ctx, c.Dir); err != nil {
 		return err
 	}
 	fmt.Printf("%s\n%s\n", img.Source, c.Dir)

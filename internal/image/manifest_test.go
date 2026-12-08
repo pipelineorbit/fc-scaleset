@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +53,23 @@ func TestPullChecksTheContract(t *testing.T) {
 			assert.Empty(t, entries, "nothing is fetched or written")
 		})
 	}
+}
+
+func TestPullChecksACachedImage(t *testing.T) {
+	// An image an older release pulled, before sizes were declared.
+	ctx := context.Background()
+	a := validArtifact(t)
+	delete(a.uncompressed, RootfsMediaType)
+	registry := pushArtifact(t, a)
+	desc, err := registry.Resolve(ctx, "latest")
+	require.NoError(t, err)
+	s := &Store{Dir: t.TempDir()}
+	cached := filepath.Join(s.Dir, strings.ReplaceAll(desc.Digest.String(), ":", "-"))
+	require.NoError(t, os.MkdirAll(cached, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(cached, RootfsFile), []byte("ext4"), 0o644))
+
+	_, err = s.Pull(ctx, registry, "x", "latest")
+	require.ErrorIs(t, err, ErrNotRunnerImage)
 }
 
 func TestPullStopsAtTheDeclaredSize(t *testing.T) {
@@ -167,7 +185,7 @@ func TestPushPullExport(t *testing.T) {
 	assert.Equal(t, "20261208.1", img.Info.Version)
 
 	out := filepath.Join(t.TempDir(), "exported")
-	require.NoError(t, img.Export(out))
+	require.NoError(t, img.Export(context.Background(), out))
 	for _, name := range []string{KernelFile, RootfsFile, InfoFile} {
 		want, err := os.ReadFile(filepath.Join(dir, name))
 		require.NoError(t, err)
@@ -175,7 +193,7 @@ func TestPushPullExport(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, bytes.Equal(want, got), name)
 	}
-	err = img.Export(out)
+	err = img.Export(context.Background(), out)
 	require.Error(t, err, "export never replaces files")
 	assert.True(t, errors.Is(err, os.ErrExist))
 }
@@ -197,6 +215,37 @@ func TestPushChecksTheFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, InfoFile), []byte("not json"), 0o644))
 	_, err = Push(ctx, dir, memory.New(), "dev", PushOptions{})
 	require.ErrorContains(t, err, "isn't a JSON object")
+
+	// A huge, sparse image.json is refused without being read into memory.
+	require.NoError(t, os.Truncate(filepath.Join(dir, InfoFile), 8<<30))
+	_, err = Push(ctx, dir, memory.New(), "dev", PushOptions{})
+	require.ErrorContains(t, err, "more than")
+	require.NoError(t, os.Remove(filepath.Join(dir, InfoFile)))
+
+	// A kernel CheckManifest would refuse is never pushed.
+	registry := memory.New()
+	require.NoError(t, os.Truncate(filepath.Join(dir, KernelFile), maxKernelBytes+1))
+	_, err = Push(ctx, dir, registry, "dev", PushOptions{})
+	require.ErrorContains(t, err, "more than")
+	_, err = registry.Resolve(ctx, "dev")
+	require.Error(t, err, "no tag was pushed")
+}
+
+func TestPushAndExportStopWhenCancelled(t *testing.T) {
+	dir := t.TempDir()
+	testKernel(t, filepath.Join(dir, KernelFile), elf.EM_X86_64)
+	testRootfs(t, filepath.Join(dir, RootfsFile), 64<<20)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := Push(ctx, dir, memory.New(), "dev", PushOptions{})
+	require.ErrorIs(t, err, context.Canceled)
+
+	img := &Image{Kernel: filepath.Join(dir, KernelFile), Rootfs: filepath.Join(dir, RootfsFile)}
+	out := t.TempDir()
+	require.ErrorIs(t, img.Export(ctx, out), context.Canceled)
+	entries, err := os.ReadDir(out)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "an incomplete file is deleted")
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, KernelFile), []byte("bzImage"), 0o644))
 	_, err = Push(ctx, dir, memory.New(), "dev", PushOptions{})

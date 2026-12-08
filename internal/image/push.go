@@ -55,16 +55,25 @@ func Push(ctx context.Context, dir string, dst oras.Target, tag string, opts Pus
 	if err := checkRootfs(rootfs); err != nil {
 		return ocispec.Descriptor{}, err
 	}
+	// Refused before anything is compressed or pushed: CheckManifest would
+	// refuse the image anyway.
+	for path, limit := range map[string]int64{kernel: maxKernelBytes, rootfs: maxRootfsBytes} {
+		if fi, err := os.Stat(path); err != nil {
+			return ocispec.Descriptor{}, err
+		} else if fi.Size() > limit {
+			return ocispec.Descriptor{}, fmt.Errorf("%s is %d bytes, more than the %d a runner image may have", path, fi.Size(), limit)
+		}
+	}
 	annotations := map[string]string{ocispec.AnnotationCreated: opts.Now().UTC().Format(time.RFC3339)}
 	var info []byte
-	switch raw, err := os.ReadFile(filepath.Join(dir, InfoFile)); {
+	switch raw, err := readLimited(filepath.Join(dir, InfoFile), maxInfoBytes+1); {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		return ocispec.Descriptor{}, err
 	default:
 		var parsed Info
 		if len(raw) > maxInfoBytes {
-			return ocispec.Descriptor{}, fmt.Errorf("%s is %d bytes, more than %d", InfoFile, len(raw), maxInfoBytes)
+			return ocispec.Descriptor{}, fmt.Errorf("%s is more than %d bytes", InfoFile, maxInfoBytes)
 		}
 		if err := json.Unmarshal(raw, &parsed); err != nil {
 			return ocispec.Descriptor{}, fmt.Errorf("%s isn't a JSON object: %w", InfoFile, err)
@@ -101,6 +110,11 @@ func Push(ctx context.Context, dir string, dst oras.Target, tag string, opts Pus
 		desc.Annotations = map[string]string{ocispec.AnnotationTitle: InfoFile}
 		layers = append(layers, desc)
 	}
+	// A push that succeeds never replaces a tag with an image this build
+	// would refuse.
+	if _, err := CheckManifest(ocispec.Manifest{MediaType: ocispec.MediaTypeImageManifest, ArtifactType: ArtifactType, Layers: layers}); err != nil {
+		return ocispec.Descriptor{}, err
+	}
 	manifest, err := oras.PackManifest(ctx, dst, oras.PackManifestVersion1_1, ArtifactType, oras.PackManifestOptions{
 		Layers:              layers,
 		ManifestAnnotations: annotations,
@@ -133,7 +147,7 @@ func pushCompressed(ctx context.Context, dst oras.Target, path, mediaType, tmpDi
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
-	uncompressed, err := io.Copy(enc, in)
+	uncompressed, err := io.Copy(enc, contextReader{ctx, in})
 	if err != nil {
 		enc.Close()
 		return ocispec.Descriptor{}, err
@@ -188,4 +202,15 @@ func checkRootfs(path string) error {
 		return fmt.Errorf("%s isn't an ext4 file system", path)
 	}
 	return nil
+}
+
+// readLimited reads at most limit bytes of a file, so a huge or sparse file
+// can't exhaust memory before its size is checked.
+func readLimited(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
 }
