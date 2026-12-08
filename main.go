@@ -95,7 +95,7 @@ func (c *PushConfig) Validate() error {
 	if err != nil {
 		return fmt.Errorf("--image %q isn't an OCI reference: %w", c.Image, err)
 	}
-	if ref.Reference == "" || strings.HasPrefix(ref.Reference, "sha256:") {
+	if ref.ValidateReferenceAsTag() != nil {
 		return fmt.Errorf("--image %q needs a tag to push to, such as %s:dev", c.Image, ref.Registry+"/"+ref.Repository)
 	}
 	if info, err := os.Stat(c.Dir); err != nil || !info.IsDir() {
@@ -529,11 +529,8 @@ func exportImage(ctx context.Context, logger *slog.Logger, c PullConfig) error {
 	}
 	defer os.RemoveAll(tmp)
 	store := &image.Store{Dir: tmp, Logger: logger}
-	target, reference, err := image.NewRemote(c.Image)
-	if err != nil {
-		return err
-	}
-	img, err := store.Pull(ctx, target, c.Image, reference)
+	// A registry reference, or an image directory, as everywhere else.
+	img, err := store.Get(ctx, c.Image)
 	if err != nil {
 		return err
 	}
