@@ -96,3 +96,16 @@ jobs:
         uses: docker://rhysd/actionlint:1.7.12
         with:
           args: -color
+      - name: sqlc
+        # The generated code in internal/store/db matches the queries and
+        # migrations, with the release and SHA-256 pinned in versions.env.
+        run: |
+          # shellcheck source=/dev/null
+          source versions.env
+          tarball=sqlc_${SQLC_VERSION}_linux_amd64.tar.gz
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/sqlc-dev/sqlc/releases/download/v$SQLC_VERSION/$tarball"
+          echo "$SQLC_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c --quiet
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" sqlc
+          "$RUNNER_TEMP/sqlc" diff
+          "$RUNNER_TEMP/sqlc" vet
