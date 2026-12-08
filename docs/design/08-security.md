@@ -35,7 +35,7 @@ backups like the controller's other secrets, since they hold its CA key.
 | Boundary | Protected by |
 |---|---|
 | Controller and GitHub | HTTPS; the scale set's GitHub App (recommended) or token, with the permissions in [host/README.md](../../host/README.md#the-env-file) |
-| Agents and the controller | TLS 1.3, with the controller's CA pinned from the join token, checked in the handshake before the token is sent, or a certificate you provide; a per-server bearer token; numbered runs, so a stale process can't act |
+| Agents and the controller | TLS 1.3, verified against the controller's CA carried in the join token, before anything is sent, or a certificate you provide; a per-server bearer token; numbered runs, so a stale process can't act |
 | Each agent and other servers' work | The token identifies one server, and every read and change is limited to that server's runners |
 | A microVM and its host | Firecracker, jailer's chroot and seccomp filters, a UID per microVM, and nftables rules: guests can't reach the host, each other, private ranges other than the addresses the server allows, the controller, or port 25, and can only send from their own address |
 | A guest image and its host | The image's file system is checked and grown by an unprivileged user, not root, and each part may only be as big as the image declares |
