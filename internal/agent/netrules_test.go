@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strings"
@@ -102,4 +103,52 @@ enp34s0	00000000	0131E941	0003	0	0	0	00000000	0	0	0
 
 	_, err = DefaultRouteInterface(strings.NewReader(strings.Split(routes, "\n")[0]))
 	assert.ErrorContains(t, err, "network.uplink")
+}
+
+type fakeResolver struct {
+	addrs []netip.Addr
+	err   error
+	asked string
+}
+
+func (r *fakeResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	r.asked = network + " " + host
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return r.addrs, r.err
+}
+
+func TestControllerAddressesAreResolved(t *testing.T) {
+	c, err := ParseConfig([]byte("controller: https://ctl.example.com:8443\nname: a1\nnetwork: {uplink: eth0}\n"))
+	require.NoError(t, err)
+	v4, v6 := netip.MustParseAddr("203.0.113.9"), netip.MustParseAddr("2001:db8::9")
+	for name, tc := range map[string]struct {
+		addrs []netip.Addr
+		want  string
+	}{
+		"IPv4 only":  {[]netip.Addr{v4}, "elements = { 203.0.113.9 }"},
+		"dual stack": {[]netip.Addr{v6, v4, netip.MustParseAddr("::ffff:203.0.113.10")}, "elements = { 203.0.113.10, 203.0.113.9 }"},
+		"IPv6 only":  {[]netip.Addr{v6}, ""},
+	} {
+		r := &fakeResolver{addrs: tc.addrs}
+		rules, err := c.NetworkRules(context.Background(), r)
+		require.NoError(t, err, name)
+		assert.Equal(t, "ip ctl.example.com", r.asked, "any family")
+		script, err := rules.Render()
+		require.NoError(t, err)
+		set := script[strings.Index(script, "set controller"):strings.Index(script, "# 1.")]
+		if tc.want == "" {
+			assert.NotContains(t, set, "elements", name+": guests can't reach IPv6 anyway")
+		} else {
+			assert.Contains(t, set, tc.want, name)
+		}
+	}
+
+	_, err = c.NetworkRules(context.Background(), &fakeResolver{err: errors.New("no such host")})
+	assert.ErrorContains(t, err, "failed to resolve the controller's addresses")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = c.NetworkRules(ctx, &fakeResolver{addrs: []netip.Addr{v4}})
+	assert.ErrorIs(t, err, context.Canceled)
 }

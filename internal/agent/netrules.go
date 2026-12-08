@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -202,9 +201,14 @@ func DefaultRouteInterface(routes io.Reader) (string, error) {
 	return "", errors.New("there's no IPv4 default route; set network.uplink")
 }
 
+// Resolver looks up a name's addresses; *net.Resolver is one.
+type Resolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
 // NetworkRules works out the rules from the configuration, resolving the
 // uplink and the controller's addresses.
-func (c *Config) NetworkRules(ctx context.Context, resolver *net.Resolver) (NetworkRules, error) {
+func (c *Config) NetworkRules(ctx context.Context, resolver Resolver) (NetworkRules, error) {
 	subnet, err := c.Subnet()
 	if err != nil {
 		return NetworkRules{}, err
@@ -238,7 +242,7 @@ func (c *Config) NetworkRules(ctx context.Context, resolver *net.Resolver) (Netw
 	return r, nil
 }
 
-func (c *Config) controllerAddrs(ctx context.Context, resolver *net.Resolver) ([]netip.Addr, error) {
+func (c *Config) controllerAddrs(ctx context.Context, resolver Resolver) ([]netip.Addr, error) {
 	u, err := agentapi.ParseControllerURL(c.Controller)
 	if err != nil {
 		return nil, err
