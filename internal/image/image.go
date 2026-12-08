@@ -306,7 +306,12 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 	}
 	key := strings.ReplaceAll(desc.Digest.String(), ":", "-")
 	dir := filepath.Join(s.Dir, key)
-	img := &Image{Key: key, Source: source + "@" + desc.Digest.String(), Kernel: filepath.Join(dir, KernelFile), Rootfs: filepath.Join(dir, RootfsFile)}
+	// Source names the digest once, whether or not the reference did.
+	pinned := source
+	if !strings.HasSuffix(source, "@"+desc.Digest.String()) {
+		pinned = source + "@" + desc.Digest.String()
+	}
+	img := &Image{Key: key, Source: pinned, Kernel: filepath.Join(dir, KernelFile), Rootfs: filepath.Join(dir, RootfsFile)}
 	// Checked before a cached copy is used too, so an image an older
 	// release accepted doesn't escape the contract.
 	m, err := fetchManifest(ctx, src, desc)

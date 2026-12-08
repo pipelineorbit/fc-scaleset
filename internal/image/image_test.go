@@ -135,6 +135,8 @@ func TestPull(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.True(t, strings.HasPrefix(img.Key, "sha256-"))
+	digest := strings.Replace(img.Key, "-", ":", 1)
+	assert.Equal(t, "registry.example/images/ubuntu-24.04:latest@"+digest, img.Source)
 	assert.Equal(t, filepath.Join(s.Dir, img.Key, KernelFile), img.Kernel)
 	kernel, err := os.ReadFile(img.Kernel)
 	require.NoError(t, err)
@@ -153,6 +155,11 @@ func TestPull(t *testing.T) {
 	assert.Equal(t, img.Key, again.Key)
 	assert.Equal(t, "6.18.66", again.Info.KernelVersion)
 	assert.Equal(t, fetches+1, target.fetches, "only the manifest")
+	// A source that already names the digest names it once. (The test
+	// registry resolves tags only, so the reference is the tag.)
+	pinned, err := s.Pull(ctx, target, "registry.example/images/ubuntu-24.04@"+digest, "latest")
+	require.NoError(t, err)
+	assert.Equal(t, "registry.example/images/ubuntu-24.04@"+digest, pinned.Source)
 
 	entries, err := os.ReadDir(s.Dir)
 	require.NoError(t, err)
