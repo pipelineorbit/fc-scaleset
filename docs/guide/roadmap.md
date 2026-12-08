@@ -11,8 +11,8 @@ Progress is tracked in
 | 0 | Foundations: this site, the guest's `listening` line | Done |
 | 1 | Store: SQLite, sqlc, goose | Done |
 | 2 | Images: the runner contract checks, `image push` | Done |
-| 3 | Agent and protocol | In progress: the protocol's types and client, the agent's configuration, joining and connecting, its network rules, its loops (watch, reconcile, report), and the agent itself: Firecracker install, images, microVMs ([preview](/guide/agent)) |
-| 4 | Controller core, first end-to-end run | Planned |
+| 3 | Agent and protocol: the protocol, joining, network rules, the agent's loops, Firecracker, images and microVMs ([preview](/guide/agent)) | Done |
+| 4 | Controller core, first end-to-end run | In progress: the configuration file, the agent API's TLS, and the agent API server (join, connect, watch, status) |
 | 5 | Failures and operations | Planned |
 | 6 | Web UI and metrics | Planned |
 | 7 | Release: installers, guide, the single service removed | Planned |
