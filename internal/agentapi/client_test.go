@@ -195,9 +195,42 @@ func TestPEMPool(t *testing.T) {
 }
 
 func TestNewClientRefusesPlainHTTP(t *testing.T) {
-	for _, u := range []string{"http://ctl:8443", "ctl:8443", "https://user:pw@ctl:8443", "https://ctl:8443?x=1"} {
+	for _, u := range []string{"http://ctl:8443", "ctl:8443", "https://user:hunter2@ctl:8443", "https://ctl:8443?x=1", "https://user:hunter2@[::1"} {
 		_, err := NewClient(u, nil)
 		assert.ErrorContains(t, err, "must be https://", u)
+		assert.NotContains(t, err.Error(), "hunter2", "a password never appears in an error")
+	}
+}
+
+func TestClientTrustsExactlyTheRootsItIsGiven(t *testing.T) {
+	// A unit test can't add a CA to the system's roots, so check that the
+	// TLS configuration uses the pool as given, not merged with them.
+	ca, err := pki.NewCA("ca", now, time.Hour)
+	require.NoError(t, err)
+	pool, err := CAPool(ca.Cert.Raw)
+	require.NoError(t, err)
+	c, err := NewClient("https://ctl:8443", pool)
+	require.NoError(t, err)
+	tlsConfig := c.http.Transport.(*http.Transport).TLSClientConfig
+	assert.Same(t, pool, tlsConfig.RootCAs)
+	assert.False(t, tlsConfig.InsecureSkipVerify)
+	assert.Nil(t, tlsConfig.VerifyPeerCertificate)
+	assert.Equal(t, uint16(tls.VersionTLS13), tlsConfig.MinVersion)
+}
+
+func TestRetryAfter(t *testing.T) {
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for header, want := range map[string]time.Duration{
+		"":                              0,
+		"3":                             3 * time.Second,
+		"-3":                            0,
+		"999999999999":                  maxRetryAfter,
+		"Tue, 08 Dec 2026 12:00:30 GMT": 30 * time.Second,
+		"Tue, 08 Dec 2026 11:59:00 GMT": 0,
+		"Wed, 09 Dec 2026 12:00:00 GMT": maxRetryAfter,
+		"soon":                          0,
+	} {
+		assert.Equal(t, want, retryAfter(header, at), header)
 	}
 }
 

@@ -41,8 +41,12 @@ type Client struct {
 // nothing else; with nil, to the system's roots.
 func NewClient(baseURL string, roots *x509.CertPool) (*Client, error) {
 	u, err := url.Parse(baseURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("controller URL %q must be https://<host>[:<port>]", baseURL)
+	if err != nil {
+		// The parse error repeats the URL, which may hold a password.
+		return nil, errors.New("the controller URL must be https://<host>[:<port>]")
+	}
+	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("controller URL %q must be https://<host>[:<port>], without a user, query or fragment", u.Redacted())
 	}
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}
@@ -164,11 +168,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 
 func readError(resp *http.Response) error {
 	e := &Error{Status: resp.StatusCode}
-	if s := resp.Header.Get("Retry-After"); s != "" {
-		if secs, err := strconv.Atoi(s); err == nil && secs > 0 {
-			e.RetryAfter = time.Duration(secs) * time.Second
-		}
-	}
+	e.RetryAfter = retryAfter(resp.Header.Get("Retry-After"), time.Now())
 	var body ErrorBody
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
 	// Only a JSON body with a code is the controller's; anything else, a
@@ -178,6 +178,21 @@ func readError(resp *http.Response) error {
 		e.Message = body.Message
 	}
 	return e
+}
+
+// maxRetryAfter caps a Retry-After, which might come from a proxy, so the
+// agent can't be told to wait for hours.
+const maxRetryAfter = 5 * time.Minute
+
+// retryAfter parses a Retry-After header: seconds, or an HTTP date.
+func retryAfter(s string, now time.Time) time.Duration {
+	var d time.Duration
+	if secs, err := strconv.Atoi(s); err == nil {
+		d = time.Duration(min(max(secs, 0), int(maxRetryAfter/time.Second))) * time.Second
+	} else if t, err := http.ParseTime(s); err == nil {
+		d = t.Sub(now)
+	}
+	return min(max(d, 0), maxRetryAfter)
 }
 
 // Backoff is the agent's retry delay: 1 second, doubling to 30, with up to
