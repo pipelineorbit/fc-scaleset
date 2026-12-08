@@ -10,7 +10,7 @@ Progress is tracked in
 |---|---|---|
 | 0 | Foundations: this site, the guest's `listening` line | In progress |
 | 1 | Store: SQLite, sqlc, goose | Planned |
-| 2 | Images: the runner contract checks, `image push` | Planned |
+| 2 | Images: the runner contract checks, `image push` | In progress |
 | 3 | Agent and protocol | Planned |
 | 4 | Controller core, first end-to-end run | Planned |
 | 5 | Failures and operations | Planned |

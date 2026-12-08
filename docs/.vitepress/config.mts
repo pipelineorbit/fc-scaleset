@@ -71,6 +71,10 @@ export default defineConfig({
           ],
         },
         {
+          text: 'Using it',
+          items: [{ text: 'Runner images', link: '/guide/images' }],
+        },
+        {
           text: 'Project',
           items: [
             { text: 'Status and roadmap', link: '/guide/roadmap' },

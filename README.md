@@ -17,7 +17,9 @@ Ubuntu 24.04 and 26.04, a kernel and an ext4 root file system with the runner,
 Docker and the usual tools, published to GHCR as OCI artifacts. They're
 independent of this repository; any image that follows the
 [boot contract](https://github.com/pipelineorbit/fc-runner-images#boot-contract)
-works with `--image`.
+and declares its layers' sizes works with `--image`. See
+[Runner images](https://pipelineorbit.github.io/fc-scaleset/guide/images) to
+build and push your own.
 
 > Status: early. It runs one scale set per process on one server, keeps its
 > state in memory (plus a small journal for cleanup after a crash) and has no
@@ -185,7 +187,8 @@ Other commands:
 | Command | Does |
 |---------|------|
 | `fc-scaleset delete --url ... --name ...` | Deletes the scale set from GitHub. It fails if there's no scale set with that name in the runner group. |
-| `fc-scaleset image pull [--image ...]` | Pulls the image and prepares its root file system, as the main command does at startup. |
+| `fc-scaleset image pull [--image ...]` | Pulls the image and prepares its root file system, as the main command does at startup. With `--dir <directory>`, writes the image's `vmlinux`, `rootfs.ext4` and `image.json` there instead, and needs no root. |
+| `fc-scaleset image push --image <ref:tag> --dir <directory>` | Makes an image from a directory with `vmlinux`, `rootfs.ext4` and optionally `image.json`, and pushes it. Needs no root or KVM. |
 | `fc-scaleset smoke [--image ...]` | Boots one microVM that runs the image's smoke test instead of a runner, and exits non-zero if it fails. It uses the same state directory and tap devices as the service, so stop the service first or pass another `--state-dir`, `--tap-prefix` and `--subnet`. |
 
 ## Scaling, failures and shutdown
