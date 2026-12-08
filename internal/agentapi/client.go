@@ -178,10 +178,12 @@ func readError(resp *http.Response) error {
 	e := &Error{Status: resp.StatusCode}
 	e.RetryAfter = retryAfter(resp.Header.Get("Retry-After"), time.Now())
 	var body ErrorBody
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
-	// Only a JSON body with a code is the controller's; anything else, a
-	// proxy's error page say, leaves Code empty and is retried.
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") && json.Unmarshal(raw, &body) == nil {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes+1))
+	// Only a whole JSON body with a code is the controller's; anything else,
+	// a proxy's error page or an answer cut short, leaves Code empty and is
+	// retried, so it can never stop the agent's microVMs.
+	if err == nil && len(raw) <= maxErrorBytes &&
+		strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") && json.Unmarshal(raw, &body) == nil {
 		e.Code = body.Error
 		e.Message = body.Message
 	}

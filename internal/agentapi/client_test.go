@@ -196,6 +196,22 @@ func TestPEMPool(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestAnErrorCutShortIsNeverFatal(t *testing.T) {
+	srv, ca := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		require.NoError(t, err)
+		defer conn.Close()
+		// A whole error body, but the connection ends before Content-Length.
+		_, _ = buf.WriteString("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n" + `{"error":"identity_revoked"}`)
+		_ = buf.Flush()
+	}), nil)
+	c := newClient(t, srv.URL, ca.Cert.Raw)
+	_, _, err := c.WithIdentity("t", Run{Number: 1, ID: "a"}).Status(context.Background(), Status{})
+	require.Error(t, err)
+	assert.False(t, Fatal(err), "%v", err)
+	assert.True(t, Retryable(err))
+}
+
 func TestClientRefusesMalformedAnswers(t *testing.T) {
 	for name, body := range map[string]string{
 		"trailing data": `{"revision":1}{"revision":2}`,
