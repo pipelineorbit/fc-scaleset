@@ -44,8 +44,8 @@ type event struct {
 	severity, kind, object, reason, message string
 }
 
-// recordEvent writes an event in its own transaction: an event that can't
-// be written never fails what it describes.
+// recordEvent writes an event in the caller's transaction, so the event
+// and the change it describes are committed together, or neither is.
 func recordEvent(ctx context.Context, q interface {
 	InsertEvent(context.Context, db.InsertEventParams) error
 }, now time.Time, e event) error {
