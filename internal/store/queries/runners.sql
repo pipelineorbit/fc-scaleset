@@ -89,6 +89,12 @@ SET phase = 'stopping', desired = 'stopped', end_reason = sqlc.arg(end_reason), 
     stopping_at = CAST(sqlc.arg(now) AS INTEGER), revision = sqlc.arg(revision)
 WHERE name = sqlc.arg(name) AND phase IN ('starting', 'idle', 'busy');
 
+-- name: StopOverrunRunner :execrows
+-- A runner whose job completed, still running well past its stop time: its
+-- agent stops it now. Its end reason stays.
+UPDATE runners SET desired = 'stopped', revision = sqlc.arg(revision)
+WHERE name = sqlc.arg(name) AND phase = 'stopping' AND desired = 'running' AND vm_gone_at IS NULL;
+
 -- name: StopUnbusyRunner :execrows
 -- After GitHub removed its registration: only a runner that hasn't been
 -- given a job can be ended this way.

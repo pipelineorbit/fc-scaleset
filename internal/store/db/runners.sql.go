@@ -916,6 +916,26 @@ func (q *Queries) SettleExit(ctx context.Context, arg SettleExitParams) (int64, 
 	return result.RowsAffected()
 }
 
+const stopOverrunRunner = `-- name: StopOverrunRunner :execrows
+UPDATE runners SET desired = 'stopped', revision = ?1
+WHERE name = ?2 AND phase = 'stopping' AND desired = 'running' AND vm_gone_at IS NULL
+`
+
+type StopOverrunRunnerParams struct {
+	Revision int64
+	Name     string
+}
+
+// A runner whose job completed, still running well past its stop time: its
+// agent stops it now. Its end reason stays.
+func (q *Queries) StopOverrunRunner(ctx context.Context, arg StopOverrunRunnerParams) (int64, error) {
+	result, err := q.exec(ctx, q.stopOverrunRunnerStmt, stopOverrunRunner, arg.Revision, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const stopRegisteringRunner = `-- name: StopRegisteringRunner :execrows
 UPDATE runners
 SET phase = 'stopping', desired = 'stopped', end_reason = ?1, error = ?2,

@@ -938,3 +938,24 @@ func TestRunnerDiagnosticsComeOnlyFromItsServer(t *testing.T) {
 	assert.Equal(t, "boot failed", r.Error)
 	assert.Equal(t, "later tail", r.ConsoleTail)
 }
+
+func TestStopOverrunRunnerKeepsTheEndReason(t *testing.T) {
+	f := newFixture(t)
+	f.addServer("s1")
+	f.addRunner("fc-1", 1)
+	f.place("fc-1", "s1")
+	stop := func() int64 {
+		return f.rows(func(q *db.Queries, rev int64) (int64, error) {
+			return q.StopOverrunRunner(f.ctx, db.StopOverrunRunnerParams{Revision: rev, Name: "fc-1"})
+		})
+	}
+	assert.Equal(t, int64(0), stop(), "only a stopping runner")
+	f.rows(func(q *db.Queries, rev int64) (int64, error) {
+		return q.CompleteRunner(f.ctx, db.CompleteRunnerParams{StopAt: f.ms(), Now: f.ms(), Revision: rev, Name: "fc-1"})
+	})
+	assert.Equal(t, int64(1), stop())
+	r := f.runner("fc-1")
+	assert.Equal(t, "stopped", r.Desired)
+	assert.Equal(t, "completed", r.EndReason)
+	assert.Equal(t, int64(0), stop(), "once")
+}

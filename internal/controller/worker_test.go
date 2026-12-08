@@ -32,7 +32,9 @@ type fakeGitHub struct {
 	jitBlocks bool // JIT requests wait until their context ends
 	// lookupBlocks makes lookups by name wait until their context ends.
 	lookupBlocks bool
-	removeErr    map[int]error
+	// delay is how long every call takes, unless its context ends first.
+	delay     time.Duration
+	removeErr map[int]error
 	// removeBlocks are runner IDs whose removal waits until its context
 	// ends.
 	removeBlocks map[int]bool
@@ -74,6 +76,9 @@ func (g *fakeGitHub) UpdateRunnerScaleSet(_ context.Context, id int, rs *scalese
 }
 
 func (g *fakeGitHub) GenerateJitRunnerConfig(ctx context.Context, s *scaleset.RunnerScaleSetJitRunnerSetting, _ int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+	if err := g.wait(ctx); err != nil {
+		return nil, err
+	}
 	g.mu.Lock()
 	block := g.jitBlocks
 	g.mu.Unlock()
@@ -91,7 +96,26 @@ func (g *fakeGitHub) GenerateJitRunnerConfig(ctx context.Context, s *scaleset.Ru
 	return &scaleset.RunnerScaleSetJitRunnerConfig{Runner: &scaleset.RunnerReference{ID: g.nextID, Name: s.Name}, EncodedJITConfig: "fake-jit-" + s.Name}, nil
 }
 
+// wait takes the fake's delay, or fails when ctx ends first.
+func (g *fakeGitHub) wait(ctx context.Context) error {
+	g.mu.Lock()
+	d := g.delay
+	g.mu.Unlock()
+	if d == 0 {
+		return nil
+	}
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (g *fakeGitHub) GetRunnerByName(ctx context.Context, name string) (*scaleset.RunnerReference, error) {
+	if err := g.wait(ctx); err != nil {
+		return nil, err
+	}
 	g.mu.Lock()
 	block := g.lookupBlocks
 	g.mu.Unlock()
@@ -109,6 +133,9 @@ func (g *fakeGitHub) GetRunnerByName(ctx context.Context, name string) (*scalese
 }
 
 func (g *fakeGitHub) RemoveRunner(ctx context.Context, id int64) error {
+	if err := g.wait(ctx); err != nil {
+		return err
+	}
 	g.mu.Lock()
 	block := g.removeBlocks[int(id)]
 	g.mu.Unlock()
@@ -645,7 +672,7 @@ func TestARegistrationBacklogDoesntStarveCleanUp(t *testing.T) {
 		h.registering(a, name)
 	}
 	h.gh.jitBlocks = true
-	for range 3 {
+	for range 4 {
 		h.w.reconcile(context.Background())
 	}
 	if rn := h.runner("fc-done"); rn.Phase != agentapi.PhaseTerminated {
@@ -788,5 +815,74 @@ func TestALookupBacklogDoesntStarveCleanUp(t *testing.T) {
 	}
 	if rn := h.runner("fc-done"); rn.Phase != agentapi.PhaseTerminated {
 		t.Fatalf("clean-up starved behind lookups: fc-done is %s", rn.Phase)
+	}
+}
+
+func TestEveryKindOfGitHubWorkProgressesWhenGitHubIsSlow(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	for _, name := range []string{"fc-boot", "fc-exited", "fc-lost"} {
+		h.registering(a, name)
+	}
+	h.live(0)
+	h.reconcile()
+	// fc-lost's registration was out of sight: as if its answer was lost.
+	h.tx(func(q *db.Queries, rev int64) error {
+		_, err := q.StopRunner(context.Background(), db.StopRunnerParams{EndReason: "test", Now: 1, Revision: rev, Name: "fc-lost"})
+		return err
+	})
+	h.tx(func(q *db.Queries, _ int64) error {
+		ctx := context.Background()
+		if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: 1, Name: "fc-lost"}); err != nil {
+			return err
+		}
+		at := h.now.UnixMilli()
+		return q.ScheduleLookup(ctx, db.ScheduleLookupParams{NextLookupAt: &at, Name: "fc-lost"})
+	})
+	r.send(vm("fc-exited", agentapi.VMExited), vm("fc-boot", agentapi.VMBooting))
+	h.registering(a, "fc-reg")
+	h.now = h.now.Add(bootTimeout)
+
+	// Every call takes longer than a quarter of the pass's budget.
+	h.w.passBudget = 120 * time.Millisecond
+	h.gh.mu.Lock()
+	h.gh.delay = 45 * time.Millisecond
+	h.gh.mu.Unlock()
+	for range 4 {
+		h.w.reconcile(context.Background())
+	}
+	for name, want := range map[string]string{
+		"fc-reg":    agentapi.PhaseStarting,   // registered
+		"fc-boot":   agentapi.PhaseStopping,   // removed after its boot timeout
+		"fc-lost":   agentapi.PhaseTerminated, // looked up
+		"fc-exited": agentapi.PhaseTerminated, // cleaned up
+	} {
+		if rn := h.runner(name); rn.Phase != want {
+			t.Errorf("%s is %s, want %s", name, rn.Phase, want)
+		}
+	}
+}
+
+func TestWorkerStopsACompletedRunnerKeptPastItsStopTime(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.reconcile()
+	if err := h.w.Scale(context.Background(), &scaleset.RunnerScaleSetMessage{
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "fc-1", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 1}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(completedGrace + overrunGrace - time.Second)
+	h.reconcile()
+	if rn := h.runner("fc-1"); rn.Desired != agentapi.DesiredRunning {
+		t.Fatal("stopped before the grace ran out")
+	}
+	h.now = h.now.Add(time.Second)
+	h.reconcile()
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStopping || rn.Desired != agentapi.DesiredStopped || rn.EndReason != endCompleted {
+		t.Fatalf("%s desired %s, ended %q", rn.Phase, rn.Desired, rn.EndReason)
 	}
 }

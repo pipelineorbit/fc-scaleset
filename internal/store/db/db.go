@@ -246,6 +246,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.settleExitStmt, err = db.PrepareContext(ctx, settleExit); err != nil {
 		return nil, fmt.Errorf("error preparing query SettleExit: %w", err)
 	}
+	if q.stopOverrunRunnerStmt, err = db.PrepareContext(ctx, stopOverrunRunner); err != nil {
+		return nil, fmt.Errorf("error preparing query StopOverrunRunner: %w", err)
+	}
 	if q.stopRegisteringRunnerStmt, err = db.PrepareContext(ctx, stopRegisteringRunner); err != nil {
 		return nil, fmt.Errorf("error preparing query StopRegisteringRunner: %w", err)
 	}
@@ -654,6 +657,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing settleExitStmt: %w", cerr)
 		}
 	}
+	if q.stopOverrunRunnerStmt != nil {
+		if cerr := q.stopOverrunRunnerStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing stopOverrunRunnerStmt: %w", cerr)
+		}
+	}
 	if q.stopRegisteringRunnerStmt != nil {
 		if cerr := q.stopRegisteringRunnerStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing stopRegisteringRunnerStmt: %w", cerr)
@@ -822,6 +830,7 @@ type Queries struct {
 	setServerLabelsStmt           *sql.Stmt
 	setStopAtStmt                 *sql.Stmt
 	settleExitStmt                *sql.Stmt
+	stopOverrunRunnerStmt         *sql.Stmt
 	stopRegisteringRunnerStmt     *sql.Stmt
 	stopRunnerStmt                *sql.Stmt
 	stopUnbusyRunnerStmt          *sql.Stmt
@@ -913,6 +922,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		setServerLabelsStmt:           q.setServerLabelsStmt,
 		setStopAtStmt:                 q.setStopAtStmt,
 		settleExitStmt:                q.settleExitStmt,
+		stopOverrunRunnerStmt:         q.stopOverrunRunnerStmt,
 		stopRegisteringRunnerStmt:     q.stopRegisteringRunnerStmt,
 		stopRunnerStmt:                q.stopRunnerStmt,
 		stopUnbusyRunnerStmt:          q.stopUnbusyRunnerStmt,

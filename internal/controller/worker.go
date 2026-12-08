@@ -537,14 +537,25 @@ func (w *worker) reconcile(ctx context.Context) error {
 			removals = append(removals, removal{rn, endLifetime})
 		case rn.Phase == agentapi.PhaseBusy && rn.StopAt != nil && now.Sub(time.UnixMilli(*rn.StopAt)) >= overrunGrace:
 			overrun = append(overrun, rn)
+		case rn.Phase == agentapi.PhaseStopping && rn.Desired == agentapi.DesiredRunning && rn.VMGoneAt == nil &&
+			rn.StopAt != nil && now.Sub(time.UnixMilli(*rn.StopAt)) >= overrunGrace:
+			// Its job completed and it had until its stop time to exit.
+			overrun = append(overrun, rn)
 		}
 	}
-	// A busy runner its agent kept past its stop time is stopped now: its
-	// job has had its time, and GitHub fails it when the runner goes.
+	// A runner its agent kept running past its stop time is stopped now: a
+	// busy one's job has had its time, and GitHub fails it when the runner
+	// goes; a completed one's has finished.
 	if len(overrun) > 0 {
 		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
 			for _, rn := range overrun {
-				if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: endLifetime, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+				var err error
+				if rn.Phase == agentapi.PhaseStopping {
+					_, err = q.StopOverrunRunner(ctx, db.StopOverrunRunnerParams{Revision: rev, Name: rn.Name})
+				} else {
+					_, err = q.StopRunner(ctx, db.StopRunnerParams{EndReason: endLifetime, Now: now, Revision: rev, Name: rn.Name})
+				}
+				if err != nil {
 					return err
 				}
 			}
@@ -575,9 +586,10 @@ func (w *worker) reconcile(ctx context.Context) error {
 		}
 	}
 
-	// GitHub calls, within one budget for the pass. Each kind gets at least
-	// its share of it, and they take turns going first, so a backlog in one
-	// can't starve the others.
+	// GitHub calls, within one budget for the pass. The kinds take turns
+	// going first, and the first may use the whole budget, so each gets a
+	// full turn every few passes however slow GitHub is, and a backlog in
+	// one can't starve the others for long.
 	phases := []func(gh context.Context) error{
 		func(gh context.Context) error { return w.register(ctx, gh, runners) },
 		func(gh context.Context) error { return w.remove(ctx, gh, removals) },
@@ -590,7 +602,7 @@ func (w *worker) reconcile(ctx context.Context) error {
 	var errs []error
 	for k := range phases {
 		phase := phases[(w.passes+k)%len(phases)]
-		gh, cancel := context.WithDeadline(ctx, start.Add(w.passBudget*time.Duration(k+1)/time.Duration(len(phases))))
+		gh, cancel := context.WithDeadline(ctx, start.Add(w.passBudget))
 		errs = append(errs, phase(gh))
 		cancel()
 	}
