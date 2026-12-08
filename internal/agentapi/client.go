@@ -35,26 +35,17 @@ type Client struct {
 	run   Run
 }
 
-// NewClient returns a client for the controller at baseURL. With caDER (the
-// CA from a join token, or the one saved when the agent joined), the
-// controller's certificate must chain to that CA and nothing else; without
-// it, to the system's roots.
-func NewClient(baseURL string, caDER []byte) (*Client, error) {
+// NewClient returns a client for the controller at baseURL. With roots (the
+// CA from a join token, the one saved when the agent joined, or the agent's
+// caFile), the controller's certificate must chain to one of them and
+// nothing else; with nil, to the system's roots.
+func NewClient(baseURL string, roots *x509.CertPool) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, fmt.Errorf("controller URL %q must be https://<host>[:<port>]", baseURL)
 	}
 	u.Path = strings.TrimSuffix(u.Path, "/")
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
-	if caDER != nil {
-		ca, err := x509.ParseCertificate(caDER)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse the controller's CA: %w", err)
-		}
-		pool := x509.NewCertPool()
-		pool.AddCert(ca)
-		tlsConfig.RootCAs = pool
-	}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsConfig
 	transport.ForceAttemptHTTP2 = true
@@ -69,6 +60,27 @@ func NewClient(baseURL string, caDER []byte) (*Client, error) {
 }
 
 // WithIdentity returns a client that authenticates as a server, in a run.
+// CAPool is a pool of just the CA certificate caDER, as a join token carries.
+func CAPool(caDER []byte) (*x509.CertPool, error) {
+	ca, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse the controller's CA: %w", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+	return pool, nil
+}
+
+// PEMPool is a pool of the certificates in a PEM file, such as an agent's
+// caFile.
+func PEMPool(pemCerts []byte) (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemCerts) {
+		return nil, errors.New("no certificates in PEM")
+	}
+	return pool, nil
+}
+
 func (c *Client) WithIdentity(serverToken string, run Run) *Client {
 	cp := *c
 	cp.token = serverToken

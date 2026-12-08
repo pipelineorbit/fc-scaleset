@@ -3,6 +3,7 @@ package agentapi
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -38,6 +39,19 @@ func tlsServer(t *testing.T, handler http.Handler, configure func(*tls.Config)) 
 	return srv, ca
 }
 
+func newClient(t *testing.T, url string, caDER []byte) *Client {
+	t.Helper()
+	var roots *x509.CertPool
+	if caDER != nil {
+		var err error
+		roots, err = CAPool(caDER)
+		require.NoError(t, err)
+	}
+	c, err := NewClient(url, roots)
+	require.NoError(t, err)
+	return c
+}
+
 func TestClientTrustsOnlyTheJoinTokensCA(t *testing.T) {
 	var calls atomic.Int32
 	srv, ca := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,8 +61,7 @@ func TestClientTrustsOnlyTheJoinTokensCA(t *testing.T) {
 	}), nil)
 	ctx := context.Background()
 
-	c, err := NewClient(srv.URL, ca.Cert.Raw)
-	require.NoError(t, err)
+	c := newClient(t, srv.URL, ca.Cert.Raw)
 	resp, err := c.Join(ctx, JoinRequest{Token: "t", Name: "n", TokenHash: "h"})
 	require.NoError(t, err)
 	assert.Equal(t, "s1", resp.ServerID)
@@ -57,8 +70,7 @@ func TestClientTrustsOnlyTheJoinTokensCA(t *testing.T) {
 	other, err := pki.NewCA("someone else", now, time.Hour)
 	require.NoError(t, err)
 	for name, caDER := range map[string][]byte{"another CA": other.Cert.Raw, "the system's roots": nil} {
-		c, err := NewClient(srv.URL, caDER)
-		require.NoError(t, err)
+		c := newClient(t, srv.URL, caDER)
 		_, err = c.Join(ctx, JoinRequest{Token: "secret"})
 		var verify *tls.CertificateVerificationError
 		require.ErrorAs(t, err, &verify, name)
@@ -68,9 +80,8 @@ func TestClientTrustsOnlyTheJoinTokensCA(t *testing.T) {
 
 func TestClientRequiresTLS13(t *testing.T) {
 	srv, ca := tlsServer(t, http.NotFoundHandler(), func(c *tls.Config) { c.MaxVersion = tls.VersionTLS12 })
-	c, err := NewClient(srv.URL, ca.Cert.Raw)
-	require.NoError(t, err)
-	_, err = c.Join(context.Background(), JoinRequest{})
+	c := newClient(t, srv.URL, ca.Cert.Raw)
+	_, err := c.Join(context.Background(), JoinRequest{})
 	require.ErrorContains(t, err, "protocol version")
 }
 
@@ -82,10 +93,9 @@ func TestClientNeverFollowsRedirects(t *testing.T) {
 		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
 	})
 	srv, ca := tlsServer(t, mux, nil)
-	c, err := NewClient(srv.URL, ca.Cert.Raw)
-	require.NoError(t, err)
+	c := newClient(t, srv.URL, ca.Cert.Raw)
 
-	_, _, err = c.WithIdentity("token", Run{Number: 1, ID: "a"}).Connect(context.Background(), ConnectRequest{})
+	_, _, err := c.WithIdentity("token", Run{Number: 1, ID: "a"}).Connect(context.Background(), ConnectRequest{})
 	var apiErr *Error
 	require.ErrorAs(t, err, &apiErr)
 	assert.Equal(t, http.StatusTemporaryRedirect, apiErr.Status)
@@ -99,10 +109,9 @@ func TestClientSendsIdentityAndReadsTheController(t *testing.T) {
 		w.Header().Set(HeaderController, "instance-7")
 		_ = json.NewEncoder(w).Encode(Assignments{Revision: 12, Full: true})
 	}), nil)
-	c, err := NewClient(srv.URL+"/", ca.Cert.Raw)
-	require.NoError(t, err)
+	c := newClient(t, srv.URL+"/", ca.Cert.Raw)
 
-	_, err = c.Join(context.Background(), JoinRequest{})
+	_, err := c.Join(context.Background(), JoinRequest{})
 	require.NoError(t, err)
 	assert.Empty(t, got.Header.Get("Authorization"), "joining has no server token yet")
 
@@ -161,9 +170,8 @@ func TestClientErrors(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			srv, ca := tlsServer(t, tc.handler, nil)
-			c, err := NewClient(srv.URL, ca.Cert.Raw)
-			require.NoError(t, err)
-			_, _, err = c.WithIdentity("t", Run{Number: 1, ID: "a"}).Status(context.Background(), Status{})
+			c := newClient(t, srv.URL, ca.Cert.Raw)
+			_, _, err := c.WithIdentity("t", Run{Number: 1, ID: "a"}).Status(context.Background(), Status{})
 			var apiErr *Error
 			require.ErrorAs(t, err, &apiErr)
 			assert.Equal(t, tc.code, apiErr.Code)
@@ -173,6 +181,17 @@ func TestClientErrors(t *testing.T) {
 		})
 	}
 	assert.True(t, Retryable(errors.New("connection refused")), "network errors are retried")
+}
+
+func TestPEMPool(t *testing.T) {
+	ca, err := pki.NewCA("ca", now, time.Hour)
+	require.NoError(t, err)
+	pool, err := PEMPool(ca.CertPEM())
+	require.NoError(t, err)
+	_, err = ca.Cert.Verify(x509.VerifyOptions{Roots: pool})
+	assert.NoError(t, err)
+	_, err = PEMPool([]byte("not PEM"))
+	assert.Error(t, err)
 }
 
 func TestNewClientRefusesPlainHTTP(t *testing.T) {
