@@ -25,9 +25,12 @@ import (
 const (
 	reportInterval = 10 * time.Second
 	leaseDuration  = 40 * time.Second
-	// touchEvery bounds how often a server's last-seen time is written:
-	// leases live in memory.
+	// touchEvery bounds how often a server's last-seen time and usage are
+	// written: leases live in memory, and usage changes with every report.
 	touchEvery = 30 * time.Second
+	// factsEvery bounds how often changed facts are written, whatever an
+	// agent sends. A change held back is written with a later report.
+	factsEvery = 5 * time.Second
 )
 
 // agentServer answers the agents: join, connect, watch and status
@@ -70,8 +73,11 @@ type serverState struct {
 	// highest whose report was applied: a late report renews nothing, and
 	// one overtaken while it waited for apply changes nothing.
 	accepted, applied int64
-	renewed, touched  time.Time
-	lastFacts         string
+	// touched is when last_seen_at and usage were last written, wrote when
+	// the report was last written, and lastFacts what it held apart from
+	// usage.
+	renewed, touched, wrote time.Time
+	lastFacts               string
 	// poll is closed to end the server's waiting long poll when a new one
 	// arrives.
 	poll chan struct{}
@@ -337,7 +343,7 @@ func (s *agentServer) lockCurrent(w http.ResponseWriter, r *http.Request, server
 func (st *serverState) reset(run agentapi.Run, renewed time.Time) {
 	st.run = run
 	st.accepted, st.applied = 0, 0
-	st.renewed, st.touched = renewed, time.Time{}
+	st.renewed, st.touched, st.wrote = renewed, time.Time{}, time.Time{}
 	st.lastFacts = ""
 }
 
@@ -530,6 +536,8 @@ func (s *agentServer) answer(ctx context.Context, server db.Server, since int64)
 		}
 		if rn.Phase == agentapi.PhaseStarting {
 			a.JITConfig, a.CACerts = s.jit.get(rn.Name)
+		} else {
+			s.jit.drop(rn.Name)
 		}
 		out.Runners = append(out.Runners, a)
 	}
@@ -587,9 +595,18 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 	if report.Seq > st.accepted {
 		st.accepted, st.renewed = report.Seq, now
 	}
-	facts := string(report.Host) + "\x00" + string(report.Images)
+	// Usage changes with every report, so it's written with the last-seen
+	// time rather than counting as a change.
+	usage := host.Usage
+	host.Usage = agentapi.Usage{}
+	stable, _ := json.Marshal(struct {
+		Host   agentapi.Host
+		Images []agentapi.ImageStatus
+	}{host, images})
+	host.Usage = usage
+	facts := string(stable)
 	touch := now.Sub(st.touched) >= touchEvery
-	changed := facts != st.lastFacts
+	changed := facts != st.lastFacts && now.Sub(st.wrote) >= factsEvery
 	s.mu.Unlock()
 
 	ctx := r.Context()
@@ -599,9 +616,6 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 				if err := q.TouchServer(ctx, db.TouchServerParams{LastSeenAt: now.UnixMilli(), ID: server.ID}); err != nil {
 					return err
 				}
-			}
-			if !changed {
-				return nil
 			}
 			factsJSON, _ := json.Marshal(serverFacts{
 				OS: host.OS, Kernel: host.Kernel, CPUs: host.CPUs, MemoryMiB: host.MemoryMiB,
@@ -623,7 +637,7 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 		if touch {
 			st.touched = now
 		}
-		st.lastFacts = facts
+		st.wrote, st.lastFacts = now, facts
 		s.mu.Unlock()
 	}
 	resp, err := s.handleReport(ctx, server, report)
@@ -641,17 +655,24 @@ func (s *agentServer) handleReport(ctx context.Context, server db.Server, st age
 	if s.reports != nil {
 		return s.reports(ctx, server, st)
 	}
+	// One query, whatever the report holds: the runners the controller
+	// expects on this server. Any other microVM is one it doesn't know,
+	// has terminated, or placed elsewhere.
+	runners, err := s.store.Read.ListServerRunners(ctx, &server.ID)
+	if err != nil {
+		return agentapi.StatusResponse{}, err
+	}
+	expected := make(map[string]bool, len(runners))
+	for _, rn := range runners {
+		expected[rn.Name] = true
+	}
 	resp := agentapi.StatusResponse{Done: []string{}}
 	for _, m := range st.MicroVMs {
-		rn, err := s.store.Read.GetRunner(ctx, m.Name)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return resp, err
-		}
-		expected := err == nil && rn.ServerID != nil && *rn.ServerID == server.ID && rn.Phase != agentapi.PhaseTerminated
 		switch {
-		case agentapi.Over(m.State) && !expected:
+		case expected[m.Name]:
+		case agentapi.Over(m.State):
 			resp.Done = append(resp.Done, m.Name)
-		case !agentapi.Over(m.State) && !expected:
+		default:
 			resp.Resync = true
 		}
 	}

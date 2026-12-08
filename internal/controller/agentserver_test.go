@@ -187,6 +187,15 @@ func (h *harness) commitRun(a agent, run agentapi.Run) {
 	}
 }
 
+// fakeClock makes the server's clock one the test moves, and returns the
+// function that moves it.
+func (h *harness) fakeClock() (advance func(time.Duration)) {
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixMilli())
+	h.srv.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	return func(d time.Duration) { clock.Add(d.Milliseconds()) }
+}
+
 func (h *harness) facts(a agent) serverFacts {
 	h.t.Helper()
 	server, err := h.st.Read.GetServer(context.Background(), a.id)
@@ -487,6 +496,9 @@ func TestAssignments(t *testing.T) {
 	if err != nil || len(idle.Runners) != 1 || idle.Runners[0].Phase != agentapi.PhaseIdle || idle.Runners[0].JITConfig != "" {
 		t.Fatalf("after idle: %+v, %v", idle, err)
 	}
+	if h.srv.jit.size() != 0 {
+		t.Fatal("the JIT config was kept after its runner left starting")
+	}
 }
 
 // poll starts a long poll and returns its result on a channel.
@@ -700,6 +712,7 @@ func hostJSON(t *testing.T, cpus int) json.RawMessage {
 
 func TestStatus(t *testing.T) {
 	h := newHarness(t)
+	advance := h.fakeClock()
 	ctx := context.Background()
 	a := h.join("fsn1-01")
 	c := h.connect(a, run1)
@@ -733,6 +746,7 @@ func TestStatus(t *testing.T) {
 	if facts.CPUs != 8 {
 		t.Fatalf("an old report was applied: %d CPUs", facts.CPUs)
 	}
+	advance(factsEvery)
 	if _, _, err := c.Status(ctx, agentapi.Status{Seq: 6, Host: hostJSON(t, 16), Images: images}); err != nil {
 		t.Fatal(err)
 	}
@@ -800,6 +814,58 @@ func TestLastSeenIsWrittenAtMostEvery30Seconds(t *testing.T) {
 	report(3, 16, 31*time.Second)
 	if got := lastSeen(); got != start.Add(31*time.Second).UnixMilli() {
 		t.Fatalf("last seen not written after 31 seconds: %d", got-first)
+	}
+}
+
+func hostWithUsage(t *testing.T, cpus int, load float64) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(agentapi.Host{CPUs: cpus, Usage: agentapi.Usage{Load1: load}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestFactWritesAreBounded(t *testing.T) {
+	h := newHarness(t)
+	advance := h.fakeClock()
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	c := h.connect(a, run1)
+	images := json.RawMessage(`[]`)
+	seq := int64(0)
+	report := func(host json.RawMessage) {
+		t.Helper()
+		seq++
+		if _, _, err := c.Status(ctx, agentapi.Status{Seq: seq, Host: host, Images: images}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report(hostWithUsage(t, 8, 1))
+
+	// Usage alone isn't a change: it's written with the last-seen time.
+	advance(10 * time.Second)
+	report(hostWithUsage(t, 8, 2))
+	if f := h.facts(a); f.Usage.Load1 != 1 {
+		t.Fatalf("usage alone was written after 10 seconds: load %v", f.Usage.Load1)
+	}
+	advance(25 * time.Second)
+	report(hostWithUsage(t, 8, 3))
+	if f := h.facts(a); f.Usage.Load1 != 3 {
+		t.Fatalf("usage wasn't written with the last-seen time: load %v", f.Usage.Load1)
+	}
+
+	// Changed facts are written at most every factsEvery; one held back
+	// goes with a later report.
+	advance(time.Second)
+	report(hostWithUsage(t, 16, 3))
+	if f := h.facts(a); f.CPUs != 8 {
+		t.Fatalf("facts were written a second after the last write: %d CPUs", f.CPUs)
+	}
+	advance(factsEvery)
+	report(hostWithUsage(t, 16, 3))
+	if f := h.facts(a); f.CPUs != 16 {
+		t.Fatalf("held-back facts weren't written later: %d CPUs", f.CPUs)
 	}
 }
 

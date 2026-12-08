@@ -17,22 +17,35 @@ const jitTTL = 10 * time.Minute
 type jitCache struct {
 	mu      sync.Mutex
 	now     func() time.Time
-	entries map[string]jitEntry
+	ttl     time.Duration
+	entries map[string]*jitEntry
 }
 
 type jitEntry struct {
 	config, caCerts string
 	added           time.Time
+	timer           *time.Timer
 }
 
 func newJITCache() *jitCache {
-	return &jitCache{now: time.Now, entries: map[string]jitEntry{}}
+	return &jitCache{now: time.Now, ttl: jitTTL, entries: map[string]*jitEntry{}}
 }
 
+// put keeps a runner's JIT config, and forgets it after the TTL even if
+// nothing asks for it again.
 func (c *jitCache) put(runner, config, caCerts string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[runner] = jitEntry{config: config, caCerts: caCerts, added: c.now()}
+	c.dropLocked(runner)
+	e := &jitEntry{config: config, caCerts: caCerts, added: c.now()}
+	e.timer = time.AfterFunc(c.ttl, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.entries[runner] == e {
+			delete(c.entries, runner)
+		}
+	})
+	c.entries[runner] = e
 }
 
 // get returns a runner's JIT config and CA certificates, if the cache has
@@ -41,7 +54,11 @@ func (c *jitCache) get(runner string) (config, caCerts string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[runner]
-	if !ok || c.now().Sub(e.added) > jitTTL {
+	if !ok {
+		return "", ""
+	}
+	if c.now().Sub(e.added) >= c.ttl {
+		c.dropLocked(runner)
 		return "", ""
 	}
 	return e.config, e.caCerts
@@ -51,16 +68,18 @@ func (c *jitCache) get(runner string) (config, caCerts string) {
 func (c *jitCache) drop(runner string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.entries, runner)
+	c.dropLocked(runner)
 }
 
-// expire forgets JIT configs older than the TTL.
-func (c *jitCache) expire() {
+func (c *jitCache) dropLocked(runner string) {
+	if e, ok := c.entries[runner]; ok {
+		e.timer.Stop()
+		delete(c.entries, runner)
+	}
+}
+
+func (c *jitCache) size() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for name, e := range c.entries {
-		if c.now().Sub(e.added) > jitTTL {
-			delete(c.entries, name)
-		}
-	}
+	return len(c.entries)
 }

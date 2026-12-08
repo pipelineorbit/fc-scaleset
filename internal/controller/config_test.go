@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -160,5 +161,18 @@ func TestCAFileHoldsOnlyCertificates(t *testing.T) {
 		} else {
 			assert.Error(t, err, name)
 		}
+	}
+}
+
+func TestCAFileMustBeARegularFile(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	done := make(chan error, 1)
+	go func() { done <- checkCAFile("caFile", fifo) }()
+	select {
+	case err := <-done:
+		assert.ErrorContains(t, err, "isn't a regular file")
+	case <-time.After(5 * time.Second):
+		t.Fatal("checking a FIFO blocked")
 	}
 }

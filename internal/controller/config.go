@@ -426,6 +426,15 @@ func readable(what, path string) error {
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("%s %q must be an absolute path", what, path)
 	}
+	// A regular file only: opening a FIFO would block, and a device could
+	// be read forever.
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s %q isn't a regular file", what, path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("%s: %w", what, err)
@@ -439,9 +448,14 @@ func checkCAFile(what, path string) error {
 	if err := readable(what, path); err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxCABytes+1))
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	if len(raw) > maxCABytes {
 		return fmt.Errorf("%s is larger than %d bytes, too big for a guest's metadata", what, maxCABytes)
