@@ -85,10 +85,16 @@ type Store struct {
 	RunAs func(ctx context.Context, user *syscall.Credential, name string, args ...string) ([]byte, error)
 }
 
+// preparationEnv is the whole environment of commands run as Store.User.
+var preparationEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
+
 // execAs runs a command as user, as network.ExecRunner does as root.
 func execAs(ctx context.Context, user *syscall.Credential, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: user}
+	// Groups is empty, so supplementary groups are dropped too, and nothing
+	// of the caller's environment, which may hold credentials, crosses over.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: user.Uid, Gid: user.Gid, Groups: []uint32{}}}
+	cmd.Env = preparationEnv
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, bytes.TrimSpace(out))

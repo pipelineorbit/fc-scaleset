@@ -318,3 +318,15 @@ func TestPrune(t *testing.T) {
 	assert.Equal(t, "sha256-also", entries[0].Name())
 	assert.Equal(t, "sha256-keep", entries[1].Name())
 }
+
+func TestExecAsPassesNoEnvironment(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "ghp_fake-test-token")
+	self := &syscall.Credential{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}
+	if os.Getuid() != 0 {
+		// Only root may set its supplementary groups, even to none.
+		t.Skip("needs root")
+	}
+	out, err := execAs(context.Background(), self, "env")
+	require.NoError(t, err)
+	assert.Equal(t, "PATH=/usr/sbin:/usr/bin:/sbin:/bin\nLC_ALL=C\n", string(out))
+}
