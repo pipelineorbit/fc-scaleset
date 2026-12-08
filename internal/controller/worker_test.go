@@ -486,11 +486,36 @@ func TestWorkerEndsRequestsTheControllerStoppedMidway(t *testing.T) {
 		_, err := q.MarkRegistrationRequested(context.Background(), db.MarkRegistrationRequestedParams{NextLookupAt: h.now.UnixMilli(), Name: "fc-1"})
 		return err
 	})
-	if err := h.w.recover(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	h.live(1)
+	h.reconcile()
 	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endInterrupted || rn.Registration != "unknown" {
 		t.Fatalf("after recovering: %s %q %s", rn.Phase, rn.EndReason, rn.Registration)
+	}
+	if len(h.gh.runners) != 0 {
+		t.Fatal("the JIT config was requested again")
+	}
+}
+
+func TestARunnerWhoseRegistrationCouldntBePublishedEnds(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.w.failPublish = func() error { return errors.New("the disk is full") }
+	if err := h.w.reconcile(context.Background()); err == nil {
+		t.Fatal("the failed write wasn't reported")
+	}
+	id := h.gh.runners["fc-1"]
+	h.w.failPublish = nil
+	h.reconcile()
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endInterrupted || rn.VMGoneAt == nil {
+		t.Fatalf("a runner stranded registering: %s %q", rn.Phase, rn.EndReason)
+	}
+	// Its registration is looked up and removed later.
+	h.now = h.now.Add(time.Minute)
+	h.reconcile()
+	if rn := h.runner("fc-1"); rn.Phase != agentapi.PhaseTerminated || !slices.Contains(h.gh.removed, id) {
+		t.Fatalf("%s, removed %v", rn.Phase, h.gh.removed)
 	}
 }
 

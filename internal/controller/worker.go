@@ -80,6 +80,9 @@ type worker struct {
 	// gitHubPassBudget; tests shorten them. passes turns the phases.
 	callTimeout, passBudget time.Duration
 	passes                  int
+	// failPublish, if set, makes publishing a registered runner fail: for
+	// tests.
+	failPublish func() error
 
 	mu         sync.Mutex
 	scaleSetID int
@@ -131,9 +134,6 @@ func (w *worker) listening() bool {
 
 // run runs the listener and the reconcile loop until ctx ends.
 func (w *worker) run(ctx context.Context) {
-	if err := w.recover(ctx); err != nil {
-		w.logger.Error("failed to recover the scale set's runners", "error", err)
-	}
 	var wg sync.WaitGroup
 	wg.Go(func() { w.listen(ctx) })
 	tick := time.NewTicker(reconcileEvery)
@@ -159,20 +159,25 @@ func (w *worker) setLastErr(err error) {
 	w.lastErr = err.Error()
 }
 
-// recover ends runners whose JIT config request was out when the
-// controller stopped: nobody has their config, and their registrations are
-// looked up and removed.
-func (w *worker) recover(ctx context.Context) error {
-	runners, err := w.store.Read.ListRunners(ctx, w.name)
-	if err != nil {
-		return err
+// endAbandoned ends runners whose JIT config was requested but whose
+// result was never recorded: the controller stopped mid-request, or
+// writing the result failed. Requests only run within a pass, and passes
+// don't overlap, so at the start of one none is out. Nobody has their
+// config; their registrations are looked up and removed.
+func (w *worker) endAbandoned(ctx context.Context, runners []db.Runner) error {
+	var abandoned []string
+	for _, rn := range runners {
+		if rn.Phase == "registering" && rn.Registration == "unknown" {
+			abandoned = append(abandoned, rn.Name)
+		}
+	}
+	if len(abandoned) == 0 {
+		return nil
 	}
 	return w.tx(ctx, func(q *db.Queries, rev int64, now int64) error {
-		for _, rn := range runners {
-			if rn.Phase == "registering" && rn.Registration == "unknown" {
-				if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endInterrupted, Now: now, Revision: rev, Name: rn.Name}); err != nil {
-					return err
-				}
+		for _, name := range abandoned {
+			if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endInterrupted, Now: now, Revision: rev, Name: name}); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -459,6 +464,9 @@ func (w *worker) reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := w.endAbandoned(ctx, runners); err != nil {
+		return err
+	}
 	now := w.now()
 	var removals []removal
 
@@ -684,6 +692,11 @@ func (w *worker) registerOne(ctx, gh context.Context, rn db.Runner, scaleSetID i
 	var started int64
 	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
 		var err error
+		if w.failPublish != nil {
+			if err := w.failPublish(); err != nil {
+				return err
+			}
+		}
 		started, err = q.MarkStarting(ctx, db.MarkStartingParams{GitHubRunnerID: int64(jit.Runner.ID), StopAt: stopAt, Revision: rev, Now: now, Name: rn.Name})
 		return err
 	}); err != nil {
