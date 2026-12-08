@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,6 +18,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"oras.land/oras-go/v2/registry"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/image"
 )
 
 const applicationName = "fc-scaleset"
@@ -37,11 +42,12 @@ type actions struct {
 	run    func(context.Context, Config) error
 	delete func(context.Context, DeleteConfig) error
 	pull   func(context.Context, PullConfig) error
+	push   func(context.Context, PushConfig) error
 	smoke  func(context.Context, SmokeConfig) error
 }
 
 func defaultActions() actions {
-	return actions{run: run, delete: deleteScaleSet, pull: pullImage, smoke: smoke}
+	return actions{run: run, delete: deleteScaleSet, pull: pullImage, push: pushImage, smoke: smoke}
 }
 
 // DeleteConfig is the configuration of the delete command.
@@ -61,6 +67,9 @@ func (c *DeleteConfig) Validate() error {
 type PullConfig struct {
 	LogConfig
 	VMConfig
+	// Dir, if set, is where to write the image's files instead of preparing
+	// it in the state directory.
+	Dir string
 }
 
 func (c *PullConfig) Validate() error {
@@ -68,6 +77,44 @@ func (c *PullConfig) Validate() error {
 		return err
 	}
 	return c.VMConfig.Validate()
+}
+
+// PushConfig is the configuration of the image push command.
+type PushConfig struct {
+	LogConfig
+	Image       string
+	Dir         string
+	Annotations []string
+}
+
+func (c *PushConfig) Validate() error {
+	if err := c.LogConfig.Validate(); err != nil {
+		return err
+	}
+	ref, err := registry.ParseReference(c.Image)
+	if err != nil {
+		return fmt.Errorf("--image %q isn't an OCI reference: %w", c.Image, err)
+	}
+	if ref.ValidateReferenceAsTag() != nil {
+		return fmt.Errorf("--image %q needs a tag to push to, such as %s:dev", c.Image, ref.Registry+"/"+ref.Repository)
+	}
+	if info, err := os.Stat(c.Dir); err != nil || !info.IsDir() {
+		return fmt.Errorf("--dir %q isn't a directory", c.Dir)
+	}
+	_, err = c.annotations()
+	return err
+}
+
+func (c *PushConfig) annotations() (map[string]string, error) {
+	out := map[string]string{}
+	for _, a := range c.Annotations {
+		key, value, ok := strings.Cut(a, "=")
+		if !ok || key == "" {
+			return nil, fmt.Errorf("annotation %q isn't key=value", a)
+		}
+		out[key] = value
+	}
+	return out, nil
 }
 
 // SmokeConfig is the configuration of the smoke command.
@@ -159,7 +206,29 @@ func newImageCommand(a actions) *cobra.Command {
 	}
 	addVMFlags(pull.Flags(), &cfg.VMConfig)
 	addLogFlags(pull.Flags(), &cfg.LogConfig)
+	pull.Flags().StringVar(&cfg.Dir, "dir", "", "Write the image's vmlinux, rootfs.ext4 and image.json to this directory instead, without root")
 	cmd.AddCommand(pull)
+
+	var pushCfg PushConfig
+	push := &cobra.Command{
+		Use:   "push",
+		Short: "Push a guest image from a directory",
+		Long: "Make a runner image from --dir, which holds vmlinux, rootfs.ext4 and optionally image.json " +
+			"(the layout fc-runner-images' build.sh writes), and push it to --image. The kernel must be an x86_64 ELF " +
+			"file and the root file system ext4. Registry credentials come from the Docker config file, as for pulls.",
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: commandRunner(&pushCfg, func(ctx context.Context) error {
+			return a.push(ctx, pushCfg)
+		}, nil),
+	}
+	push.Flags().StringVar(&pushCfg.Image, "image", "", "REQUIRED: where to push, with a tag, e.g. registry.example.com/runners/ubuntu-24.04:dev")
+	push.Flags().StringVar(&pushCfg.Dir, "dir", "", "REQUIRED: directory with vmlinux, rootfs.ext4 and optionally image.json")
+	push.Flags().StringArrayVar(&pushCfg.Annotations, "annotation", nil, "Manifest annotation key=value, repeatable (e.g. org.opencontainers.image.source=https://github.com/acme/images)")
+	addLogFlags(push.Flags(), &pushCfg.LogConfig)
+	markRequired(push, "image", "dir")
+	cmd.AddCommand(push)
 	return cmd
 }
 
@@ -435,11 +504,56 @@ func removeRecordedRunners(ctx context.Context, logger *slog.Logger, client runn
 
 func pullImage(ctx context.Context, c PullConfig) error {
 	logger := c.Logger()
+	if c.Dir != "" {
+		return exportImage(ctx, logger, c)
+	}
 	host, err := prepareHost(ctx, logger, c.VMConfig, 0, false)
 	if err != nil {
 		return err
 	}
 	defer host.close()
 	fmt.Printf("kernel: %s\nrootfs: %s\n", host.launcher.kernel, host.launcher.rootfs)
+	return nil
+}
+
+// exportImage pulls an image into a temporary store next to --dir and writes
+// its files to --dir.
+func exportImage(ctx context.Context, logger *slog.Logger, c PullConfig) error {
+	parent := filepath.Dir(filepath.Clean(c.Dir))
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(parent, ".fc-scaleset-pull-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	store := &image.Store{Dir: tmp, Logger: logger}
+	// A registry reference, or an image directory, as everywhere else.
+	img, err := store.Get(ctx, c.Image)
+	if err != nil {
+		return err
+	}
+	if err := img.Export(ctx, c.Dir); err != nil {
+		return err
+	}
+	fmt.Printf("%s\n%s\n", img.Source, c.Dir)
+	return nil
+}
+
+func pushImage(ctx context.Context, c PushConfig) error {
+	repo, tag, err := image.NewRepository(c.Image)
+	if err != nil {
+		return err
+	}
+	annotations, err := c.annotations()
+	if err != nil {
+		return err
+	}
+	desc, err := image.Push(ctx, c.Dir, repo, tag, image.PushOptions{Annotations: annotations, Logger: c.Logger()})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s@%s\n", repo.Reference.Registry+"/"+repo.Reference.Repository, desc.Digest)
 	return nil
 }

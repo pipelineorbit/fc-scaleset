@@ -123,6 +123,15 @@ func (s *Store) Local(dir string) (*Image, error) {
 // credentials from the Docker config file (as written by `docker login` or
 // `oras login`) when there are any, and anonymous access otherwise.
 func NewRemote(source string) (oras.ReadOnlyTarget, string, error) {
+	repo, reference, err := NewRepository(source)
+	if err != nil {
+		return nil, "", err
+	}
+	return repo, reference, nil
+}
+
+// NewRepository is NewRemote for pushing too.
+func NewRepository(source string) (*remote.Repository, string, error) {
 	ref, err := registry.ParseReference(source)
 	if err != nil {
 		return nil, "", fmt.Errorf("%q is neither a directory nor an OCI reference: %w", source, err)
@@ -142,8 +151,67 @@ func NewRemote(source string) (oras.ReadOnlyTarget, string, error) {
 	if err != nil {
 		host = ref.Registry
 	}
+	// Plain HTTP only for a registry on this machine, for testing.
 	repo.PlainHTTP = host == "localhost" || host == "127.0.0.1"
 	return repo, ref.ReferenceOrDefault(), nil
+}
+
+// Export copies the image's kernel, root file system (sparse) and image info,
+// if it has any, into dir, the layout fc-runner-images' build.sh writes. It
+// refuses to replace files that are already there.
+func (img *Image) Export(ctx context.Context, dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	files := map[string]string{img.Kernel: KernelFile, img.Rootfs: RootfsFile}
+	info := filepath.Join(filepath.Dir(img.Rootfs), InfoFile)
+	if _, err := os.Stat(info); err == nil {
+		files[info] = InfoFile
+	}
+	for src, name := range files {
+		if err := copySparse(ctx, src, filepath.Join(dir, name)); err != nil {
+			return fmt.Errorf("failed to export %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// copySparse copies src to a new file dst, leaving holes for blocks of
+// zeros. A copy that fails or is cancelled is deleted.
+func copySparse(ctx context.Context, src, dst string) (err error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			os.Remove(dst)
+		}
+	}()
+	w := &sparseWriter{f: out}
+	if _, err := io.Copy(w, contextReader{ctx, in}); err != nil {
+		out.Close()
+		return err
+	}
+	return w.Close()
+}
+
+// contextReader stops a long copy once ctx ends.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // DockerConfigPath returns the Docker config file that holds registry
@@ -167,8 +235,10 @@ func DockerConfigPath(getenv func(string) string, current func() (*user.User, er
 	return filepath.Join(home, ".docker", "config.json")
 }
 
-// Pull resolves reference in src and stores the image, unless the store
-// already has that manifest digest.
+// Pull resolves reference in src, checks that it's a runner image, and
+// stores it, unless the store already has that manifest digest. Each layer is
+// checked against its digest and size, and may decompress to no more than it
+// declares.
 func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, reference string) (*Image, error) {
 	desc, err := src.Resolve(ctx, reference)
 	if err != nil {
@@ -177,36 +247,19 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 	key := strings.ReplaceAll(desc.Digest.String(), ":", "-")
 	dir := filepath.Join(s.Dir, key)
 	img := &Image{Key: key, Source: source + "@" + desc.Digest.String(), Kernel: filepath.Join(dir, KernelFile), Rootfs: filepath.Join(dir, RootfsFile)}
-	if _, err := os.Stat(filepath.Join(dir, InfoFile)); err == nil {
-		s.logger().Info("Image is already in the store", slog.String("image", img.Source))
-		return img, readInfo(filepath.Join(dir, InfoFile), &img.Info)
-	}
-
-	if desc.MediaType != ocispec.MediaTypeImageManifest {
-		return nil, fmt.Errorf("%s is a %s, not an image manifest", source, desc.MediaType)
-	}
-	raw, err := content.FetchAll(ctx, src, desc)
+	// Checked before a cached copy is used too, so an image an older
+	// release accepted doesn't escape the contract.
+	m, err := fetchManifest(ctx, src, desc)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch the manifest of %s: %w", source, err)
+		return nil, fmt.Errorf("%s: %w", source, err)
 	}
-	var manifest ocispec.Manifest
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return nil, fmt.Errorf("failed to parse the manifest of %s: %w", source, err)
-	}
-	if artifactType := manifestArtifactType(manifest); artifactType != ArtifactType {
-		return nil, fmt.Errorf("%s has artifact type %q, expected %q", source, artifactType, ArtifactType)
-	}
-	layers := map[string]ocispec.Descriptor{}
-	for _, layer := range manifest.Layers {
-		if _, dup := layers[layer.MediaType]; dup {
-			return nil, fmt.Errorf("%s has more than one %s layer", source, layer.MediaType)
+	// The directory only appears, by a rename, once the image is complete.
+	if _, err := os.Stat(img.Rootfs); err == nil {
+		s.logger().Info("Image is already in the store", slog.String("image", img.Source))
+		if err := readInfo(filepath.Join(dir, InfoFile), &img.Info); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
-		layers[layer.MediaType] = layer
-	}
-	for _, mediaType := range []string{KernelMediaType, RootfsMediaType, InfoMediaType} {
-		if _, ok := layers[mediaType]; !ok {
-			return nil, fmt.Errorf("%s has no %s layer", source, mediaType)
-		}
+		return img, nil
 	}
 
 	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
@@ -218,23 +271,26 @@ func (s *Store) Pull(ctx context.Context, src oras.ReadOnlyTarget, source, refer
 	}
 	defer os.RemoveAll(tmp)
 
-	s.logger().Info("Pulling image", slog.String("image", img.Source), slog.Int64("bytes", layers[KernelMediaType].Size+layers[RootfsMediaType].Size))
-	if err := fetchDecompressed(ctx, src, layers[KernelMediaType], filepath.Join(tmp, KernelFile)); err != nil {
+	s.logger().Info("Pulling image", slog.String("image", img.Source),
+		slog.Int64("bytes", m.Kernel.Size+m.Rootfs.Size),
+		slog.Int64("uncompressed", m.Kernel.Uncompressed+m.Rootfs.Uncompressed))
+	if err := fetchDecompressed(ctx, src, m.Kernel, filepath.Join(tmp, KernelFile)); err != nil {
 		return nil, fmt.Errorf("kernel: %w", err)
 	}
-	if err := fetchDecompressed(ctx, src, layers[RootfsMediaType], filepath.Join(tmp, RootfsFile)); err != nil {
+	if err := fetchDecompressed(ctx, src, m.Rootfs, filepath.Join(tmp, RootfsFile)); err != nil {
 		return nil, fmt.Errorf("root file system: %w", err)
 	}
-	info, err := content.FetchAll(ctx, src, layers[InfoMediaType])
-	if err != nil {
-		return nil, fmt.Errorf("image info: %w", err)
-	}
-	if err := json.Unmarshal(info, &img.Info); err != nil {
-		return nil, fmt.Errorf("image info: %w", err)
-	}
-	// Written last: its presence marks a complete image.
-	if err := os.WriteFile(filepath.Join(tmp, InfoFile), info, 0o644); err != nil {
-		return nil, err
+	if m.Info != nil {
+		info, err := content.FetchAll(ctx, src, *m.Info)
+		if err != nil {
+			return nil, fmt.Errorf("image info: %w", err)
+		}
+		if err := json.Unmarshal(info, &img.Info); err != nil {
+			return nil, fmt.Errorf("image info: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, InfoFile), info, 0o644); err != nil {
+			return nil, err
+		}
 	}
 	if err := os.Chmod(tmp, 0o755); err != nil {
 		return nil, err
@@ -255,16 +311,17 @@ func manifestArtifactType(m ocispec.Manifest) string {
 	return m.Config.MediaType
 }
 
-// fetchDecompressed streams a zstd blob into path as a sparse file, checking
-// the blob's digest and size.
-func fetchDecompressed(ctx context.Context, src content.Fetcher, desc ocispec.Descriptor, path string) error {
-	rc, err := src.Fetch(ctx, desc)
+// fetchDecompressed streams a zstd layer into path as a sparse file. It checks
+// the blob's digest and size, and that it decompresses to exactly the size the
+// layer declares: a layer that tries to write more is stopped there.
+func fetchDecompressed(ctx context.Context, src content.Fetcher, layer Layer, path string) error {
+	rc, err := src.Fetch(ctx, layer.Descriptor)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
-	verify := content.NewVerifyReader(rc, desc)
-	dec, err := zstd.NewReader(verify, zstd.WithDecoderConcurrency(0))
+	verify := content.NewVerifyReader(rc, layer.Descriptor)
+	dec, err := zstd.NewReader(verify, zstd.WithDecoderConcurrency(0), zstd.WithDecoderMaxMemory(1<<30))
 	if err != nil {
 		return err
 	}
@@ -273,13 +330,19 @@ func fetchDecompressed(ctx context.Context, src content.Fetcher, desc ocispec.De
 	if err != nil {
 		return err
 	}
-	w := &sparseWriter{f: f}
+	w := &limitedWriter{w: &sparseWriter{f: f}, limit: layer.Uncompressed}
 	if _, err := io.Copy(w, dec); err != nil {
 		f.Close()
+		if errors.Is(err, errTooBig) {
+			return fmt.Errorf("%w (%d bytes)", err, layer.Uncompressed)
+		}
 		return err
 	}
-	if err := w.Close(); err != nil {
+	if err := w.w.(*sparseWriter).Close(); err != nil {
 		return err
+	}
+	if w.written != layer.Uncompressed {
+		return fmt.Errorf("decompresses to %d bytes, but the layer declares %d", w.written, layer.Uncompressed)
 	}
 	return verify.Verify()
 }

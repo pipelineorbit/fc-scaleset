@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,6 +197,58 @@ func TestSmokeAndImagePullCommands(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.Equal(t, defaultImage, pullCfg.Image)
 	assert.Equal(t, 20, pullCfg.DiskGiB)
+	assert.Empty(t, pullCfg.Dir)
+
+	cmd = newCommand(a)
+	cmd.SetArgs([]string{"image", "pull", "--image", "registry.example/runners/ubuntu:dev", "--dir", "out/ubuntu"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "out/ubuntu", pullCfg.Dir)
+}
+
+func TestImagePushCommand(t *testing.T) {
+	var got PushConfig
+	a := defaultActions()
+	a.push = func(_ context.Context, c PushConfig) error { got = c; return nil }
+	dir := t.TempDir()
+
+	cmd := newCommand(a)
+	cmd.SetArgs([]string{"image", "push", "--image", "registry.example/runners/ubuntu:dev", "--dir", dir,
+		"--annotation", "org.opencontainers.image.source=https://github.com/acme/images", "--annotation", "note=a=b"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "registry.example/runners/ubuntu:dev", got.Image)
+	annotations, err := got.annotations()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"org.opencontainers.image.source": "https://github.com/acme/images", "note": "a=b"}, annotations)
+
+	for args, want := range map[string]string{
+		"--image registry.example/runners/ubuntu --dir " + dir:                                         "needs a tag",
+		"--image registry.example/runners/ubuntu@sha256:" + strings.Repeat("a", 64) + " --dir " + dir:  "needs a tag",
+		"--image registry.example/runners/ubuntu@sha512:" + strings.Repeat("a", 128) + " --dir " + dir: "needs a tag",
+		"--image registry.example/runners/ubuntu:dev --dir " + dir + "/missing":                        "isn't a directory",
+		"--image registry.example/runners/ubuntu:dev --dir " + dir + " --annotation novalue":           "isn't key=value",
+		"--dir " + dir: `required flag(s) "image" not set`,
+	} {
+		a.push = func(context.Context, PushConfig) error {
+			t.Fatal("push must not run with an invalid configuration")
+			return nil
+		}
+		cmd := newCommand(a)
+		cmd.SetArgs(append([]string{"image", "push"}, strings.Fields(args)...))
+		assert.ErrorContains(t, cmd.Execute(), want, args)
+	}
+}
+
+func TestImagePullDirExportsALocalImage(t *testing.T) {
+	src := t.TempDir()
+	for name, data := range map[string]string{"vmlinux": "kernel", "rootfs.ext4": "rootfs"} {
+		require.NoError(t, os.WriteFile(filepath.Join(src, name), []byte(data), 0o644))
+	}
+	out := filepath.Join(t.TempDir(), "exported")
+	logger := slog.New(slog.DiscardHandler)
+	require.NoError(t, exportImage(context.Background(), logger, PullConfig{VMConfig: VMConfig{Image: src}, Dir: out}))
+	got, err := os.ReadFile(filepath.Join(out, "rootfs.ext4"))
+	require.NoError(t, err)
+	assert.Equal(t, "rootfs", string(got))
 }
 
 func TestResultScanner(t *testing.T) {

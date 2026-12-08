@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +61,8 @@ func compress(t *testing.T, data []byte) []byte {
 type artifact struct {
 	artifactType string
 	layers       map[string][]byte
+	// uncompressed holds each layer's declared size, by media type.
+	uncompressed map[string]string
 }
 
 // pushArtifact stores an artifact in an in-memory registry, tagged "latest".
@@ -80,7 +83,11 @@ func pushArtifact(t *testing.T, a artifact) *memory.Store {
 	}
 	for _, mediaType := range []string{KernelMediaType, RootfsMediaType, InfoMediaType} {
 		if data, ok := a.layers[mediaType]; ok {
-			manifest.Layers = append(manifest.Layers, push(mediaType, data))
+			desc := push(mediaType, data)
+			if size, ok := a.uncompressed[mediaType]; ok {
+				desc.Annotations = map[string]string{UncompressedSizeAnnotation: size}
+			}
+			manifest.Layers = append(manifest.Layers, desc)
 		}
 	}
 	raw, err := json.Marshal(manifest)
@@ -98,6 +105,10 @@ func validArtifact(t *testing.T) artifact {
 			KernelMediaType: compress(t, []byte("kernel")),
 			RootfsMediaType: compress(t, rootfs),
 			InfoMediaType:   []byte(`{"image":"ubuntu-24.04","version":"20261130.1","kernel_version":"6.18.66","tools":{"actions-runner":"2.338.2"}}`),
+		},
+		uncompressed: map[string]string{
+			KernelMediaType: "6",
+			RootfsMediaType: strconv.Itoa(len(rootfs)),
 		},
 	}
 }
@@ -132,13 +143,14 @@ func TestPull(t *testing.T) {
 	assert.Equal(t, "20261130.1", img.Info.Version)
 	assert.Equal(t, "2.338.2", img.Info.Tools["actions-runner"])
 
-	// A second pull of the same digest uses the store.
+	// A second pull of the same digest uses the store, after checking the
+	// manifest again.
 	fetches := target.fetches
 	again, err := s.Pull(ctx, target, "registry.example/images/ubuntu-24.04:latest", "latest")
 	require.NoError(t, err)
 	assert.Equal(t, img.Key, again.Key)
 	assert.Equal(t, "6.18.66", again.Info.KernelVersion)
-	assert.Equal(t, fetches, target.fetches)
+	assert.Equal(t, fetches+1, target.fetches, "only the manifest")
 
 	entries, err := os.ReadDir(s.Dir)
 	require.NoError(t, err)
