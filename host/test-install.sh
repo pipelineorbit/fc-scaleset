@@ -49,6 +49,8 @@ runuser -u fc-scaleset -- mkdir -p /var/lib/fc-scaleset-controller/backups
 runuser -u fc-scaleset -- touch /var/lib/fc-scaleset-controller/backups/manual-kept.db \
   /var/lib/fc-scaleset-controller/backups/before-migration-kept.db
 for ((i=0; i<9; i++)); do
+  # Nine quick starts exceed systemd's default start rate limit.
+  systemctl reset-failed fc-scaleset-backup.service
   systemctl start fc-scaleset-backup.service
 done
 [[ $(find /var/lib/fc-scaleset-controller/backups -name 'daily-*.db' | wc -l) == 7 ]] ||

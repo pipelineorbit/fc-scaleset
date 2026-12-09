@@ -117,9 +117,11 @@ network:
   link-local addresses (where cloud metadata services live) or the
   controller: those are dropped before the entries are consulted
   ([Agent](03-agent.md#network-rules)).
-- `systemctl reload fc-scaleset-agent` applies changes to either without
-  stopping microVMs. Each server's page in the UI shows both, so a server set
-  up differently from the rest is easy to spot.
+- `systemctl reload fc-scaleset-agent` is meant to apply changes to either
+  without stopping microVMs, but isn't implemented yet
+  ([issue 41](https://github.com/pipelineorbit/fc-scaleset/issues/41)):
+  until then, drain and restart the agent. Each server's page in the UI
+  shows both, so a server set up differently from the rest is easy to spot.
 - The entries hold for every guest on the server. Keep scale sets whose jobs
   shouldn't reach those addresses on other servers
   ([Security](08-security.md#mixed-trust)).

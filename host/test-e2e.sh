@@ -194,11 +194,17 @@ down() {
   [[ -z $jails ]] || problems+=("jails are left: $jails")
   # This disposable CI controller has one scale set. Let its stored identity
   # clean registrations before deleting the scale set through the admin API.
+  # A controller that stopped early is started again for that cleanup.
+  if ! systemctl is-active --quiet fc-scaleset-controller && systemctl start fc-scaleset-controller; then
+    waitFor 60 "the controller" fc-scaleset ctl servers
+  fi
   if systemctl is-active --quiet fc-scaleset-controller; then
     sed -i '/^scaleSets:/,$d' /etc/fc-scaleset/controller.yaml
     echo 'scaleSets: []' >>/etc/fc-scaleset/controller.yaml
     systemctl reload fc-scaleset-controller
     waitFor 180 "scale set cleanup" fc-scaleset ctl scaleset delete "$SCALE_SET"
+  else
+    problems+=("the controller isn't running, so scale set $SCALE_SET wasn't deleted from GitHub")
   fi
   systemctl stop fc-scaleset-controller || problems+=("the controller didn't stop cleanly")
   rm -rf "$secrets"

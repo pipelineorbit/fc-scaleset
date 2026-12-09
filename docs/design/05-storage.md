@@ -237,6 +237,8 @@ somewhere else.
 
 All maintenance commands use `--state-dir`, not `--config`, and default to
 `/var/lib/fc-scaleset-controller`. Run them as the controller's user.
+Restore refuses to run as anyone but the state directory's owner, so it can't
+leave files the controller can't open.
 The installed `fc-scaleset-backup.timer` runs the backup helper daily. It
 retains seven `daily-*.db` copies, without deleting migration or manual
 backups. Its default state path is fixed independently of controller YAML;
@@ -262,6 +264,9 @@ restore must not bring back revoked identities, so it:
   running, so no agent can connect while you decide.
 
 `--delete-server` is repeatable and takes a server name from the backup.
+A server deleted either way loses its runners as with
+`ctl server delete --force`: they stop, their microVMs count as gone, and the
+controller removes their registrations once it starts.
 It can't be combined with `--keep-servers`. With a readable current database,
 `--keep-servers` cannot override an inferred revocation.
 Safety copies live under

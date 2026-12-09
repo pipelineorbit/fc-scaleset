@@ -74,7 +74,7 @@ func TestSingleServiceCommandsAreRemoved(t *testing.T) {
 	cmd := newCommand(defaultActions())
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs(nil)
+	cmd.SetArgs([]string{})
 	require.NoError(t, cmd.Execute())
 	assert.Contains(t, out.String(), "controller")
 	assert.NotContains(t, out.String(), "--token")

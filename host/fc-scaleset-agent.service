@@ -8,7 +8,7 @@ After=network-online.target nftables.service docker.service
 Type=exec
 # The agent applies its own network rules, so it needs no network-up.
 ExecStart=/usr/local/bin/fc-scaleset agent --config /etc/fc-scaleset/agent.yaml
-ExecReload=/bin/kill -HUP $MAINPID
+# No ExecReload: the agent doesn't reload. Drain, then restart it.
 Restart=on-failure
 RestartSec=15
 # 3: the controller deleted this server. 4: another process connected as

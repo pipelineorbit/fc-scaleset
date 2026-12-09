@@ -175,6 +175,12 @@ func TestStorageRestoreRevocationsAndHistory(t *testing.T) {
 	storageExec(t, c, "INSERT INTO join_tokens VALUES ('fake-join', ?, '{}', '[]', 1, 1, 9999)", []byte("fake-join-hash"))
 	storageExec(t, c, `INSERT INTO runners (name, scale_set, server_id, server_name, phase, vcpus, memory_mib, disk_gib, created_at)
 		VALUES ('history', 'linux', 'revoked', 'gone', 'terminated', 1, 1024, 10, 1)`)
+	// Active runners on revoked servers are stopped as a server delete would.
+	storageExec(t, c, `INSERT INTO runners (name, scale_set, server_id, server_name, phase, registration, vcpus, memory_mib, disk_gib, created_at)
+		VALUES ('busy-registered', 'linux', 'revoked', 'gone', 'busy', 'registered', 1, 1024, 10, 1),
+		       ('idle-unregistered', 'linux', 'old-identity', 'reused-name', 'idle', 'none', 1, 1024, 10, 1),
+		       ('registering', 'linux', 'revoked', 'gone', 'registering', 'unknown', 1, 1024, 10, 1),
+		       ('kept', 'linux', 'retained', 'keep', 'idle', 'registered', 1, 1024, 10, 1)`)
 	path := filepath.Join(t.TempDir(), "backup.db")
 	_, _, err := storageCommand(t, "backup", "--state-dir", dir, path)
 	require.NoError(t, err)
@@ -208,10 +214,30 @@ func TestStorageRestoreRevocationsAndHistory(t *testing.T) {
 	r := storageSQL(t, filepath.Join(dir, store.DatabaseFile))
 	assert.Zero(t, storageCount(t, r, "ui_sessions"))
 	assert.Zero(t, storageCount(t, r, "join_tokens"))
-	assert.Equal(t, 1, storageCount(t, r, "runners"), "runner history survives revoked servers")
+	assert.Equal(t, 5, storageCount(t, r, "runners"), "runner history survives revoked servers")
 	var server sql.NullString
 	require.NoError(t, r.QueryRow("SELECT server_id FROM runners WHERE name = 'history'").Scan(&server))
 	assert.False(t, server.Valid)
+	type runnerState struct {
+		phase, desired, endReason string
+		vmGone, server            bool
+	}
+	got := map[string]runnerState{}
+	rows, err := r.Query("SELECT name, phase, desired, end_reason, vm_gone_at IS NOT NULL, server_id IS NOT NULL FROM runners WHERE name != 'history'")
+	require.NoError(t, err)
+	for rows.Next() {
+		var name string
+		var st runnerState
+		require.NoError(t, rows.Scan(&name, &st.phase, &st.desired, &st.endReason, &st.vmGone, &st.server))
+		got[name] = st
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, map[string]runnerState{
+		"busy-registered":   {"stopping", "stopped", "stopped", true, false},
+		"idle-unregistered": {"terminated", "stopped", "stopped", true, false},
+		"registering":       {"stopping", "stopped", "stopped", true, false},
+		"kept":              {"idle", "running", "", false, true},
+	}, got, "registrations left are removed by workers; none stays active without a server")
 	preserved, err := filepath.Glob(filepath.Join(oldBackupDir, "before-restore-*", store.DatabaseFile))
 	require.NoError(t, err)
 	require.Len(t, preserved, 1)

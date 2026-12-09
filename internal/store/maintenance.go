@@ -12,14 +12,19 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pressly/goose/v3"
 
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
 	"github.com/pipelineorbit/fc-scaleset/internal/store/migrations"
 )
 
 const unknownMigration = "(not in this build)"
+
+// restoreEUID is replaced in tests.
+var restoreEUID = os.Geteuid
 
 // StatusFile reports migrations without taking the controller's lock, creating
 // a database, or applying migrations.
@@ -125,6 +130,18 @@ func RestoreFile(ctx context.Context, dir, source string, opts RestoreOptions) e
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("the state directory must be a directory, not a symlink")
+	}
+	// Files restore creates belong to the user running it. As anyone else,
+	// such as root, the controller couldn't open the restored database.
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != restoreEUID() {
+		return fmt.Errorf("run restore as the state directory's owner (UID %d), for example with sudo -u fc-scaleset", st.Uid)
+	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
@@ -226,14 +243,24 @@ func RestoreFile(ctx context.Context, dir, source string, opts RestoreOptions) e
 			return errors.New("cannot invalidate the backup's sessions and join tokens")
 		}
 	}
-	for _, id := range revoked {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM servers WHERE id = ?", id); err != nil {
-			return errors.New("cannot revoke a restored server")
-		}
-	}
+	q := db.New(tx)
 	for _, name := range opts.DeleteServers {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM servers WHERE name = ?", name); err != nil {
-			return errors.New("cannot revoke a restored server")
+		server, err := q.GetServerByName(ctx, name)
+		if err != nil {
+			return errors.New("cannot read a restored server")
+		}
+		revoked = append(revoked, server.ID)
+	}
+	if len(revoked) > 0 {
+		rev, err := q.NextRevision(ctx)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UnixMilli()
+		for _, id := range revoked {
+			if err := revokeServer(ctx, q, id, now, rev); err != nil {
+				return errors.New("cannot revoke a restored server")
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -308,6 +335,38 @@ func RestoreFile(ctx context.Context, dir, source string, opts RestoreOptions) e
 		return fmt.Errorf("cannot install the restored database: %w", err)
 	}
 	return syncDir(dir)
+}
+
+// revokeServer deletes a server as the controller's server delete --force
+// does: its runners stop, their microVMs count as gone, and those without a
+// registration end. Its workers remove the remaining registrations. A bare
+// delete would leave active runners with no server, which nothing cleans up.
+func revokeServer(ctx context.Context, q *db.Queries, id string, now, rev int64) error {
+	runners, err := q.ListServerRunners(ctx, &id)
+	if err != nil {
+		return err
+	}
+	for _, rn := range runners {
+		switch rn.Phase {
+		case "registering":
+			_, err = q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: "stopped", Now: now, Revision: rev, Name: rn.Name})
+		case "starting", "idle", "busy":
+			_, err = q.StopRunner(ctx, db.StopRunnerParams{EndReason: "stopped", Now: now, Revision: rev, Name: rn.Name})
+		case "stopping":
+			_, err = q.StopOverrunRunner(ctx, db.StopOverrunRunnerParams{Revision: rev, Name: rn.Name})
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: rn.Name}); err != nil {
+			return err
+		}
+		if _, err := q.TerminateRunner(ctx, db.TerminateRunnerParams{Now: now, Revision: rev, Name: rn.Name}); err != nil {
+			return err
+		}
+	}
+	_, err = q.DeleteServer(ctx, id)
+	return err
 }
 
 func checkpointClose(ctx context.Context, conn *sql.DB) error {

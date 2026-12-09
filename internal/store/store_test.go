@@ -360,3 +360,23 @@ func TestJobsGetSeenAtFromGitHubsTimes(t *testing.T) {
 	}
 	assert.Equal(t, map[int64]int64{1: 1000, 2: 7000}, got)
 }
+
+func TestRestoreRefusesAnotherUsersStateDirectory(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir, Options{})
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	require.NoError(t, s.Backup(context.Background(), backup))
+	require.NoError(t, s.Close())
+	before, err := os.ReadFile(filepath.Join(dir, DatabaseFile))
+	require.NoError(t, err)
+
+	restoreEUID = func() int { return os.Geteuid() + 1 }
+	t.Cleanup(func() { restoreEUID = os.Geteuid })
+	err = RestoreFile(context.Background(), dir, backup, RestoreOptions{KeepServers: true})
+	require.ErrorContains(t, err, "run restore as the state directory's owner")
+	after, err := os.ReadFile(filepath.Join(dir, DatabaseFile))
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	_, err = os.Stat(filepath.Join(dir, BackupDir))
+	assert.ErrorIs(t, err, fs.ErrNotExist, "nothing is staged or preserved")
+}

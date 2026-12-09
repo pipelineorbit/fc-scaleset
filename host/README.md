@@ -183,7 +183,9 @@ include the controller's CA private key: protect them like credentials,
 keep them mode 0600, and copy them off the machine.
 
 Maintenance commands use `--state-dir`, **not** `--config`, and default to
-`/var/lib/fc-scaleset-controller`:
+`/var/lib/fc-scaleset-controller`. Run them as `fc-scaleset`: restore
+refuses any other user, and the backup it reads must be readable by
+`fc-scaleset`:
 
 ```sh
 sudo -u fc-scaleset fc-scaleset controller backup \

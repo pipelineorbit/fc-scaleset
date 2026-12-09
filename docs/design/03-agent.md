@@ -166,8 +166,11 @@ are never half there. It checks them every 30 seconds and before every boot,
 and puts them back if something removed them, such as an `nftables.service`
 restart that flushed everything.
 
-`systemctl reload fc-scaleset-agent` re-reads `network.dns` and
-`network.allow` without stopping microVMs: the rules change at once, and
+`systemctl reload fc-scaleset-agent` will re-read `network.dns` and
+`network.allow` without stopping microVMs. This isn't implemented yet
+([issue 41](https://github.com/pipelineorbit/fc-scaleset/issues/41)): until
+it is, drain and restart the agent to change them. Once implemented,
+the rules change at once, and
 microVMs booted afterwards get the new DNS servers. A DNS server that running
 microVMs booted with stays allowed until they've ended, so changing
 resolvers doesn't cut off jobs in progress. A file that doesn't validate

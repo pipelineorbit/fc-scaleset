@@ -2,7 +2,7 @@
 //
 // Slot i of a prefix such as 172.16.0.0/16 uses the i-th /30 in it: the host
 // end of the tap gets the first address and the guest the second. The host
-// masquerades guest traffic out of its uplink (see host/setup.sh), so the
+// masquerades guest traffic out of its uplink (the agent's network rules), so the
 // network only ever sees the server's own MAC and IP address.
 package network
 

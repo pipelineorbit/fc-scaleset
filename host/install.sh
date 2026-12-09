@@ -47,6 +47,7 @@ fi
 ((EUID == 0)) || die "run as root"
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die "this installer supports x86_64 Linux"
 [[ -d /run/systemd/system ]] || die "systemd must be running"
+command -v apt-get >/dev/null || die "this installer needs apt-get (Debian or Ubuntu)"
 [[ -f $binary && -x $binary && ! -L $binary ]] || die "build or unpack the binary first, then pass --binary FILE"
 "$binary" --version
 

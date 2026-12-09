@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Host networking for fc-scaleset's microVMs. fc-scaleset.service
-# runs it before every start, so it survives reboots; running it again is safe.
+# Host networking for fc-scaleset's microVMs: a standalone reference that
+# host/test-network-up.sh tests. Agents apply their own rules and don't run it;
+# don't run it alongside an agent. Running it again is safe.
 #
 # - IPv4 forwarding on.
 # - Guests (tap devices named fcs*) reach the internet through NAT out of the
