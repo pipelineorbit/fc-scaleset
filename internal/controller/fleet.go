@@ -47,9 +47,11 @@ type fleet struct {
 	// breakers, if set, count runners' failures and successes.
 	breakers *breakers
 
-	// beforeApply, if set, runs before a report's changes are written: for
+	// beforeApply, if set, runs before a report's changes are written, and
+	// afterCommit once they're committed, before the breakers hear: for
 	// tests.
 	beforeApply func()
+	afterCommit func()
 	// failDiagnostics, if set, makes storing diagnostics fail, and
 	// diagnosticTxs counts the transactions that store them: for tests.
 	failDiagnostics func() bool
@@ -355,6 +357,9 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 	})
 	if err != nil {
 		return nil, err
+	}
+	if f.afterCommit != nil {
+		f.afterCommit()
 	}
 	for _, e := range ended {
 		f.logger.Info("a runner ended", "runner", e.runner.Name, "reason", e.reason)

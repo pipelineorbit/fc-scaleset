@@ -525,7 +525,12 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 			}
 			if n > 0 {
 				w.jit.drop(j.RunnerName)
-				servers = append(servers, w.serverOf(ctx, q, j.RunnerName))
+				if rn, err := q.GetRunner(ctx, j.RunnerName); err == nil {
+					servers = append(servers, rn.ServerID)
+					// It ran a job, so it was listening, even if no
+					// JobStarted moved it on first.
+					started = append(started, rn)
+				}
 			}
 			if err := settle(j.RunnerName); err != nil {
 				return err
@@ -1309,8 +1314,13 @@ func (w *worker) lookUp(ctx, gh context.Context, rn db.Runner) error {
 	})
 }
 
-// terminate ends a runner with nothing left of it, if that's so.
+// terminate ends a runner with nothing left of it, if that's so. It runs
+// under the runner's server's apply lock, so it can't forget a runner the
+// breakers are yet to hear has failed: reports count failures under it.
 func (w *worker) terminate(ctx context.Context, rn db.Runner) error {
+	if w.lockServer != nil && rn.ServerID != nil {
+		defer w.lockServer(*rn.ServerID)()
+	}
 	var n int64
 	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
 		var err error

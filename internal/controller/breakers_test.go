@@ -757,3 +757,66 @@ func TestAShortJobClosesTheServersBreakerItWasLetThrough(t *testing.T) {
 		}
 	}
 }
+
+// trialHarness is a worker harness whose scale set's breaker on a server
+// is open and has let fc-trial through, which is starting.
+func trialHarness(t *testing.T) (*workerHarness, *breakers, agent, *reporter) {
+	h := newWorkerHarness(t, nil)
+	brk := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.now })
+	h.srv.fleet.breakers, h.w.breakers = brk, brk
+	h.w.lockServer = func(id string) func() { return h.srv.lockServers([]string{id}) }
+	h.srv.now = func() time.Time { return h.now }
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	for _, name := range []string{"x", "y", "z"} {
+		brk.ended(db.Runner{Name: name, ScaleSet: "linux", ServerID: &a.id, ServerName: a.name}, endExited)
+	}
+	h.now = h.now.Add(breakerFirstWait)
+	h.tx(func(q *db.Queries, rev int64) error {
+		ctx := context.Background()
+		if err := q.InsertRunner(ctx, db.InsertRunnerParams{Name: "fc-trial", ScaleSet: "linux", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1}); err != nil {
+			return err
+		}
+		_, err := q.MarkRegistering(ctx, db.MarkRegisteringParams{ServerID: &a.id, ServerName: a.name, Image: repo + "@sha256:1", Now: h.now.UnixMilli(), Revision: rev, Name: "fc-trial"})
+		return err
+	})
+	brk.placed("linux", a.id, "fc-trial")
+	h.live(1)
+	h.reconcile()
+	require.Equal(t, agentapi.PhaseStarting, h.runner("fc-trial").Phase)
+	return h, brk, a, r
+}
+
+func TestATrialsFailureCountsBeforeItsRunnerCanBeForgotten(t *testing.T) {
+	h, brk, a, r := trialHarness(t)
+	// The worker terminates it between the exit's commit and its count.
+	done := make(chan error, 1)
+	h.srv.fleet.afterCommit = func() {
+		h.srv.fleet.afterCommit = nil
+		h.tx(func(q *db.Queries, _ int64) error {
+			_, err := q.MarkRegistrationRemoved(context.Background(), "fc-trial")
+			return err
+		})
+		rn := h.runner("fc-trial")
+		go func() { done <- h.w.terminate(context.Background(), rn) }()
+		select {
+		case <-done:
+			t.Error("terminated before the exit was counted")
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	r.send(vm("fc-trial", agentapi.VMExited))
+	require.NoError(t, <-done)
+	b := brk.sets[breakerKey{"linux", a.id}]
+	require.True(t, b.open)
+	require.Equal(t, 2*breakerFirstWait, b.wait, "its failure opened it again")
+}
+
+func TestARunnerWhoseJobCompletedBeforeItStartedCountsAsListening(t *testing.T) {
+	h, brk, a, _ := trialHarness(t)
+	require.NoError(t, h.w.Scale(context.Background(), &scaleset.RunnerScaleSetMessage{
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "fc-trial", Result: "succeeded", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 1}}},
+	}))
+	require.Equal(t, agentapi.PhaseStopping, h.runner("fc-trial").Phase)
+	require.False(t, brk.sets[breakerKey{"linux", a.id}].open)
+}
