@@ -265,6 +265,10 @@ func (bs *breakers) ended(rn db.Runner, reason string) {
 	now := bs.now()
 	bs.prune(now)
 	server, placed := *rn.ServerID, placedAt(rn)
+	// A runner let through that ends for a reason that isn't a failure
+	// (scaled down, lost, interrupted, a short job) frees its breakers'
+	// trials; one that failed opened its breaker again, which freed it.
+	defer bs.freeTrial(rn.Name)
 	if _, ok := bs.settled[rn.Name]; ok && reason == endExited {
 		// A job message settled it first: a short job, so a success.
 		delete(bs.settled, rn.Name)
@@ -273,10 +277,6 @@ func (bs *breakers) ended(rn db.Runner, reason string) {
 		}
 		return
 	}
-	// A runner let through that ends for a reason that isn't a failure
-	// (scaled down, lost, interrupted) frees its breaker's trial; one that
-	// failed opened the breaker again, which freed it.
-	defer bs.freeTrial(rn.Name)
 	switch {
 	case reason == endBootFailed, reason == endBootTimeout && !running:
 		if b := bs.server(server); b.fail(rn.Name, placed, now) {

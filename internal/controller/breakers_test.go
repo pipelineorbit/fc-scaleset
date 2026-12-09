@@ -668,3 +668,20 @@ func TestATrialWhoseRegistrationFailsFreesItsBreaker(t *testing.T) {
 	ok, tr, _ := brk.allows("linux", a.id, false)
 	require.True(t, ok && tr.server, "the next runner goes through at once")
 }
+
+func TestAShortJobSettledFirstFreesTheServersTrialToo(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	bs := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return now })
+	server := "s1"
+	rn := func(name string) db.Runner {
+		return db.Runner{Name: name, ScaleSet: "linux", ServerID: &server, RegisteringAt: new(now.UnixMilli())}
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		bs.ended(rn(name), endBootFailed)
+	}
+	now = now.Add(breakerFirstWait)
+	bs.placed("linux", server, "t")
+	bs.takeBack("t")
+	bs.ended(rn("t"), endExited)
+	require.Empty(t, bs.servers[server].trial)
+}
