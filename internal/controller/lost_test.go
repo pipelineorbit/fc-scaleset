@@ -302,3 +302,53 @@ func TestADrainingServerIsEmptied(t *testing.T) {
 	require.Equal(t, agentapi.PhaseBusy, h.runner("fc-busy").Phase, "a busy runner finishes its job")
 	require.Equal(t, agentapi.PhaseIdle, h.runner("fc-other").Phase, "other servers are left alone")
 }
+
+func TestAServerCordonedWhileARunnerIsPlacedGetsNoRunner(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	a, _ := h.server("fsn1-01", roomy(), "sha256:1")
+	h.s.beforeCommit = func() {
+		h.tx(func(q *db.Queries, _ int64) error {
+			_, err := q.SetServerDraining(context.Background(), db.SetServerDrainingParams{Draining: 1, Name: a.name})
+			return err
+		})
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	server, why := h.placedOn("fc-1")
+	require.Empty(t, server)
+	require.Contains(t, why, "cordoned")
+}
+
+func TestDrainingDoesntScaleDownOtherServersRunners(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	b := h.join("fsn1-02")
+	// One runner wanted: an idle one on b, idle past its timeout, and one
+	// still registering on a, which is drained.
+	lostRunners(h, b, map[string]string{"fc-idle": agentapi.PhaseIdle})
+	h.now = h.now.Add(20 * time.Minute)
+	h.registering(a, "fc-registering")
+	h.tx(func(q *db.Queries, _ int64) error {
+		_, err := q.SetServerDraining(context.Background(), db.SetServerDrainingParams{Draining: 1, Name: a.name})
+		return err
+	})
+	h.live(1)
+	h.reconcile()
+	require.Equal(t, endDrained, h.runner("fc-registering").EndReason)
+	require.Equal(t, agentapi.PhaseIdle, h.runner("fc-idle").Phase, "still wanted")
+}
+
+func TestARunnerOnALostAndDrainingServerEndsAsLost(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-registering")
+	h.tx(func(q *db.Queries, _ int64) error {
+		_, err := q.SetServerDraining(context.Background(), db.SetServerDrainingParams{Draining: 1, Name: a.name})
+		return err
+	})
+	h.w.serverLost = func(string) bool { return true }
+	h.live(1)
+	h.reconcile()
+	require.Equal(t, endLost, h.runner("fc-registering").EndReason)
+}

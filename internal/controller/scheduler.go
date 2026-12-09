@@ -487,10 +487,10 @@ func (s *scheduler) pass(ctx context.Context) error {
 			}
 			return false
 		})
-		var done []placement
+		var done, out []placement
 		err := s.store.Tx(ctx, func(q *db.Queries) error {
 			clear(placedSets)
-			done = done[:0]
+			done, out = done[:0], out[:0]
 			if len(placements) == 0 {
 				return nil
 			}
@@ -501,6 +501,17 @@ func (s *scheduler) pass(ctx context.Context) error {
 			now := s.now().UnixMilli()
 			for _, p := range placements {
 				id := p.server.ID
+				// Cordoned or drained since it was read: in this
+				// transaction, so a drain that committed first is seen,
+				// and one that commits later sees the runner.
+				srv, err := q.GetServer(ctx, id)
+				if err != nil {
+					return err
+				}
+				if srv.Cordoned != 0 || srv.Draining != 0 {
+					out = append(out, p)
+					continue
+				}
 				n, err := q.MarkRegistering(ctx, db.MarkRegisteringParams{
 					ServerID: &id, ServerName: p.server.Name, Image: p.image, Now: now, Revision: rev, Name: p.runner.Name,
 				})
@@ -526,6 +537,10 @@ func (s *scheduler) pass(ctx context.Context) error {
 		unlock()
 		if err != nil {
 			return fmt.Errorf("failed to place runners: %w", err)
+		}
+		for _, p := range out {
+			reasons[p.runner.Name] = "its server was cordoned while it was being placed"
+			stale = true
 		}
 		for _, p := range done {
 			s.logger.Info("placed a runner", "runner", p.runner.Name, "scaleSet", p.runner.ScaleSet, "server", p.server.Name)

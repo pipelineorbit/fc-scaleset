@@ -100,6 +100,9 @@ type worker struct {
 	callTimeout, passBudget time.Duration
 	passes                  int
 	cursors                 cursors
+	// passEnded are the runners this pass's bookkeeping ended before its
+	// scaling decision, which the snapshot still shows as they were.
+	passEnded map[string]bool
 	// lostBusy are this pass's busy runners on lost servers, and
 	// lostChecked when each was last looked up, or first seen there.
 	lostBusy    []db.Runner
@@ -299,6 +302,9 @@ func (w *worker) dropUnregistered(ctx context.Context, runners []db.Runner) erro
 // trial it held is freed at once, not once its registration is cleaned
 // up, which can take ten minutes. These ends count against nothing.
 func (w *worker) registeringEnded(n int64, rn db.Runner, reason string) {
+	if n > 0 && w.passEnded != nil {
+		w.passEnded[rn.Name] = true
+	}
 	if n > 0 && w.breakers != nil {
 		w.breakers.ended(rn, reason)
 	}
@@ -707,6 +713,7 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 	if w.afterSnapshot != nil {
 		w.afterSnapshot()
 	}
+	w.passEnded = map[string]bool{}
 	if err := w.endAbandoned(ctx, runners); err != nil {
 		return nil, nil, err
 	}
@@ -783,7 +790,10 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 	for _, rn := range overrun {
 		leaving[rn.Name] = true
 	}
-	scaleDown, err := w.scale(ctx, runners, leaving)
+	// Runners ended above exist no more: scaling counts neither them nor
+	// what they'd leave behind.
+	live := slices.DeleteFunc(slices.Clone(runners), func(rn db.Runner) bool { return w.passEnded[rn.Name] })
+	scaleDown, err := w.scale(ctx, live, leaving)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -815,7 +825,8 @@ func (w *worker) drain(ctx context.Context, runners []db.Runner, removals *[]rem
 	}
 	var unregistered []db.Runner
 	for _, rn := range runners {
-		if rn.ServerID == nil || !draining[*rn.ServerID] {
+		// A lost server's runners end as lost (giveUpLost).
+		if rn.ServerID == nil || !draining[*rn.ServerID] || (w.serverLost != nil && w.serverLost(*rn.ServerID)) {
 			continue
 		}
 		switch rn.Phase {
