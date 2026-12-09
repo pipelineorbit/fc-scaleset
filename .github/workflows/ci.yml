@@ -99,21 +99,11 @@ jobs:
         env:
           E2E_APP_PRIVATE_KEY: ${{ secrets.E2E_APP_PRIVATE_KEY }}
         run: sudo --preserve-env=IMAGE,SCALE_SET,E2E_ORG,E2E_APP_CLIENT_ID,E2E_APP_INSTALLATION_ID,E2E_APP_PRIVATE_KEY host/test-e2e.sh up
-      - name: The test repository's name
-        id: repo
-        run: echo "name=${E2E_REPO#*/}" >>"$GITHUB_OUTPUT"
-      - name: A token to dispatch the job
-        id: token
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ vars.E2E_APP_CLIENT_ID }}
-          private-key: ${{ secrets.E2E_APP_PRIVATE_KEY }}
-          owner: ${{ vars.E2E_ORG }}
-          repositories: ${{ steps.repo.outputs.name }}
-          permission-actions: write
       - name: Run a job in a microVM
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
+          # The App isn't installed on the test repository: a token that can
+          # dispatch its workflows.
+          GH_TOKEN: ${{ secrets.E2E_PAT }}
         run: sudo --preserve-env=SCALE_SET,E2E_REPO,GH_TOKEN host/test-e2e.sh run
       - name: Stop, check nothing's left, delete the scale set
         if: always()
