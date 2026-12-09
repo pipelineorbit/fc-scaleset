@@ -57,7 +57,7 @@ no process or registration still uses them.
 | `--firecracker`, `--jailer` | Agent config `firecracker.firecrackerBin`, `firecracker.jailerBin`; by default the agent installs the release the controller pins |
 | `--log-level`, `--log-format` | The same flags on `fc-scaleset controller` and `fc-scaleset agent` |
 | `fc-scaleset delete` | `fc-scaleset ctl scaleset delete` |
-| `fc-scaleset smoke`, `fc-scaleset image pull` | Standalone commands remain. Smoke needs explicit paths to agent-installed Firecracker and jailer; drain and stop the agent or isolate state, subnet and tap prefix. |
+| `fc-scaleset smoke`, `fc-scaleset image pull` | Standalone commands remain. Smoke needs explicit paths to agent-installed Firecracker and jailer; drain and stop the agent and apply its network rules first, never beside a running agent. |
 | Legacy setup script and network service hook | `host/install.sh agent`; the agent applies the [network rules](03-agent.md#network-rules) itself. `host/network-up` remains a standalone test reference, not a service dependency. |
 
 ## Code layout

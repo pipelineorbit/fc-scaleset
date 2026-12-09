@@ -300,8 +300,9 @@ microVMs on a particular server.
 ## Smoke test
 
 After an agent has installed Firecracker, drain and stop it before using
-the standalone smoke command, or isolate **all** of state directory,
-subnet and tap prefix. It doesn't automatically find agent-managed binaries.
+the standalone smoke command. Never run smoke beside a running agent: the
+guests' rules cover one tap prefix, and applying rules for another replaces
+the agent's. Smoke doesn't automatically find agent-managed binaries.
 For the installed version, replace `VERSION` below:
 
 ```sh
@@ -310,9 +311,9 @@ sudo fc-scaleset smoke \
   --jailer /var/lib/fc-scaleset/bin/firecracker-VERSION/jailer
 ```
 
-Apply the matching network configuration before running smoke. CI uses
-`fc-scaleset agent network apply --config <agent.yaml>`. The retained
-`network-up` helper is for standalone tests only.
+With the agent stopped, apply its network rules before running smoke:
+`sudo fc-scaleset agent network apply`. The retained `network-up` helper is
+for standalone tests only.
 
 ## Troubleshooting
 

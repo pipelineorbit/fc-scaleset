@@ -417,12 +417,13 @@ lists the exit statuses for `identity_revoked` (3) and `run_superseded`
 ## Commands that stay
 
 `fc-scaleset smoke` and `fc-scaleset image pull` work on a server
-without a controller. Smoke uses the agent's state directory and tap
-prefix by default, so drain and stop the agent first or isolate the state
-directory, subnet and tap prefix. Pass `--firecracker` and `--jailer` pointing
+without a controller. Smoke uses the agent's state directory, tap prefix
+and network rules, so drain and stop the agent first, then apply its rules
+with `agent network apply`. Never run it beside a running agent: the rules
+match one tap prefix, and applying rules for another replaces the agent's.
+Pass `--firecracker` and `--jailer` pointing
 to `<stateDir>/bin/firecracker-VERSION/{firecracker,jailer}`; smoke doesn't
-automatically find agent-installed binaries. Apply matching network rules
-with `agent network apply` ([smoke procedure](../../host/README.md#smoke-test)).
+automatically find agent-installed binaries ([smoke procedure](../../host/README.md#smoke-test)).
 Two image commands support building images
 ([Runner images](09-runner-images.md#the-artifact)): `image push` makes an
 image from a directory and pushes it, and `image pull --dir` writes one to a

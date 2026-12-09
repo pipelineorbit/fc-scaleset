@@ -129,6 +129,6 @@ report and exits.
 
 Keep `<stateDir>/agent/` across upgrades and storage moves. Identity is not
 a cache: never clone it into another server or machine image. Drain before
-restarting. For standalone smoke tests, stop the agent or isolate state,
-subnet and tap prefix, and pass explicit paths to the agent-installed
+restarting. For standalone smoke tests, drain and stop the agent, apply
+its network rules, and pass explicit paths to the agent-installed
 Firecracker and jailer binaries ([smoke procedure](../../host/README.md#smoke-test)).

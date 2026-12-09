@@ -212,7 +212,8 @@ func newSmokeCommand(a actions) *cobra.Command {
 		Use:   "smoke",
 		Short: "Boot a guest image and run its smoke test",
 		Long: "Boot one microVM from --image without registering a runner. The guest runs its smoke test, prints the result to the console and reboots. " +
-			"Uses the same state directory and tap devices as the agent, so drain and stop the agent first or pass a different --state-dir, --tap-prefix and --subnet. Apply the agent's network rules before booting.",
+			"Uses the agent's state directory, tap devices and network rules, so drain and stop the agent first, then apply its rules with agent network apply. " +
+			"Never run it beside a running agent: the rules cover one tap prefix, and applying rules for another replaces the agent's.",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,

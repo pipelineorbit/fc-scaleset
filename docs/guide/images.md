@@ -95,10 +95,12 @@ enough to try things out.
 
 ## Test an image
 
-On an x86_64 Linux machine with KVM, drain and stop any agent first or
-isolate state directory, subnet and tap prefix. Apply matching network
-rules before smoke. After an agent install, pass its Firecracker and jailer
-paths explicitly (replace `VERSION` with the installed version):
+On an x86_64 Linux machine with KVM, drain and stop any agent first, then
+apply its network rules with `fc-scaleset agent network apply`. Never run
+smoke beside a running agent: the rules cover one tap prefix, and applying
+rules for another replaces the agent's. After an agent install, pass its
+Firecracker and jailer paths explicitly (replace `VERSION` with the
+installed version):
 
 ```sh
 sudo fc-scaleset smoke --image ubuntu-24.04 \
