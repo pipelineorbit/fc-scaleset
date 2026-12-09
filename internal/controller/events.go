@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"time"
 
+	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
 	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
 )
 
@@ -49,8 +50,11 @@ type event struct {
 func recordEvent(ctx context.Context, q interface {
 	InsertEvent(context.Context, db.InsertEventParams) error
 }, now time.Time, e event) error {
+	// Messages can carry what registries and agents said: only safe text
+	// is kept, for every reader.
+	clean := func(s string) string { return agentapi.Sanitize(s, agentapi.MaxErrorBytes) }
 	return q.InsertEvent(ctx, db.InsertEventParams{
-		ID: newEventID(now), At: now.UnixMilli(), Severity: e.severity, Kind: e.kind,
-		Object: e.object, Reason: e.reason, Message: e.message,
+		ID: newEventID(now), At: now.UnixMilli(), Severity: e.severity, Kind: clean(e.kind),
+		Object: clean(e.object), Reason: clean(e.reason), Message: clean(e.message),
 	})
 }

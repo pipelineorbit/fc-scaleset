@@ -254,3 +254,7 @@ func TestStatusFindsWarningsBehindManyEvents(t *testing.T) {
 	require.Len(t, problems, 1)
 	require.Equal(t, "server-lost", problems[0].Kind)
 }
+
+func TestEventTextIsMadeSafeForATerminal(t *testing.T) {
+	assert.Equal(t, "duplicate layer type application/x evil[31m", printable("duplicate layer type application/x\x1b[2J\x1b]0;pwned\x07\nevil\u009b[31m"))
+}

@@ -410,3 +410,17 @@ func TestAdminReadViews(t *testing.T) {
 		t.Fatalf("events %+v %v", events, err)
 	}
 }
+
+func TestEventsKeepOnlySafeText(t *testing.T) {
+	st := openStore(t)
+	ctx := context.Background()
+	if err := st.Tx(ctx, func(q *db.Queries) error {
+		return recordEvent(ctx, q, time.Now(), event{severity: "warning", kind: "image-rejected", object: "scaleset/x", message: "bad\x1b[2Jtype\x07"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := st.Read.ListEvents(ctx, db.ListEventsParams{Before: strings.Repeat("Z", 26), PageSize: 1})
+	if err != nil || len(events) != 1 || events[0].Message != "badtype" {
+		t.Fatalf("%+v %v", events, err)
+	}
+}

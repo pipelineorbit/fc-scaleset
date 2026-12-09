@@ -11,9 +11,11 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
+	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
 	"github.com/pipelineorbit/fc-scaleset/internal/controller"
 )
 
@@ -527,8 +529,15 @@ func ctlStatus(ctx context.Context, c CtlConfig) error {
 		fmt.Println()
 		fmt.Println("Problems in the last 24 hours:")
 		for _, e := range problems {
-			fmt.Printf("  %s %s %s: %s\n", e.At.UTC().Format(time.RFC3339), e.Object, e.Kind, e.Message)
+			fmt.Printf("  %s %s %s: %s\n", e.At.UTC().Format(time.RFC3339), printable(e.Object), printable(e.Kind), printable(e.Message))
 		}
 	}
 	return nil
+}
+
+// printable is text from the controller made safe for a terminal, on one
+// line: an image's errors come from its registry, and older events may not
+// have been cleaned when they were recorded.
+func printable(s string) string {
+	return strings.Join(strings.Fields(agentapi.Sanitize(s, len(s)+utf8.UTFMax)), " ")
 }
