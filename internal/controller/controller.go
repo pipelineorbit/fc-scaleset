@@ -148,9 +148,11 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		health:   func(id string) string { return srv.health(id, lostAfter) },
 		breakers: brk.list,
 		agents:   srv,
-		paused: func(name string, paused bool) {
+		paused: func(ctx context.Context, name string) {
 			if w := workers[name]; w != nil {
-				w.setPaused(paused)
+				if err := w.syncPaused(ctx); err != nil {
+					logger.Error("failed to apply a scale set's pause", "scaleSet", name, "error", err)
+				}
 			}
 		},
 		changed: func() {

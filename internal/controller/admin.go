@@ -203,8 +203,9 @@ type adminDeps struct {
 	// agents, if set, changes servers and runners under the agent
 	// server's locks.
 	agents *agentServer
-	// paused, if set, tells a scale set's worker it was paused or resumed.
-	paused func(scaleSet string, paused bool)
+	// paused, if set, tells a scale set's worker it was paused or
+	// resumed, so it reads its flag again.
+	paused func(ctx context.Context, scaleSet string)
 }
 
 // opError answers an operation's error: 404 for something that isn't
@@ -416,7 +417,7 @@ func adminHandler(d adminDeps) http.Handler {
 				logger.Info("a scale set was paused or resumed by an operator", "scaleSet", name, "paused", paused)
 			}
 			if d.paused != nil {
-				d.paused(name, paused)
+				d.paused(r.Context(), name)
 			}
 			if d.changed != nil {
 				d.changed()

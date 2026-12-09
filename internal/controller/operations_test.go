@@ -2,13 +2,17 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
@@ -179,9 +183,9 @@ func TestPausingAScaleSet(t *testing.T) {
 	require.NoError(t, err)
 	srv := &http.Server{Handler: adminHandler(adminDeps{
 		store: h.st, logger: slog.New(slog.DiscardHandler), health: func(string) string { return healthReady },
-		paused: func(name string, paused bool) {
+		paused: func(ctx context.Context, name string) {
 			if name == "linux" {
-				h.w.setPaused(paused)
+				require.NoError(t, h.w.syncPaused(ctx))
 			}
 		},
 	})}
@@ -258,8 +262,141 @@ func TestAPausedScaleSetOpensNoSessionAtStart(t *testing.T) {
 	opened := h.gh.opened
 	h.gh.mu.Unlock()
 	require.Zero(t, opened)
-	h.w.setPaused(false)
+	setPaused(t, h, false)
 	require.Eventually(t, h.w.listening, 5*time.Second, 5*time.Millisecond)
 	cancel()
 	<-done
+}
+
+// setPaused changes the flag in the database, as the admin API does, and
+// tells the worker.
+func setPaused(t *testing.T, h *workerHarness, paused bool) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := pauseScaleSet(ctx, h.st, time.Now(), "linux", paused)
+	require.NoError(t, err)
+	require.NoError(t, h.w.syncPaused(ctx))
+}
+
+func TestPausesAppliedInAnyOrderEndAsStored(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			_, err := pauseScaleSet(ctx, h.st, time.Now(), "linux", i%2 == 0)
+			assert.NoError(t, err)
+			assert.NoError(t, h.w.syncPaused(ctx))
+		})
+	}
+	wg.Wait()
+	row, err := h.st.Read.GetScaleSet(ctx, "linux")
+	require.NoError(t, err)
+	h.w.mu.Lock()
+	defer h.w.mu.Unlock()
+	require.Equal(t, row.Paused != 0, h.w.paused)
+}
+
+func TestResumingCutsTheListenersRetryWaitShort(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.gh.sess = newFakeSession(0)
+	h.gh.openErr = errors.New("GitHub is down")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { h.w.listen(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	// The listener failed, and waits 30 seconds to try again.
+	require.Eventually(t, func() bool {
+		h.w.mu.Lock()
+		defer h.w.mu.Unlock()
+		return h.w.listenErr != ""
+	}, 5*time.Second, 5*time.Millisecond)
+	h.gh.mu.Lock()
+	h.gh.openErr = nil
+	h.gh.mu.Unlock()
+	setPaused(t, h, true)
+	setPaused(t, h, false)
+	require.Eventually(t, h.w.listening, 5*time.Second, 5*time.Millisecond)
+}
+
+func TestAnOlderPauseReadIsNotAppliedOverANewerOne(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	ctx := context.Background()
+	read, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	h.w.afterPauseRead = func() {
+		if first.CompareAndSwap(false, true) {
+			close(read)
+			<-release
+		}
+	}
+	_, err := pauseScaleSet(ctx, h.st, time.Now(), "linux", true)
+	require.NoError(t, err)
+	older := make(chan error, 1)
+	go func() { older <- h.w.syncPaused(ctx) }()
+	<-read
+	// Resumed after the first read: the second read sees it.
+	_, err = pauseScaleSet(ctx, h.st, time.Now(), "linux", false)
+	require.NoError(t, err)
+	second := make(chan error, 1)
+	go func() { second <- h.w.syncPaused(ctx) }()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	require.NoError(t, <-older)
+	require.NoError(t, <-second)
+	h.w.mu.Lock()
+	defer h.w.mu.Unlock()
+	require.False(t, h.w.paused, "the older read was applied last")
+}
+
+// messageLog keeps the messages logged.
+type messageLog struct {
+	mu       sync.Mutex
+	messages []string
+}
+
+func (l *messageLog) Enabled(context.Context, slog.Level) bool { return true }
+func (l *messageLog) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.messages = append(l.messages, r.Message)
+	return nil
+}
+func (l *messageLog) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *messageLog) WithGroup(string) slog.Handler      { return l }
+
+func TestResumingWhileTheSessionClosesIsNoFailure(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	logs := &messageLog{}
+	h.w.logger = slog.New(logs)
+	sess := newFakeSession(0)
+	sess.closeBlock = make(chan struct{})
+	h.gh.sess = sess
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { h.w.listen(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	require.Eventually(t, h.w.listening, 5*time.Second, 5*time.Millisecond)
+	setPaused(t, h, true)
+	// The session is closing when the scale set is resumed.
+	require.Eventually(t, func() bool { return !h.w.listening() }, 5*time.Second, 5*time.Millisecond)
+	setPaused(t, h, false)
+	h.gh.mu.Lock()
+	h.gh.sess = newFakeSession(0)
+	h.gh.mu.Unlock()
+	close(sess.closeBlock)
+	require.Eventually(t, h.w.listening, 5*time.Second, 5*time.Millisecond)
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	require.NotContains(t, logs.messages, "the listener stopped; starting it again")
+}
+
+func TestAReconcilePassAppliesAPauseItWasntToldOf(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	_, err := pauseScaleSet(context.Background(), h.st, time.Now(), "linux", true)
+	require.NoError(t, err)
+	h.reconcile()
+	h.w.mu.Lock()
+	defer h.w.mu.Unlock()
+	require.True(t, h.w.paused)
 }

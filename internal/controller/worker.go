@@ -124,6 +124,9 @@ type worker struct {
 	// its end is counted: for tests.
 	afterScaleCheck func()
 	afterStopUnbusy func()
+	// afterPauseRead, if set, runs between reading the paused flag and
+	// applying it: for tests.
+	afterPauseRead func()
 
 	// sessionMu is held for reading while a runner is published, and for
 	// writing while the session ends, so a runner is only published while
@@ -140,10 +143,15 @@ type worker struct {
 	// from the configuration's.
 	labelsOnGitHub []string
 	// paused keeps the listener stopped; stopListener, while it runs,
-	// stops it, and resumed wakes a paused listener loop.
-	paused       bool
-	stopListener context.CancelFunc
-	resumed      chan struct{}
+	// stops it, stoppedForPause says it did, and resumed wakes a paused
+	// listener loop or its retry wait.
+	paused          bool
+	stopListener    context.CancelFunc
+	stoppedForPause bool
+	resumed         chan struct{}
+	// pauseMu makes reading the paused flag and applying it one step, so
+	// an older read can't be applied over a newer one.
+	pauseMu sync.Mutex
 }
 
 // labelsDiffer reports whether two label sets have different names, in any
@@ -343,11 +351,8 @@ func (w *worker) changed(servers ...*string) {
 // false if ctx ends first.
 func (w *worker) loadPaused(ctx context.Context) bool {
 	for {
-		row, err := w.store.Read.GetScaleSet(ctx, w.name)
-		if err == nil || errors.Is(err, sql.ErrNoRows) {
-			w.mu.Lock()
-			w.paused = err == nil && row.Paused != 0
-			w.mu.Unlock()
+		err := w.syncPaused(ctx)
+		if err == nil {
 			return true
 		}
 		w.logger.Error("failed to read the scale set; trying again", "error", err)
@@ -357,6 +362,24 @@ func (w *worker) loadPaused(ctx context.Context) bool {
 		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+// syncPaused reads whether the scale set is paused and applies it. The
+// database is what counts: reads and applies are serialized, so the last
+// one applied is at least as new as every change committed before it
+// began, whatever order changes were announced in.
+func (w *worker) syncPaused(ctx context.Context) error {
+	w.pauseMu.Lock()
+	defer w.pauseMu.Unlock()
+	row, err := w.store.Read.GetScaleSet(ctx, w.name)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if w.afterPauseRead != nil {
+		w.afterPauseRead()
+	}
+	w.setPaused(err == nil && row.Paused != 0)
+	return nil
 }
 
 // setPaused pauses or resumes the scale set's listener. Pausing ends the
@@ -370,6 +393,7 @@ func (w *worker) setPaused(paused bool) {
 	w.paused = paused
 	if paused && w.stopListener != nil {
 		w.stopListener()
+		w.stoppedForPause = true
 	}
 	if !paused {
 		select {
@@ -419,7 +443,9 @@ func (w *worker) listen(ctx context.Context) {
 		err := w.listenOnce(listenCtx)
 		w.mu.Lock()
 		w.stopListener = nil
-		paused := w.paused
+		// Stopped for a pause, even if resumed since: not a failure.
+		paused := w.paused || w.stoppedForPause
+		w.stoppedForPause = false
 		if paused {
 			w.listenErr = ""
 		}
@@ -446,8 +472,11 @@ func (w *worker) listen(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(backoff):
+			backoff = min(backoff*2, listenerBackoffMax)
+		case <-w.resumed:
+			// An operator resumed it: try now, as after a pause.
+			backoff = listenerBackoffMin
 		}
-		backoff = min(backoff*2, listenerBackoffMax)
 	}
 }
 
@@ -764,6 +793,11 @@ type removal struct {
 
 // reconcile is one pass: bookkeeping first, GitHub calls last.
 func (w *worker) reconcile(ctx context.Context) error {
+	// An operator's pause or resume is announced at once; reading it here
+	// too catches one whose announcement failed.
+	if err := w.syncPaused(ctx); err != nil {
+		return err
+	}
 	runners, removals, err := w.decide(ctx)
 	if err != nil {
 		return err

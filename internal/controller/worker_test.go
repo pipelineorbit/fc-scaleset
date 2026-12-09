@@ -44,8 +44,9 @@ type fakeGitHub struct {
 	lookupErr error
 	onLookup  func()
 	sess      *fakeSession
-	// opened counts the sessions opened.
-	opened int
+	// opened counts the sessions opened, and openErr fails opening one.
+	opened  int
+	openErr error
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -177,6 +178,9 @@ func (g *fakeGitHub) openSession(context.Context, int, string) (session, error) 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.opened++
+	if g.openErr != nil {
+		return nil, g.openErr
+	}
 	return g.sess, nil
 }
 
@@ -188,6 +192,8 @@ type fakeSession struct {
 	acquired []int64
 	deleted  []int
 	closed   bool
+	// closeBlock, if set, makes Close wait until it's closed.
+	closeBlock chan struct{}
 }
 
 func newFakeSession(assigned int) *fakeSession {
@@ -223,6 +229,9 @@ func (s *fakeSession) Session() scaleset.RunnerScaleSetSession {
 }
 
 func (s *fakeSession) Close(context.Context) error {
+	if s.closeBlock != nil {
+		<-s.closeBlock
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
