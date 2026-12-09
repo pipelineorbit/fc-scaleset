@@ -800,7 +800,8 @@ func TestATrialsFailureCountsBeforeItsRunnerCanBeForgotten(t *testing.T) {
 		rn := h.runner("fc-trial")
 		go func() { done <- h.w.terminate(context.Background(), rn) }()
 		select {
-		case <-done:
+		case err := <-done:
+			done <- err
 			t.Error("terminated before the exit was counted")
 		case <-time.After(200 * time.Millisecond):
 		}
