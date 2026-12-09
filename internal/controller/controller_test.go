@@ -517,12 +517,20 @@ func TestRemovedClientFailureLeavesForgetAvailable(t *testing.T) {
 			found = true
 			require.Contains(t, ss.LastError, "tokenFile is empty")
 			require.False(t, ss.Listening)
+			require.EqualValues(t, 1, ss.Phases["pending"])
 		}
 	}
 	require.True(t, found)
 	events, err := c.admin.Events(ctx, 10, "")
 	require.NoError(t, err)
-	require.Equal(t, "scale-set-cleanup-blocked", events[0].Kind)
+	found = false
+	for _, ev := range events {
+		if ev.Kind == "scale-set-cleanup-blocked" && ev.Object == "scaleset/removed" {
+			found = true
+			require.Contains(t, ev.Message, "tokenFile is empty")
+		}
+	}
+	require.True(t, found, "the cleanup failure must be recorded, independently of concurrent image-rollout events")
 	require.NoError(t, c.admin.ForgetScaleSet(ctx, "removed"))
 	require.Eventually(t, func() bool {
 		sets, err := c.admin.ScaleSets(ctx)
