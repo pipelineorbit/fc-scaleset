@@ -58,9 +58,11 @@ type scheduler struct {
 	breakers *breakers
 
 	wakeCh chan struct{}
-	// afterRead, if set, runs after a server's latest report is read: for
+	// afterRead, if set, runs after a server's latest report is read, and
+	// beforeCommit before placements are checked again and written: for
 	// tests.
-	afterRead func(serverID string)
+	afterRead    func(serverID string)
+	beforeCommit func()
 
 	// cursor is the scale set that got the last placement: the next pass
 	// starts after it, so turns carry over between passes.
@@ -305,6 +307,18 @@ func (s *scheduler) serverViews(ctx context.Context) ([]*serverView, error) {
 	return out, nil
 }
 
+// heldBy says whether a scale set is held: its breakers are open on two
+// servers, or on the only one it can use.
+func heldBy(ss scaleSetView, servers []*serverView, open map[string]bool) bool {
+	var usable []string
+	for _, sv := range servers {
+		if sv.fits(ss.config) {
+			usable = append(usable, sv.ID)
+		}
+	}
+	return len(open) >= 2 || (len(usable) == 1 && open[usable[0]])
+}
+
 // trialKeys name the breakers that would let a runner through.
 func trialKeys(scaleSet, serverID string, t trials) []string {
 	var keys []string
@@ -370,14 +384,7 @@ func (s *scheduler) pass(ctx context.Context) error {
 		if h, ok := held[ss.name]; ok {
 			return h
 		}
-		open := s.breakers.openOn(ss.name)
-		var usable []string
-		for _, sv := range servers {
-			if sv.fits(ss.config) {
-				usable = append(usable, sv.ID)
-			}
-		}
-		h := len(open) >= 2 || (len(usable) == 1 && open[usable[0]])
+		h := heldBy(ss, servers, s.breakers.openOn(ss.name))
 		held[ss.name] = h
 		return h
 	}
@@ -436,13 +443,40 @@ func (s *scheduler) pass(ctx context.Context) error {
 		for _, p := range placements {
 			ids = append(ids, p.server.ID)
 		}
+		if s.beforeCommit != nil {
+			s.beforeCommit()
+		}
 		unlock := s.srv.lockServers(ids)
+		// And while no failure opens a breaker: they're checked again, and
+		// one letting a runner through takes it only if it's placed.
+		var bt *breakerTxn
+		if s.breakers != nil {
+			bt = s.breakers.begin()
+		}
 		stale := false
+		taken := map[string]bool{}
 		placements = slices.DeleteFunc(placements, func(p placement) bool {
 			if s.srv.generation(p.server.ID) != p.server.gen {
 				stale = true
 				reasons[p.runner.Name] = "its server reported again while it was being placed"
 				return true
+			}
+			if bt == nil {
+				return false
+			}
+			ss := byName[p.runner.ScaleSet]
+			ok, t, why := bt.allows(ss.name, p.server.ID, heldBy(ss, servers, bt.openOn(ss.name)))
+			keys := trialKeys(ss.name, p.server.ID, t)
+			if ok && slices.ContainsFunc(keys, func(k string) bool { return taken[k] }) {
+				ok, why = false, "a breaker there is letting a runner through"
+			}
+			if !ok {
+				stale = true
+				reasons[p.runner.Name] = "a breaker opened while it was being placed: " + why
+				return true
+			}
+			for _, k := range keys {
+				taken[k] = true
 			}
 			return false
 		})
@@ -474,15 +508,20 @@ func (s *scheduler) pass(ctx context.Context) error {
 			}
 			return nil
 		})
+		if bt != nil {
+			if err == nil {
+				for _, p := range done {
+					bt.placed(p.runner.ScaleSet, p.server.ID, p.runner.Name)
+				}
+			}
+			bt.end()
+		}
 		unlock()
 		if err != nil {
 			return fmt.Errorf("failed to place runners: %w", err)
 		}
 		for _, p := range done {
 			s.logger.Info("placed a runner", "runner", p.runner.Name, "scaleSet", p.runner.ScaleSet, "server", p.server.Name)
-			if s.breakers != nil {
-				s.breakers.placed(p.runner.ScaleSet, p.server.ID, p.runner.Name)
-			}
 		}
 		if stale {
 			s.wake()

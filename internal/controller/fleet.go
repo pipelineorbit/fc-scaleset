@@ -160,7 +160,7 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 		// Listening shows the server and the image work, whatever phase
 		// job messages moved the runner to meanwhile: before its exit, if
 		// it's over, counts.
-		if ok && m.Listening && f.breakers != nil {
+		if ok && m.Listening && rn.VMGoneAt == nil && f.breakers != nil {
 			f.breakers.listening(rn)
 		}
 		if ended {
@@ -363,6 +363,13 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 		}
 	}
 
+	if f.breakers != nil {
+		for name, done := range terminated {
+			if done {
+				f.breakers.forget(name)
+			}
+		}
+	}
 	// JIT configs go as soon as their runner leaves starting.
 	for _, c := range changes {
 		if c.runner.Phase == agentapi.PhaseStarting {

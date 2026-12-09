@@ -352,3 +352,62 @@ func btoi(b bool) int {
 	}
 	return 0
 }
+
+func TestABreakerThatOpensWhileARunnerIsPlacedStopsIt(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.s.breakers = newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.srv.now() })
+	h.scaleSet("linux", nil, "sha256:1")
+	a, _ := h.server("fsn1-01", roomy(), "sha256:1")
+	// Boot timeouts counted by a worker between the choice and the commit.
+	h.s.beforeCommit = func() {
+		for _, name := range []string{"x", "y", "z"} {
+			h.s.breakers.ended(db.Runner{Name: name, ScaleSet: "linux", ServerID: &a.id, ServerName: a.name}, endBootTimeout)
+		}
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	server, why := h.placedOn("fc-1")
+	require.Empty(t, server)
+	require.Contains(t, why, "breaker")
+}
+
+func TestARefusalOnProbationOpensTheBreaker(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	b := &breaker{}
+	b.refuse("r1", now, now)
+	b.refuse("r2", now, now)
+	b.refuse("r3", now, now)
+	now = now.Add(breakerFirstWait)
+	require.True(t, b.succeed(now, now))
+	require.True(t, b.refuse("r4", now, now))
+	require.Equal(t, 2*breakerFirstWait, b.wait)
+}
+
+func TestAnEndedRunnerStillReportedListeningCountsOnce(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	brk := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.now })
+	h.srv.fleet.breakers, h.w.breakers = brk, brk
+	h.srv.now = func() time.Time { return h.now }
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.reconcile()
+
+	// It listened, then exited before a job: one success, then a failure.
+	exited := vm("fc-1", agentapi.VMExited)
+	exited.Listening = true
+	r.send(exited)
+	b := brk.set("linux", a.id)
+	require.Equal(t, []string{"fc-1"}, b.fails)
+	// Its agent reports it until it's done: no second success.
+	r.send(exited)
+	require.Equal(t, []string{"fc-1"}, b.fails)
+
+	// Once it's terminated, nothing of it is kept.
+	h.reconcile()
+	require.Equal(t, "terminated", h.runner("fc-1").Phase)
+	brk.mu.Lock()
+	defer brk.mu.Unlock()
+	require.NotContains(t, brk.listened, "fc-1")
+}

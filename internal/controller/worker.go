@@ -1271,6 +1271,9 @@ func (w *worker) terminate(ctx context.Context, rn db.Runner) error {
 		return err
 	}
 	if n > 0 {
+		if w.breakers != nil {
+			w.breakers.forget(rn.Name)
+		}
 		w.changed(rn.ServerID)
 	}
 	return nil

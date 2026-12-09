@@ -110,7 +110,7 @@ func (b *breaker) refuse(name string, placed, now time.Time) bool {
 	}
 	b.last = name
 	b.refusals++
-	if b.refusals >= breakerThreshold {
+	if now.Before(b.probation) || b.refusals >= breakerThreshold {
 		b.trip(now)
 		return true
 	}
@@ -239,7 +239,6 @@ func (bs *breakers) ended(rn db.Runner, reason string) {
 	defer bs.mu.Unlock()
 	running := bs.running[rn.Name]
 	delete(bs.running, rn.Name)
-	delete(bs.listened, rn.Name)
 	now := bs.now()
 	bs.prune(now)
 	if _, ok := bs.settled[rn.Name]; ok && reason == endExited {
@@ -318,34 +317,44 @@ func (bs *breakers) opened(on, server, scaleSet, runner string, wait time.Durati
 // they let through.
 type trials struct{ server, set bool }
 
+// breakerTxn holds the breakers still from a placement's last check
+// through its commit, so no failure opens one in between.
+type breakerTxn struct {
+	bs  *breakers
+	now time.Time
+}
+
+// begin starts a breakerTxn; end ends it.
+func (bs *breakers) begin() *breakerTxn {
+	bs.mu.Lock()
+	return &breakerTxn{bs: bs, now: bs.now()}
+}
+
+func (t *breakerTxn) end() { t.bs.mu.Unlock() }
+
 // allows says whether a runner of a scale set may be placed on a server,
 // which breakers would let it through, and why not. held says the scale
 // set is held everywhere but where one of its breakers lets a runner
 // through.
-func (bs *breakers) allows(scaleSet, serverID string, held bool) (ok bool, t trials, why string) {
-	bs.mu.Lock()
-	defer bs.mu.Unlock()
-	now := bs.now()
-	ok, t.server = bs.servers[serverID].allows(now)
+func (t *breakerTxn) allows(scaleSet, serverID string, held bool) (ok bool, tr trials, why string) {
+	ok, tr.server = t.bs.servers[serverID].allows(t.now)
 	if !ok {
-		return false, t, "the server's breaker is open"
+		return false, tr, "the server's breaker is open"
 	}
-	ok, t.set = bs.sets[breakerKey{scaleSet, serverID}].allows(now)
+	ok, tr.set = t.bs.sets[breakerKey{scaleSet, serverID}].allows(t.now)
 	switch {
 	case !ok:
-		return false, t, "its breaker on the server is open"
-	case held && !t.set:
-		return false, t, "its runners failed on other servers"
+		return false, tr, "its breaker on the server is open"
+	case held && !tr.set:
+		return false, tr, "its runners failed on other servers"
 	}
-	return true, t, ""
+	return true, tr, ""
 }
 
 // openOn is the servers a scale set's breakers are open on.
-func (bs *breakers) openOn(scaleSet string) map[string]bool {
-	bs.mu.Lock()
-	defer bs.mu.Unlock()
+func (t *breakerTxn) openOn(scaleSet string) map[string]bool {
 	out := map[string]bool{}
-	for k, b := range bs.sets {
+	for k, b := range t.bs.sets {
 		if k.scaleSet == scaleSet && b.open {
 			out[k.serverID] = true
 		}
@@ -355,13 +364,36 @@ func (bs *breakers) openOn(scaleSet string) map[string]bool {
 
 // placed notes a runner placed, once its placement committed: a breaker
 // letting one through takes it as that runner.
-func (bs *breakers) placed(scaleSet, serverID, runner string) {
-	bs.mu.Lock()
-	defer bs.mu.Unlock()
-	now := bs.now()
-	for _, b := range []*breaker{bs.servers[serverID], bs.sets[breakerKey{scaleSet, serverID}]} {
-		if ok, trial := b.allows(now); ok && trial {
-			b.trial, b.trialAt = runner, now
+func (t *breakerTxn) placed(scaleSet, serverID, runner string) {
+	for _, b := range []*breaker{t.bs.servers[serverID], t.bs.sets[breakerKey{scaleSet, serverID}]} {
+		if ok, trial := b.allows(t.now); ok && trial {
+			b.trial, b.trialAt = runner, t.now
 		}
 	}
+}
+
+func (bs *breakers) allows(scaleSet, serverID string, held bool) (bool, trials, string) {
+	t := bs.begin()
+	defer t.end()
+	return t.allows(scaleSet, serverID, held)
+}
+
+func (bs *breakers) openOn(scaleSet string) map[string]bool {
+	t := bs.begin()
+	defer t.end()
+	return t.openOn(scaleSet)
+}
+
+func (bs *breakers) placed(scaleSet, serverID, runner string) {
+	t := bs.begin()
+	defer t.end()
+	t.placed(scaleSet, serverID, runner)
+}
+
+// forget drops what's kept about a runner that's terminated.
+func (bs *breakers) forget(name string) {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	delete(bs.running, name)
+	delete(bs.listened, name)
 }
