@@ -148,6 +148,11 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		health:   func(id string) string { return srv.health(id, lostAfter) },
 		breakers: brk.list,
 		agents:   srv,
+		paused: func(name string, paused bool) {
+			if w := workers[name]; w != nil {
+				w.setPaused(paused)
+			}
+		},
 		changed: func() {
 			sched.wake()
 			for _, w := range workers {

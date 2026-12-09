@@ -44,6 +44,8 @@ type fakeGitHub struct {
 	lookupErr error
 	onLookup  func()
 	sess      *fakeSession
+	// opened counts the sessions opened.
+	opened int
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -174,6 +176,7 @@ func (g *fakeGitHub) SetSystemInfo(scaleset.SystemInfo) {}
 func (g *fakeGitHub) openSession(context.Context, int, string) (session, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.opened++
 	return g.sess, nil
 }
 

@@ -37,8 +37,9 @@ type CtlConfig struct {
 	Uses      int
 	TTL       string
 	JSON      bool
-	// Target is the join token or server a command is about, and Action
-	// what to do to a server: cordon, drain or uncordon.
+	// Target is the join token, server, runner or scale set a command is
+	// about, and Action what to do to it: cordon, drain or uncordon a
+	// server, pause or resume a scale set.
 	Target string
 	Action string
 	// Wait makes drain wait, up to Timeout, until the server has no
@@ -202,6 +203,22 @@ func newCtlCommand(a actions) *cobra.Command {
 		RunE: withTarget(&cfg, commandRunner(&cfg, func(ctx context.Context) error { return a.ctlRunnerStop(ctx, cfg) }, nil)),
 	})
 
+	scaleSet := &cobra.Command{Use: "scaleset", Short: "Pause or resume a scale set", Args: cobra.NoArgs}
+	for _, s := range []struct{ action, short, long string }{
+		{"pause", "Stop taking jobs for a scale set", "Close the scale set's message session, so GitHub sends it no more jobs. " +
+			"No runners are added or removed meanwhile; its runners carry on, and idle ones can still take jobs until their lifetime ends."},
+		{"resume", "Take jobs for a paused scale set again", "Open the scale set's message session again, and scale it as usual."},
+	} {
+		scaleSet.AddCommand(&cobra.Command{
+			Use: s.action + " <scale set>", Short: s.short, Long: s.long,
+			Args: cobra.ExactArgs(1), SilenceUsage: true, SilenceErrors: true,
+			RunE: withTarget(&cfg, commandRunner(&cfg, func(ctx context.Context) error {
+				cfg.Action = s.action
+				return a.ctlScaleSetPause(ctx, cfg)
+			}, nil)),
+		})
+	}
+
 	servers := &cobra.Command{
 		Use:           "servers",
 		Short:         "List the servers that joined",
@@ -226,7 +243,7 @@ func newCtlCommand(a actions) *cobra.Command {
 	runners := simple("runners", "List the runners that aren't terminated", a.ctlRunners)
 	runners.Flags().StringVar(&cfg.ScaleSet, "scale-set", "", "Only this scale set's")
 	runners.Flags().StringVar(&cfg.Server, "server", "", "Only this server's")
-	cmd.AddCommand(joinToken, servers, server, status, scaleSets, runners, runner)
+	cmd.AddCommand(joinToken, servers, server, status, scaleSets, scaleSet, runners, runner)
 	return cmd
 }
 
@@ -642,5 +659,24 @@ func ctlRunnerStop(ctx context.Context, c CtlConfig) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Stopping %s (it was %s).\n", c.Target, rn.Phase)
+	return nil
+}
+
+func ctlScaleSetPause(ctx context.Context, c CtlConfig) error {
+	paused := c.Action == "pause"
+	out, err := controller.NewAdminClient(c.AdminSocket).PauseScaleSet(ctx, c.Target, paused)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !out.Changed && paused:
+		fmt.Fprintf(os.Stderr, "%s was paused already.\n", c.Target)
+	case !out.Changed:
+		fmt.Fprintf(os.Stderr, "%s wasn't paused.\n", c.Target)
+	case paused:
+		fmt.Fprintf(os.Stderr, "Paused %s: GitHub sends it no more jobs, and its runners carry on.\n", c.Target)
+	default:
+		fmt.Fprintf(os.Stderr, "Resumed %s: it listens for jobs again.\n", c.Target)
+	}
 	return nil
 }

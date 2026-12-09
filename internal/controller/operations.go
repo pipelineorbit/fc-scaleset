@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
+	"github.com/pipelineorbit/fc-scaleset/internal/store"
 	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
 )
 
@@ -243,4 +245,37 @@ func (s *agentServer) labelServer(ctx context.Context, name string, set map[stri
 	}
 	s.logger.Info("a server's labels were changed by an operator", "server", name, "labels", labels, "dedicated", ded)
 	return labels, ded, nil
+}
+
+// pauseScaleSet pauses or resumes a scale set
+// (docs/design/02-controller.md#scale-set-workers), and reports whether
+// that changed anything. Its worker closes or opens the message session.
+func pauseScaleSet(ctx context.Context, st *store.Store, now time.Time, name string, paused bool) (bool, error) {
+	var changed bool
+	err := st.Tx(ctx, func(q *db.Queries) error {
+		changed = false
+		row, err := q.GetScaleSet(ctx, name)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: no scale set %s", errNotFound, name)
+		}
+		if err != nil {
+			return err
+		}
+		if row.RemovedAt != nil {
+			return fmt.Errorf("%w: scale set %s was removed from the configuration, and drains", errConflict, name)
+		}
+		if (row.Paused != 0) == paused {
+			return nil
+		}
+		value, kind := int64(0), "scale-set-resumed"
+		if paused {
+			value, kind = 1, "scale-set-paused"
+		}
+		if _, err := q.SetScaleSetPaused(ctx, db.SetScaleSetPausedParams{Paused: value, Name: name}); err != nil {
+			return err
+		}
+		changed = true
+		return recordEvent(ctx, q, now, event{severity: "info", kind: kind, object: "scaleset/" + name, message: "by an operator"})
+	})
+	return changed, err
 }

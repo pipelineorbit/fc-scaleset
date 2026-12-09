@@ -139,6 +139,11 @@ type worker struct {
 	// labelsOnGitHub are the scale set's labels on GitHub when they differ
 	// from the configuration's.
 	labelsOnGitHub []string
+	// paused keeps the listener stopped; stopListener, while it runs,
+	// stops it, and resumed wakes a paused listener loop.
+	paused       bool
+	stopListener context.CancelFunc
+	resumed      chan struct{}
 }
 
 // labelsDiffer reports whether two label sets have different names, in any
@@ -179,7 +184,7 @@ func newWorker(cfg ScaleSetConfig, gh gitHubAPI, caCerts string, d workerDeps) *
 	return &worker{
 		name: cfg.Name, cfg: cfg, gh: gh, caCerts: caCerts, version: d.version, owner: d.owner,
 		store: d.store, jit: d.jit, notify: d.notify, logger: d.logger.With("scaleSet", cfg.Name), now: d.now,
-		wakeScheduler: d.wakeScheduler, serverLost: d.serverLost, lockServer: d.lockServer, breakers: d.breakers, wakeCh: make(chan struct{}, 1), lostChecked: map[string]time.Time{},
+		wakeScheduler: d.wakeScheduler, serverLost: d.serverLost, lockServer: d.lockServer, breakers: d.breakers, wakeCh: make(chan struct{}, 1), resumed: make(chan struct{}, 1), lostChecked: map[string]time.Time{},
 		callTimeout: gitHubCallTimeout, passBudget: gitHubPassBudget,
 	}
 }
@@ -203,6 +208,9 @@ func (w *worker) listening() bool {
 
 // run runs the listener and the reconcile loop until ctx ends.
 func (w *worker) run(ctx context.Context) {
+	if !w.loadPaused(ctx) {
+		return
+	}
 	var wg sync.WaitGroup
 	wg.Go(func() { w.listen(ctx) })
 	tick := time.NewTicker(reconcileEvery)
@@ -330,14 +338,101 @@ func (w *worker) changed(servers ...*string) {
 	}
 }
 
-// listen runs the listener, starting it again after a failure.
+// loadPaused reads whether the scale set is paused, so a paused one
+// doesn't open a session at start. It tries until it can, and returns
+// false if ctx ends first.
+func (w *worker) loadPaused(ctx context.Context) bool {
+	for {
+		row, err := w.store.Read.GetScaleSet(ctx, w.name)
+		if err == nil || errors.Is(err, sql.ErrNoRows) {
+			w.mu.Lock()
+			w.paused = err == nil && row.Paused != 0
+			w.mu.Unlock()
+			return true
+		}
+		w.logger.Error("failed to read the scale set; trying again", "error", err)
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// setPaused pauses or resumes the scale set's listener. Pausing ends the
+// message session, so GitHub sends it no more jobs; its runners carry on.
+func (w *worker) setPaused(paused bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.paused == paused {
+		return
+	}
+	w.paused = paused
+	if paused && w.stopListener != nil {
+		w.stopListener()
+	}
+	if !paused {
+		select {
+		case w.resumed <- struct{}{}:
+		default:
+		}
+	}
+	w.wake()
+}
+
+// waitResumed waits while the scale set is paused, and returns false if
+// ctx ends first.
+func (w *worker) waitResumed(ctx context.Context) bool {
+	for {
+		w.mu.Lock()
+		paused := w.paused
+		w.mu.Unlock()
+		if !paused {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-w.resumed:
+		}
+	}
+}
+
+// listen runs the listener, starting it again after a failure, and keeps
+// it stopped while the scale set is paused.
 func (w *worker) listen(ctx context.Context) {
 	backoff := listenerBackoffMin
 	for ctx.Err() == nil {
+		if !w.waitResumed(ctx) {
+			return
+		}
+		listenCtx, stop := context.WithCancel(ctx)
+		w.mu.Lock()
+		if w.paused {
+			w.mu.Unlock()
+			stop()
+			continue
+		}
+		w.stopListener = stop
+		w.mu.Unlock()
 		started := w.now()
-		err := w.listenOnce(ctx)
+		err := w.listenOnce(listenCtx)
+		w.mu.Lock()
+		w.stopListener = nil
+		paused := w.paused
+		if paused {
+			w.listenErr = ""
+		}
+		w.mu.Unlock()
+		stop()
 		if ctx.Err() != nil {
 			return
+		}
+		if paused {
+			w.logger.Info("paused: the message session is closed, and GitHub sends no more jobs")
+			backoff = listenerBackoffMin
+			w.wake()
+			continue
 		}
 		if w.now().Sub(started) >= listenerHealthy {
 			backoff = listenerBackoffMin

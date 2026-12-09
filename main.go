@@ -62,6 +62,7 @@ type actions struct {
 	ctlServerLabel     func(context.Context, CtlConfig) error
 	ctlServerDelete    func(context.Context, CtlConfig) error
 	ctlRunnerStop      func(context.Context, CtlConfig) error
+	ctlScaleSetPause   func(context.Context, CtlConfig) error
 }
 
 func defaultActions() actions {
@@ -71,6 +72,7 @@ func defaultActions() actions {
 		ctlJoinTokens: ctlJoinTokens, ctlJoinTokenDelete: ctlJoinTokenDelete, ctlServer: ctlServer,
 		ctlStatus: ctlStatus, ctlScaleSets: ctlScaleSets, ctlRunners: ctlRunners,
 		ctlServerLabel: ctlServerLabel, ctlServerDelete: ctlServerDelete, ctlRunnerStop: ctlRunnerStop,
+		ctlScaleSetPause: ctlScaleSetPause,
 	}
 }
 

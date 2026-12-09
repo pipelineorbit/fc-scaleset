@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -168,4 +169,97 @@ func TestStoppingAStartingTrialFreesItsBreaker(t *testing.T) {
 	require.NoError(t, err)
 	ok, tr, _ := brk.allows("linux", a.id, false)
 	require.True(t, ok && tr.server, "the next runner goes through")
+}
+
+func TestPausingAScaleSet(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.gh.sess = newFakeSession(0)
+	path := filepath.Join(shortDir(t), "c.sock")
+	ln, err := listenAdmin(path)
+	require.NoError(t, err)
+	srv := &http.Server{Handler: adminHandler(adminDeps{
+		store: h.st, logger: slog.New(slog.DiscardHandler), health: func(string) string { return healthReady },
+		paused: func(name string, paused bool) {
+			if name == "linux" {
+				h.w.setPaused(paused)
+			}
+		},
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	c := NewAdminClient(path)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { h.w.listen(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	require.Eventually(t, h.w.listening, 5*time.Second, 5*time.Millisecond)
+	first := h.gh.sess
+
+	out, err := c.PauseScaleSet(ctx, "linux", true)
+	require.NoError(t, err)
+	require.True(t, out.Changed)
+	// The session closes, and isn't opened again while paused.
+	require.Eventually(t, func() bool {
+		first.mu.Lock()
+		defer first.mu.Unlock()
+		return first.closed && !h.w.listening()
+	}, 5*time.Second, 5*time.Millisecond)
+	row, err := h.st.Read.GetScaleSet(ctx, "linux")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, row.Paused)
+	out, err = c.PauseScaleSet(ctx, "linux", true)
+	require.NoError(t, err)
+	require.False(t, out.Changed, "paused twice")
+	time.Sleep(50 * time.Millisecond)
+	h.gh.mu.Lock()
+	opened := h.gh.opened
+	h.gh.sess = newFakeSession(0)
+	h.gh.mu.Unlock()
+	require.Equal(t, 1, opened, "a session opened while paused")
+	h.w.mu.Lock()
+	listenErr := h.w.listenErr
+	h.w.mu.Unlock()
+	require.Empty(t, listenErr, "pausing isn't a listener failure")
+
+	// Resuming opens a session at once, without the failure backoff.
+	out, err = c.PauseScaleSet(ctx, "linux", false)
+	require.NoError(t, err)
+	require.True(t, out.Changed)
+	require.Eventually(t, h.w.listening, 5*time.Second, 5*time.Millisecond)
+	row, err = h.st.Read.GetScaleSet(ctx, "linux")
+	require.NoError(t, err)
+	require.EqualValues(t, 0, row.Paused)
+	events, err := h.st.Read.ListEvents(ctx, db.ListEventsParams{Before: strings.Repeat("Z", 26), Object: "scaleset/linux", PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, events, 2, "one event per change")
+
+	_, err = c.PauseScaleSet(ctx, "nope", true)
+	require.ErrorContains(t, err, "404")
+	h.tx(func(q *db.Queries, _ int64) error {
+		_, err := q.MarkScaleSetRemoved(ctx, db.MarkScaleSetRemovedParams{Now: 2, Name: "linux"})
+		return err
+	})
+	_, err = c.PauseScaleSet(ctx, "linux", true)
+	require.ErrorContains(t, err, "409")
+}
+
+func TestAPausedScaleSetOpensNoSessionAtStart(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.gh.sess = newFakeSession(0)
+	h.tx(func(q *db.Queries, _ int64) error {
+		_, err := q.SetScaleSetPaused(context.Background(), db.SetScaleSetPausedParams{Paused: 1, Name: "linux"})
+		return err
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { h.w.run(ctx); close(done) }()
+	time.Sleep(100 * time.Millisecond)
+	h.gh.mu.Lock()
+	opened := h.gh.opened
+	h.gh.mu.Unlock()
+	require.Zero(t, opened)
+	h.w.setPaused(false)
+	require.Eventually(t, h.w.listening, 5*time.Second, 5*time.Millisecond)
+	cancel()
+	<-done
 }

@@ -203,6 +203,8 @@ type adminDeps struct {
 	// agents, if set, changes servers and runners under the agent
 	// server's locks.
 	agents *agentServer
+	// paused, if set, tells a scale set's worker it was paused or resumed.
+	paused func(scaleSet string, paused bool)
 }
 
 // opError answers an operation's error: 404 for something that isn't
@@ -401,6 +403,29 @@ func adminHandler(d adminDeps) http.Handler {
 		}
 		writeJSON(w, runnerInfo(rn))
 	})
+	scaleSetPause := func(paused bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			name := r.PathValue("name")
+			changed, err := pauseScaleSet(r.Context(), st, time.Now(), name, paused)
+			if err != nil {
+				logger.Warn("failed to pause or resume a scale set", "scaleSet", name, "error", err)
+				opError(w, err)
+				return
+			}
+			if changed {
+				logger.Info("a scale set was paused or resumed by an operator", "scaleSet", name, "paused", paused)
+			}
+			if d.paused != nil {
+				d.paused(name, paused)
+			}
+			if d.changed != nil {
+				d.changed()
+			}
+			writeJSON(w, PauseResponse{Changed: changed})
+		}
+	}
+	mux.HandleFunc("POST /scalesets/{name}/pause", scaleSetPause(true))
+	mux.HandleFunc("POST /scalesets/{name}/resume", scaleSetPause(false))
 	mux.HandleFunc("GET /scalesets", func(w http.ResponseWriter, r *http.Request) {
 		rows, err := st.Read.ListScaleSets(r.Context())
 		if err != nil {
@@ -550,6 +575,12 @@ type LabelResponse struct {
 // DeleteServerResponse says how many runners deleting a server stopped.
 type DeleteServerResponse struct {
 	RunnersStopped int `json:"runnersStopped"`
+}
+
+// PauseResponse says whether pausing or resuming a scale set changed it:
+// not if it already was.
+type PauseResponse struct {
+	Changed bool `json:"changed"`
 }
 
 // ScaleSetInfo is a scale set as ctl lists it.
@@ -774,5 +805,16 @@ func (c *AdminClient) DeleteServer(ctx context.Context, name string, force bool)
 func (c *AdminClient) StopRunner(ctx context.Context, name string) (RunnerInfo, error) {
 	var out RunnerInfo
 	err := c.do(ctx, http.MethodPost, "/runners/"+url.PathEscape(name)+"/stop", nil, &out)
+	return out, err
+}
+
+// PauseScaleSet pauses a scale set, or resumes it if paused is false.
+func (c *AdminClient) PauseScaleSet(ctx context.Context, name string, paused bool) (PauseResponse, error) {
+	action := "resume"
+	if paused {
+		action = "pause"
+	}
+	var out PauseResponse
+	err := c.do(ctx, http.MethodPost, "/scalesets/"+url.PathEscape(name)+"/"+action, nil, &out)
 	return out, err
 }

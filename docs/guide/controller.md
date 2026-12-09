@@ -159,6 +159,22 @@ stops them, busy ones too.
 it's running fails; its registration is removed from GitHub, and scaling
 replaces it if it's still wanted.
 
+## Pausing a scale set
+
+```sh
+sudo fc-scaleset ctl scaleset pause linux
+sudo fc-scaleset ctl scaleset resume linux
+```
+
+`pause` closes the scale set's message session, so GitHub sends it no more
+jobs, and the controller neither adds nor removes its runners meanwhile.
+Its runners carry on: busy ones finish their jobs, and idle ones can still
+take jobs until their lifetime ends. To clear those too, drain their
+servers or stop them with `ctl runner stop`. A paused scale set stays
+paused across restarts. `resume` opens the session again, and scaling
+picks up where it left off. `ctl scalesets` shows which are paused, and
+each change is logged and recorded as an event.
+
 ## What happens to a job
 
 1. GitHub tells the scale set's listener a job is waiting. The controller

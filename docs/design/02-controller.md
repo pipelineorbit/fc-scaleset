@@ -262,7 +262,10 @@ to 30 seconds once a listener has run for 10 minutes. Other scale sets aren't
 affected.
 
 `ctl scaleset pause` closes the message session, so GitHub stops sending
-jobs; existing runners finish. `resume` opens it again.
+jobs; existing runners finish. Without a session the worker doesn't scale,
+so idle runners stay, and can take jobs, until their lifetime ends.
+`resume` opens it again at once. The flag is kept in the scale set's row,
+so a paused scale set opens no session after a restart either.
 
 ## Runner lifecycle
 
