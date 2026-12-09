@@ -203,7 +203,7 @@ func newCtlCommand(a actions) *cobra.Command {
 		RunE: withTarget(&cfg, commandRunner(&cfg, func(ctx context.Context) error { return a.ctlRunnerStop(ctx, cfg) }, nil)),
 	})
 
-	scaleSet := &cobra.Command{Use: "scaleset", Short: "Pause or resume a scale set", Args: cobra.NoArgs}
+	scaleSet := &cobra.Command{Use: "scaleset", Short: "Act on a scale set", Args: cobra.NoArgs}
 	for _, s := range []struct{ action, short, long string }{
 		{"pause", "Stop taking jobs for a scale set", "Close the scale set's message session, so GitHub sends it no more jobs, " +
 			"and remove its runners that aren't busy, through GitHub first. Busy runners finish their jobs."},
@@ -215,6 +215,20 @@ func newCtlCommand(a actions) *cobra.Command {
 			RunE: withTarget(&cfg, commandRunner(&cfg, func(ctx context.Context) error {
 				cfg.Action = s.action
 				return a.ctlScaleSetPause(ctx, cfg)
+			}, nil)),
+		})
+	}
+	for _, s := range []struct{ action, short, long string }{
+		{"delete", "Delete a removed, drained scale set", "Delete the scale set from GitHub and the controller. It must be out of the configuration and have no runners left."},
+		{"forget", "Forget a removed scale set without contacting GitHub", "Stop its runners, busy ones too, and forget the scale set. " +
+			"It must be out of the configuration. Registrations and the scale set remain on GitHub; clean them up there."},
+	} {
+		scaleSet.AddCommand(&cobra.Command{
+			Use: s.action + " <scale set>", Short: s.short, Long: s.long,
+			Args: cobra.ExactArgs(1), SilenceUsage: true, SilenceErrors: true,
+			RunE: withTarget(&cfg, commandRunner(&cfg, func(ctx context.Context) error {
+				cfg.Action = s.action
+				return a.ctlScaleSetRemove(ctx, cfg)
 			}, nil)),
 		})
 	}
@@ -668,6 +682,7 @@ func ctlScaleSetPause(ctx context.Context, c CtlConfig) error {
 	if err != nil {
 		return err
 	}
+
 	switch {
 	case !out.Changed && paused:
 		fmt.Fprintf(os.Stderr, "%s was paused already.\n", c.Target)
@@ -678,5 +693,21 @@ func ctlScaleSetPause(ctx context.Context, c CtlConfig) error {
 	default:
 		fmt.Fprintf(os.Stderr, "Resumed %s: it listens for jobs again.\n", c.Target)
 	}
+	return nil
+}
+
+func ctlScaleSetRemove(ctx context.Context, c CtlConfig) error {
+	admin := controller.NewAdminClient(c.AdminSocket)
+	if c.Action == "forget" {
+		if err := admin.ForgetScaleSet(ctx, c.Target); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "Forgot %s: its runners stop, busy ones too. Its scale set and remaining registrations are left on GitHub; clean them up there.\n", c.Target)
+		return nil
+	}
+	if err := admin.DeleteScaleSet(ctx, c.Target); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Deleted %s from GitHub and the controller.\n", c.Target)
 	return nil
 }

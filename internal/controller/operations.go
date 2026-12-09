@@ -15,7 +15,10 @@ import (
 )
 
 // endStopped is a runner an operator stopped.
-const endStopped = "stopped"
+const (
+	endStopped   = "stopped"
+	endForgotten = "forgotten"
+)
 
 // errNotFound is a server or runner that isn't there; errConflict an
 // operation its state doesn't allow.
@@ -61,7 +64,7 @@ func (s *agentServer) deleteServer(ctx context.Context, name string, force bool)
 		}
 		now := s.now().UnixMilli()
 		for _, rn := range runners {
-			if _, err := stopRunnerTx(ctx, q, rn, now, rev); err != nil {
+			if _, err := stopRunnerTx(ctx, q, rn, now, rev, endStopped); err != nil {
 				return err
 			}
 			// Its agent stops its microVMs once it's refused.
@@ -102,18 +105,18 @@ func (s *agentServer) deleteServer(ctx context.Context, name string, force bool)
 	return len(runners), nil
 }
 
-// stopRunnerTx ends a runner however far it got, as an operator's stop,
+// stopRunnerTx ends a runner however far it got, with the supplied reason,
 // and returns the rows changed: none if it had ended already. A runner
 // whose job completed is told to stop now. rn must have been read in the
 // same transaction.
-func stopRunnerTx(ctx context.Context, q *db.Queries, rn db.Runner, now, rev int64) (int64, error) {
+func stopRunnerTx(ctx context.Context, q *db.Queries, rn db.Runner, now, rev int64, reason string) (int64, error) {
 	switch rn.Phase {
 	case "pending":
-		return q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endStopped, Now: now, Revision: rev, Name: rn.Name})
+		return q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: reason, Now: now, Revision: rev, Name: rn.Name})
 	case "registering":
-		return q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endStopped, Now: now, Revision: rev, Name: rn.Name})
+		return q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: reason, Now: now, Revision: rev, Name: rn.Name})
 	case agentapi.PhaseStarting, agentapi.PhaseIdle, agentapi.PhaseBusy:
-		return q.StopRunner(ctx, db.StopRunnerParams{EndReason: endStopped, Now: now, Revision: rev, Name: rn.Name})
+		return q.StopRunner(ctx, db.StopRunnerParams{EndReason: reason, Now: now, Revision: rev, Name: rn.Name})
 	case agentapi.PhaseStopping:
 		return q.StopOverrunRunner(ctx, db.StopOverrunRunnerParams{Revision: rev, Name: rn.Name})
 	}
@@ -164,7 +167,7 @@ func (s *agentServer) stopRunnerOn(ctx context.Context, name string, server *str
 		if err != nil {
 			return err
 		}
-		n, err := stopRunnerTx(ctx, q, rn, s.now().UnixMilli(), rev)
+		n, err := stopRunnerTx(ctx, q, rn, s.now().UnixMilli(), rev, endStopped)
 		if err != nil {
 			return err
 		}
@@ -278,4 +281,130 @@ func pauseScaleSet(ctx context.Context, st *store.Store, now time.Time, name str
 		return recordEvent(ctx, q, now, event{severity: "info", kind: kind, object: "scaleset/" + name, message: "by an operator"})
 	})
 	return changed, err
+}
+
+type scaleSetOps struct {
+	workers   *workerSupervisor
+	agents    *agentServer
+	githubs   map[string]GitHubConfig
+	newGitHub func(GitHubConfig, string) (gitHubAPI, string, error)
+}
+
+// remove deletes a drained scale set on GitHub, or forgets one whose
+// registrations can't be cleaned up. Both require it to be out of config.
+func (s *scaleSetOps) remove(ctx context.Context, name string, forget bool) error {
+	s.workers.changeMu.Lock()
+	defer s.workers.changeMu.Unlock()
+	st := s.agents.store
+	row, err := st.Read.GetScaleSet(ctx, name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: no scale set %s", errNotFound, name)
+	}
+	if err != nil {
+		return err
+	}
+	if row.RemovedAt == nil {
+		return fmt.Errorf("%w: remove scale set %s from the configuration first", errConflict, name)
+	}
+	runners, err := st.Read.ListRunners(ctx, name)
+	if err != nil {
+		return err
+	}
+	if !forget && len(runners) != 0 {
+		return fmt.Errorf("%w: scale set %s still has %d runners: wait until it drains, or use ctl scaleset forget", errConflict, name, len(runners))
+	}
+
+	w := s.workers.stop(name)
+	succeeded := false
+	defer func() {
+		// A failed request mustn't leave its cleanup worker stopped.
+		if !succeeded && w != nil {
+			s.workers.start(w)
+		}
+	}()
+	if !forget && row.GitHubID != 0 {
+		var cfg ScaleSetConfig
+		if err := json.Unmarshal([]byte(row.Config), &cfg); err != nil {
+			return fmt.Errorf("failed to read the stored configuration: %w", err)
+		}
+		g, ok := s.githubs[cfg.GitHub]
+		if !ok {
+			return fmt.Errorf("%w: add github entry %s back to delete the scale set, or use ctl scaleset forget", errConflict, cfg.GitHub)
+		}
+		gh, _, err := s.newGitHub(g, cfg.URL)
+		if err != nil {
+			return err
+		}
+		callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
+		err = gh.DeleteRunnerScaleSet(callCtx, int(row.GitHubID))
+		cancel()
+		if err != nil && !gone(err) {
+			return fmt.Errorf("failed to delete scale set %s from GitHub: %w", name, err)
+		}
+	}
+
+	ids := []string{}
+	for _, rn := range runners {
+		if rn.ServerID != nil {
+			ids = append(ids, *rn.ServerID)
+		}
+	}
+	defer s.agents.lockServers(ids)()
+	kind, message := "scale-set-deleted", "by an operator, after draining and deleting it from GitHub"
+	if forget {
+		kind, message = "scale-set-forgotten", "by an operator; remaining registrations are left to GitHub"
+	}
+	err = st.Tx(ctx, func(q *db.Queries) error {
+		// Reports may have advanced the runners while the worker stopped.
+		var err error
+		runners, err = q.ListRunners(ctx, name)
+		if err != nil {
+			return err
+		}
+		if !forget && len(runners) != 0 {
+			return fmt.Errorf("%w: scale set %s still has runners", errConflict, name)
+		}
+		now := s.agents.now()
+		rev, err := q.NextRevision(ctx)
+		if err != nil {
+			return err
+		}
+		for _, rn := range runners {
+			if _, err := stopRunnerTx(ctx, q, rn, now.UnixMilli(), rev, endForgotten); err != nil {
+				return err
+			}
+			if _, err := q.MarkRegistrationRemoved(ctx, rn.Name); err != nil {
+				return err
+			}
+			// Room stays held until the agent reports the microVM gone.
+			if _, err := q.TerminateRunner(ctx, db.TerminateRunnerParams{Now: now.UnixMilli(), Revision: rev, Name: rn.Name}); err != nil {
+				return err
+			}
+		}
+		if n, err := q.DeleteScaleSet(ctx, name); err != nil || n == 0 {
+			if err == nil {
+				err = fmt.Errorf("%w: scale set %s isn't removed", errConflict, name)
+			}
+			return err
+		}
+		return recordEvent(ctx, q, now, event{severity: "info", kind: kind, object: "scaleset/" + name, message: message})
+	})
+	if err != nil {
+		return err
+	}
+	succeeded = true
+	for _, rn := range runners {
+		s.agents.jit.drop(rn.Name)
+		if bs := s.agents.fleet.breakers; bs != nil {
+			bs.forget(rn.Name)
+		}
+	}
+	if bs := s.agents.fleet.breakers; bs != nil {
+		bs.forgetScaleSet(name)
+	}
+	for _, id := range ids {
+		s.agents.notify.changed(id)
+	}
+	s.agents.logger.Info(message, "operation", kind, "scaleSet", name)
+	return nil
 }

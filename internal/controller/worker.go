@@ -58,6 +58,7 @@ const (
 	endLost               = "lost"
 	endDrained            = "drained"
 	endPaused             = "paused"
+	endRemoved            = "removed"
 )
 
 // lostBusyCheckEvery is how often the worker asks GitHub whether a busy
@@ -78,6 +79,7 @@ type worker struct {
 	caCerts string
 	version string
 	owner   string // the session owner GitHub shows
+	removed bool   // immutable: this worker only drains a removed scale set
 
 	store  *store.Store
 	jit    *jitCache
@@ -212,7 +214,7 @@ func (w *worker) wake() {
 func (w *worker) listening() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.sess != nil && w.stats != nil && !w.paused
+	return w.sess != nil && w.stats != nil && !w.paused && !w.removed
 }
 
 // run runs the listener and the reconcile loop until ctx ends.
@@ -221,7 +223,9 @@ func (w *worker) run(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
-	wg.Go(func() { w.listen(ctx) })
+	if !w.removed {
+		wg.Go(func() { w.listen(ctx) })
+	}
 	tick := time.NewTicker(reconcileEvery)
 	defer tick.Stop()
 	for {
@@ -1005,7 +1009,7 @@ func (w *worker) drain(ctx context.Context, runners []db.Runner, removals *[]rem
 	return nil
 }
 
-// pauseRunners empties a paused scale set, so it takes no new jobs:
+// pauseRunners empties a paused or removed scale set, so it takes no new jobs:
 // pending runners are cancelled, starting and idle ones are removed
 // through GitHub first, and busy ones finish. One GitHub refuses to
 // remove has just taken a job; without a session no job message says so,
@@ -1014,8 +1018,12 @@ func (w *worker) pauseRunners(ctx context.Context, runners []db.Runner, removals
 	w.mu.Lock()
 	paused := w.paused
 	w.mu.Unlock()
-	if !paused {
+	if !paused && !w.removed {
 		return nil
+	}
+	reason := endPaused
+	if w.removed {
+		reason = endRemoved
 	}
 	var pending []db.Runner
 	for _, rn := range runners {
@@ -1024,14 +1032,14 @@ func (w *worker) pauseRunners(ctx context.Context, runners []db.Runner, removals
 			pending = append(pending, rn)
 		case agentapi.PhaseStarting, agentapi.PhaseIdle:
 			if !slices.ContainsFunc(*removals, func(r removal) bool { return r.runner.Name == rn.Name }) {
-				*removals = append(*removals, removal{rn, endPaused})
+				*removals = append(*removals, removal{rn, reason})
 			}
 		}
 	}
 	var settled []db.Runner
 	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
 		for _, rn := range pending {
-			n, err := q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endPaused, Now: now, Revision: rev, Name: rn.Name})
+			n, err := q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: reason, Now: now, Revision: rev, Name: rn.Name})
 			if err != nil {
 				return err
 			}
@@ -1207,7 +1215,7 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[str
 	w.sessionMu.RLock()
 	defer w.sessionMu.RUnlock()
 	w.mu.Lock()
-	stats, live := w.stats, w.sess != nil && !w.paused
+	stats, live := w.stats, w.sess != nil && !w.paused && !w.removed
 	w.mu.Unlock()
 	if !live || stats == nil {
 		// Without a session the counts are stale: change nothing.
@@ -1660,7 +1668,7 @@ func (w *worker) saveStatus(ctx context.Context) {
 	}
 	w.mu.Lock()
 	st := workerStatus{
-		Listening: w.sess != nil && w.stats != nil && !w.paused, ScaleSetID: w.scaleSetID, Phases: map[string]int64{},
+		Listening: w.sess != nil && w.stats != nil && !w.paused && !w.removed, ScaleSetID: w.scaleSetID, Phases: map[string]int64{},
 		Listener: w.listenErr, LastError: w.lastErr, LabelsOnGitHub: w.labelsOnGitHub,
 	}
 	if w.stats != nil {

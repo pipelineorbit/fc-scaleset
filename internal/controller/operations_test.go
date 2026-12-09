@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/actions/scaleset"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -20,17 +22,215 @@ import (
 )
 
 // adminFor serves the admin API over h's store and agent server.
-func adminFor(t *testing.T, h *harness) *AdminClient {
+func adminFor(t *testing.T, h *harness, sets ...*scaleSetOps) *AdminClient {
 	t.Helper()
 	path := filepath.Join(shortDir(t), "c.sock")
 	ln, err := listenAdmin(path)
 	require.NoError(t, err)
-	srv := &http.Server{Handler: adminHandler(adminDeps{
+	deps := adminDeps{
 		store: h.st, logger: slog.New(slog.DiscardHandler), health: func(string) string { return healthReady }, agents: h.srv,
-	})}
+	}
+	if len(sets) != 0 {
+		deps.scaleSets = sets[0]
+	}
+	srv := &http.Server{Handler: adminHandler(deps)}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return NewAdminClient(path)
+}
+
+func scaleSetOperations(t *testing.T, h *workerHarness) (*scaleSetOps, *AdminClient) {
+	t.Helper()
+	workers := newWorkerSupervisor(context.Background())
+	t.Cleanup(workers.close)
+	ops := &scaleSetOps{
+		workers: workers, agents: h.srv,
+		githubs: map[string]GitHubConfig{"": {}},
+		newGitHub: func(GitHubConfig, string) (gitHubAPI, string, error) {
+			return h.gh, "", nil
+		},
+	}
+	return ops, adminFor(t, h.harness, ops)
+}
+
+func markRemoved(t *testing.T, h *workerHarness) {
+	t.Helper()
+	h.tx(func(q *db.Queries, _ int64) error {
+		_, err := q.MarkScaleSetRemoved(context.Background(), db.MarkScaleSetRemovedParams{Now: h.now.UnixMilli(), Name: h.w.name})
+		return err
+	})
+	h.w.removed = true
+}
+
+func TestDeletingAScaleSet(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	_, admin := scaleSetOperations(t, h)
+	ctx := context.Background()
+	require.ErrorContains(t, admin.DeleteScaleSet(ctx, "nope"), "404")
+	require.ErrorContains(t, admin.DeleteScaleSet(ctx, "linux"), "409")
+	require.ErrorContains(t, admin.ForgetScaleSet(ctx, "linux"), "409")
+	_, err := h.w.ensureScaleSet(ctx)
+	require.NoError(t, err)
+	h.tx(func(q *db.Queries, _ int64) error {
+		return q.InsertRunner(ctx, db.InsertRunnerParams{Name: "fc-pending", ScaleSet: "linux", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1})
+	})
+	markRemoved(t, h)
+	require.ErrorContains(t, admin.DeleteScaleSet(ctx, "linux"), "still has 1 runners")
+	require.Empty(t, h.gh.deletedSets)
+	h.reconcile() // cancels the pending runner
+
+	h.gh.deleteErr = errors.New("GitHub is unavailable")
+	require.ErrorContains(t, admin.DeleteScaleSet(ctx, "linux"), "503")
+	_, err = h.st.Read.GetScaleSet(ctx, "linux")
+	require.NoError(t, err, "a failed deletion must keep the row")
+
+	h.gh.deleteErr = scaleset.NotFoundError // deleted there already
+	require.NoError(t, admin.DeleteScaleSet(ctx, "linux"))
+	_, err = h.st.Read.GetScaleSet(ctx, "linux")
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	require.Equal(t, []int{42, 42}, h.gh.deletedSets)
+	require.Equal(t, agentapi.PhaseTerminated, h.runner("fc-pending").Phase, "history stays")
+	events, err := admin.Events(ctx, 10, "")
+	require.NoError(t, err)
+	require.Equal(t, "scale-set-deleted", events[0].Kind)
+}
+
+func TestForgettingAScaleSet(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	ops, admin := scaleSetOperations(t, h)
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	client := h.connect(a, run1)
+	for _, name := range []string{"fc-starting", "fc-busy", "fc-gone"} {
+		h.registering(a, name)
+	}
+	h.live(3)
+	h.reconcile()
+	for _, name := range []string{"fc-registering", "fc-unknown"} {
+		h.registering(a, name)
+	}
+	h.tx(func(q *db.Queries, rev int64) error {
+		if _, err := q.MarkRegistrationRequested(ctx, db.MarkRegistrationRequestedParams{Name: "fc-unknown", NextLookupAt: 1}); err != nil {
+			return err
+		}
+		if _, err := q.MarkBusy(ctx, db.MarkBusyParams{Name: "fc-busy", Now: 1, Revision: rev}); err != nil {
+			return err
+		}
+		if _, err := q.StopRunner(ctx, db.StopRunnerParams{Name: "fc-gone", EndReason: endExited, Now: 1, Revision: rev}); err != nil {
+			return err
+		}
+		if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Name: "fc-gone", Now: 1}); err != nil {
+			return err
+		}
+		return q.InsertRunner(ctx, db.InsertRunnerParams{Name: "fc-pending", ScaleSet: "linux", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1})
+	})
+	bs := newBreakers(slog.New(slog.DiscardHandler), time.Now)
+	h.srv.fleet.breakers = bs
+	bs.servers[a.id] = &breaker{open: true, trial: "fc-busy"}
+	bs.sets[breakerKey{"linux", a.id}] = &breaker{open: true}
+	bs.sets[breakerKey{"other", a.id}] = &breaker{open: true}
+	markRemoved(t, h)
+	// No credentials or usable client are needed for forget.
+	ops.githubs = nil
+	ops.newGitHub = func(GitHubConfig, string) (gitHubAPI, string, error) {
+		t.Fatal("forget contacted GitHub")
+		return nil, "", nil
+	}
+	require.NoError(t, admin.ForgetScaleSet(ctx, "linux"))
+	for _, name := range []string{"fc-pending", "fc-registering", "fc-unknown", "fc-gone"} {
+		require.Equal(t, agentapi.PhaseTerminated, h.runner(name).Phase, name)
+	}
+	for _, name := range []string{"fc-starting", "fc-busy"} {
+		rn := h.runner(name)
+		require.Equal(t, agentapi.PhaseStopping, rn.Phase)
+		require.Equal(t, agentapi.DesiredStopped, rn.Desired)
+		require.Equal(t, endForgotten, rn.EndReason)
+		require.Equal(t, "removed", rn.Registration)
+		require.Nil(t, rn.VMGoneAt, "room stays held until the agent confirms the VM is gone")
+		jit, _ := h.srv.jit.get(name)
+		require.Empty(t, jit)
+	}
+	require.Empty(t, bs.servers[a.id].trial)
+	require.NotContains(t, bs.sets, breakerKey{"linux", a.id})
+	require.Contains(t, bs.sets, breakerKey{"other", a.id})
+	require.Contains(t, bs.servers, a.id, "a server's breaker stays")
+	require.Nil(t, ops.workers.get("linux"))
+	require.Empty(t, h.gh.deletedSets, "forget leaves GitHub alone")
+	_, err := h.st.Read.GetScaleSet(ctx, "linux")
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	// The fleet can finish the runners without a scale set or worker.
+	_, _, err = client.Status(ctx, agentapi.Status{Seq: 1, Host: hostJSON(t, 8), Images: []byte(`[]`), MicroVMs: []agentapi.MicroVM{
+		{Name: "fc-starting", State: agentapi.VMExited},
+		{Name: "fc-busy", State: agentapi.VMExited},
+	}})
+	require.NoError(t, err)
+	require.Equal(t, agentapi.PhaseTerminated, h.runner("fc-starting").Phase)
+	require.Equal(t, agentapi.PhaseTerminated, h.runner("fc-busy").Phase)
+	events, err := admin.Events(ctx, 10, "")
+	require.NoError(t, err)
+	require.Equal(t, "scale-set-forgotten", events[0].Kind)
+}
+
+func TestForgettingWaitsForItsWorker(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	ops, _ := scaleSetOperations(t, h)
+	markRemoved(t, h)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	t.Cleanup(func() { released.Do(func() { close(release) }) })
+	h.w.afterSnapshot = func() {
+		close(entered)
+		<-release
+	}
+	ops.workers.start(h.w)
+	<-entered
+	stopped := make(chan error, 1)
+	go func() { stopped <- ops.remove(context.Background(), "linux", true) }()
+	// stop removes the worker from lookup before waiting on its last pass.
+	require.Eventually(t, func() bool { return ops.workers.get("linux") == nil }, time.Second, time.Millisecond)
+	select {
+	case err := <-stopped:
+		t.Fatalf("forget finished before its worker: %v", err)
+	default:
+	}
+	_, err := h.st.Read.GetScaleSet(context.Background(), "linux")
+	require.NoError(t, err)
+	released.Do(func() { close(release) })
+	require.NoError(t, <-stopped)
+	require.False(t, ops.workers.listening("linux"))
+	h.gh.mu.Lock()
+	require.Zero(t, h.gh.opened, "a draining worker never opens a session")
+	h.gh.mu.Unlock()
+}
+
+func TestFailedScaleSetDeletionRestartsItsWorker(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	ops, admin := scaleSetOperations(t, h)
+	ctx := context.Background()
+	_, err := h.w.ensureScaleSet(ctx)
+	require.NoError(t, err)
+	markRemoved(t, h)
+	passes := make(chan struct{}, 10)
+	h.w.afterSnapshot = func() { passes <- struct{}{} }
+	ops.workers.start(h.w)
+	<-passes
+	ops.newGitHub = func(GitHubConfig, string) (gitHubAPI, string, error) {
+		return nil, "", errors.New("credentials unavailable")
+	}
+	require.ErrorContains(t, admin.DeleteScaleSet(ctx, "linux"), "503")
+	require.Same(t, h.w, ops.workers.get("linux"))
+	select {
+	case <-passes:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the worker wasn't restarted after deletion failed")
+	}
+	ops.workers.changeMu.Lock()
+	ops.workers.stop("linux")
+	ops.workers.changeMu.Unlock()
+	ops.githubs = nil
+	require.ErrorContains(t, admin.DeleteScaleSet(ctx, "linux"), "add github entry")
+	require.NoError(t, admin.ForgetScaleSet(ctx, "linux"), "forget works without the credentials")
 }
 
 func TestDeletingAServer(t *testing.T) {

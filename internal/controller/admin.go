@@ -205,7 +205,8 @@ type adminDeps struct {
 	agents *agentServer
 	// paused, if set, tells a scale set's worker it was paused or
 	// resumed, so it reads its flag again.
-	paused func(ctx context.Context, scaleSet string)
+	paused    func(ctx context.Context, scaleSet string)
+	scaleSets *scaleSetOps
 }
 
 // opError answers an operation's error: 404 for something that isn't
@@ -427,6 +428,22 @@ func adminHandler(d adminDeps) http.Handler {
 	}
 	mux.HandleFunc("POST /scalesets/{name}/pause", scaleSetPause(true))
 	mux.HandleFunc("POST /scalesets/{name}/resume", scaleSetPause(false))
+	scaleSetRemove := func(forget bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			name := r.PathValue("name")
+			if err := d.scaleSets.remove(r.Context(), name, forget); err != nil {
+				logger.Warn("failed to delete or forget a scale set", "scaleSet", name, "error", err)
+				opError(w, err)
+				return
+			}
+			if d.changed != nil {
+				d.changed()
+			}
+			w.WriteHeader(http.StatusOK)
+		}
+	}
+	mux.HandleFunc("DELETE /scalesets/{name}", scaleSetRemove(false))
+	mux.HandleFunc("POST /scalesets/{name}/forget", scaleSetRemove(true))
 	mux.HandleFunc("GET /scalesets", func(w http.ResponseWriter, r *http.Request) {
 		rows, err := st.Read.ListScaleSets(r.Context())
 		if err != nil {
@@ -449,7 +466,7 @@ func adminHandler(d adminDeps) http.Handler {
 			var cfg ScaleSetConfig
 			_ = json.Unmarshal([]byte(row.Config), &cfg)
 			info := ScaleSetInfo{
-				Name: row.Name, Listening: status.Listening, Desired: status.Desired, AssignedJobs: status.Assigned,
+				Name: row.Name, Listening: status.Listening && row.RemovedAt == nil, Desired: status.Desired, AssignedJobs: status.Assigned,
 				MaxRunners: cfg.MaxRunners, Phases: status.Phases, ImageDigest: row.ImageDigest, Paused: row.Paused != 0,
 				Removed: row.RemovedAt != nil, LastError: status.LastError, ListenerError: status.Listener, LabelsOnGitHub: status.LabelsOnGitHub,
 			}
@@ -815,7 +832,19 @@ func (c *AdminClient) PauseScaleSet(ctx context.Context, name string, paused boo
 	if paused {
 		action = "pause"
 	}
+
 	var out PauseResponse
 	err := c.do(ctx, http.MethodPost, "/scalesets/"+url.PathEscape(name)+"/"+action, nil, &out)
 	return out, err
+}
+
+// DeleteScaleSet deletes a removed and drained scale set on GitHub.
+func (c *AdminClient) DeleteScaleSet(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodDelete, "/scalesets/"+url.PathEscape(name), nil, nil)
+}
+
+// ForgetScaleSet stops a removed scale set's runners without contacting
+// GitHub, leaving their registrations to expire there.
+func (c *AdminClient) ForgetScaleSet(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodPost, "/scalesets/"+url.PathEscape(name)+"/forget", nil, nil)
 }

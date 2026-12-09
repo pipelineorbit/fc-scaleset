@@ -264,6 +264,7 @@ func TestCtlChangeCommands(t *testing.T) {
 	record := func(_ context.Context, c CtlConfig) error { got = append(got, c); return nil }
 	a := defaultActions()
 	a.ctlServerLabel, a.ctlServerDelete, a.ctlRunnerStop, a.ctlScaleSetPause = record, record, record, record
+	a.ctlScaleSetRemove = record
 	for _, args := range [][]string{
 		{"ctl", "server", "label", "fsn1-01", "pool=big", "zone-", "--dedicated", "pool"},
 		{"ctl", "server", "label", "fsn1-02", "--dedicated", ""},
@@ -271,12 +272,14 @@ func TestCtlChangeCommands(t *testing.T) {
 		{"ctl", "runner", "stop", "fc-1"},
 		{"ctl", "scaleset", "pause", "linux"},
 		{"ctl", "scaleset", "resume", "linux"},
+		{"ctl", "scaleset", "delete", "linux"},
+		{"ctl", "scaleset", "forget", "linux"},
 	} {
 		cmd := newCommand(a)
 		cmd.SetArgs(args)
 		require.NoError(t, cmd.Execute(), args)
 	}
-	require.Len(t, got, 6)
+	require.Len(t, got, 8)
 	assert.Equal(t, "fsn1-01", got[0].Target)
 	assert.Equal(t, []string{"pool=big", "zone-"}, got[0].LabelArgs)
 	assert.True(t, got[0].SetDedicated)
@@ -287,6 +290,9 @@ func TestCtlChangeCommands(t *testing.T) {
 	assert.Equal(t, "linux", got[4].Target)
 	assert.Equal(t, "pause", got[4].Action)
 	assert.Equal(t, "resume", got[5].Action)
+	assert.Equal(t, "delete", got[6].Action)
+	assert.Equal(t, "linux", got[6].Target)
+	assert.Equal(t, "forget", got[7].Action)
 
 	// Nothing to change is an error.
 	cmd := newCommand(a)

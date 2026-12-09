@@ -50,6 +50,8 @@ type fakeGitHub struct {
 	// onJIT, if set, runs during each JIT config request, and onOpen
 	// while a session opens.
 	onJIT, onOpen func()
+	deleteErr     error
+	deletedSets   []int
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -82,6 +84,24 @@ func (g *fakeGitHub) UpdateRunnerScaleSet(_ context.Context, id int, rs *scalese
 	cp.ID = id
 	g.scaleSets[rs.Name] = &cp
 	return &cp, nil
+}
+
+func (g *fakeGitHub) DeleteRunnerScaleSet(ctx context.Context, id int) error {
+	if err := g.wait(ctx); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.deletedSets = append(g.deletedSets, id)
+	if g.deleteErr != nil {
+		return g.deleteErr
+	}
+	for name, ss := range g.scaleSets {
+		if ss.ID == id {
+			delete(g.scaleSets, name)
+		}
+	}
+	return nil
 }
 
 func (g *fakeGitHub) GenerateJitRunnerConfig(ctx context.Context, s *scaleset.RunnerScaleSetJitRunnerSetting, _ int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
@@ -1111,7 +1131,15 @@ func TestTheSessionEndsOnlyAfterScalingWrites(t *testing.T) {
 	}
 }
 
-func TestAPausedScaleSetEmpties(t *testing.T) {
+func TestAnInactiveScaleSetEmpties(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("removed=%t", removed), func(t *testing.T) {
+			testInactiveScaleSetEmpties(t, removed)
+		})
+	}
+}
+
+func testInactiveScaleSetEmpties(t *testing.T, removed bool) {
 	h := newWorkerHarness(t, nil)
 	h.w.breakers = newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.now })
 	a := h.join("fsn1-01")
@@ -1139,13 +1167,19 @@ func TestAPausedScaleSetEmpties(t *testing.T) {
 	})
 	// fc-taken was just given a job: GitHub refuses.
 	h.gh.removeErr[h.gh.runners["fc-taken"]] = fmt.Errorf("refused: %w", scaleset.JobStillRunningError)
-	setPaused(t, h, true)
+	reason := endPaused
+	if removed {
+		h.w.removed = true
+		reason = endRemoved
+	} else {
+		setPaused(t, h, true)
+	}
 	h.reconcile()
 
-	if rn := h.runner("fc-pending"); rn.Phase != agentapi.PhaseTerminated || rn.EndReason != endPaused {
+	if rn := h.runner("fc-pending"); rn.Phase != agentapi.PhaseTerminated || rn.EndReason != reason {
 		t.Fatalf("fc-pending: %s %q", rn.Phase, rn.EndReason)
 	}
-	if rn := h.runner("fc-idle"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endPaused || rn.Registration != "removed" {
+	if rn := h.runner("fc-idle"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != reason || rn.Registration != "removed" {
 		t.Fatalf("fc-idle: %s %q %s", rn.Phase, rn.EndReason, rn.Registration)
 	}
 	if rn := h.runner("fc-taken"); rn.Phase != agentapi.PhaseIdle {

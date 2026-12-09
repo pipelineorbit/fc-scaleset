@@ -547,3 +547,13 @@ func (bs *breakers) forgetServer(id string) {
 		}
 	}
 }
+
+func (bs *breakers) forgetScaleSet(name string) {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	for k := range bs.sets {
+		if k.scaleSet == name {
+			delete(bs.sets, k)
+		}
+	}
+}
