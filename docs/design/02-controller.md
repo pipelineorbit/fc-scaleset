@@ -555,9 +555,11 @@ runs.
 ## Operator commands
 
 `fc-scaleset ctl` talks to the running controller over its admin socket,
-`/run/fc-scaleset-controller/controller.sock`. The socket (mode 0600) is in a directory
-only the controller's user can open (mode 0700), so `ctl` runs as root or as
-that user.
+`/run/fc-scaleset-controller/controller.sock`. The socket (mode 0600) is in a
+directory only the controller's user can open (mode 0700), so `ctl` runs as
+root or as that user. The controller holds a lock on `controller.sock.lock`
+beside it while it listens, so a second controller given the same socket
+fails to start instead of taking it over.
 
 | Command | Does |
 |---|---|

@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func shortDir(t *testing.T) string {
@@ -176,5 +178,69 @@ func TestTheAdminClientReadsALargeFleet(t *testing.T) {
 	}
 	if len(got) != len(want) || got[len(got)-1].Name != "s1499" {
 		t.Fatalf("got %d servers", len(got))
+	}
+}
+
+func TestOnlyOneControllerTakesTheAdminSocket(t *testing.T) {
+	// Every start that finds the socket stale waits, so the others catch up.
+	adminProbed = func() { time.Sleep(20 * time.Millisecond) }
+	defer func() { adminProbed = nil }()
+	for round := range 5 {
+		path := filepath.Join(shortDir(t), "c.sock")
+		stale, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale.(*net.UnixListener).SetUnlinkOnClose(false)
+		stale.Close()
+
+		const starts = 8
+		results := make(chan net.Listener, starts)
+		var ready sync.WaitGroup
+		ready.Add(starts)
+		begin := make(chan struct{})
+		for range starts {
+			go func() {
+				ready.Done()
+				<-begin
+				ln, err := listenAdmin(path)
+				if err != nil {
+					ln = nil
+				}
+				results <- ln
+			}()
+		}
+		ready.Wait()
+		close(begin)
+		var winners []net.Listener
+		for range starts {
+			if ln := <-results; ln != nil {
+				winners = append(winners, ln)
+			}
+		}
+		if len(winners) != 1 {
+			for _, ln := range winners {
+				ln.Close()
+			}
+			t.Fatalf("round %d: %d controllers listen", round, len(winners))
+		}
+		// The socket is the winner's.
+		go func() {
+			if c, err := winners[0].Accept(); err == nil {
+				c.Close()
+			}
+		}()
+		c, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatalf("round %d: the winner's socket is gone: %v", round, err)
+		}
+		c.Close()
+		winners[0].Close()
+		// Closing it lets the next controller start.
+		ln, err := listenAdmin(path)
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		ln.Close()
 	}
 }

@@ -34,6 +34,47 @@ func listenAdmin(path string) (net.Listener, error) {
 	if err := privateDir(dir); err != nil {
 		return nil, err
 	}
+	// Held while the socket is checked, replaced and listened on, and for
+	// as long as it is: two controllers starting at once could otherwise
+	// both find a stale socket, and the second remove the first's.
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open the admin socket's lock: %w", err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("another controller is using %s", path)
+		}
+		return nil, fmt.Errorf("failed to lock the admin socket: %w", err)
+	}
+	ln, err := bindAdmin(path)
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return &lockedListener{Listener: ln, lock: lock}, nil
+}
+
+// lockedListener releases the admin socket's lock once it's closed, and
+// with it the socket.
+type lockedListener struct {
+	net.Listener
+	lock *os.File
+}
+
+func (l *lockedListener) Close() error {
+	err := l.Listener.Close()
+	l.lock.Close()
+	return err
+}
+
+// adminProbed, if set, runs between finding a socket stale and replacing
+// it; tests widen the window with it.
+var adminProbed func()
+
+// bindAdmin listens on path, which the caller holds the lock of.
+func bindAdmin(path string) (net.Listener, error) {
 	// A socket left by a controller that stopped uncleanly is replaced; one
 	// a running controller listens on, or anything else, is left alone.
 	if info, err := os.Lstat(path); err == nil {
@@ -47,6 +88,9 @@ func listenAdmin(path string) (net.Listener, error) {
 		}
 		if !errors.Is(err, syscall.ECONNREFUSED) {
 			return nil, fmt.Errorf("failed to check whether a controller is listening on %s: %w", path, err)
+		}
+		if adminProbed != nil {
+			adminProbed()
 		}
 		if err := os.Remove(path); err != nil {
 			return nil, err
