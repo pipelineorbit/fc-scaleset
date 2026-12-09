@@ -396,8 +396,10 @@ func (s *scheduler) pass(ctx context.Context) error {
 			}
 			return false
 		})
+		var done []placement
 		err := s.store.Tx(ctx, func(q *db.Queries) error {
 			clear(placedSets)
+			done = done[:0]
 			if len(placements) == 0 {
 				return nil
 			}
@@ -417,6 +419,7 @@ func (s *scheduler) pass(ctx context.Context) error {
 				// Zero rows: cancelled meanwhile.
 				if n > 0 {
 					placedSets[p.runner.ScaleSet] = true
+					done = append(done, p)
 				}
 			}
 			return nil
@@ -424,6 +427,9 @@ func (s *scheduler) pass(ctx context.Context) error {
 		unlock()
 		if err != nil {
 			return fmt.Errorf("failed to place runners: %w", err)
+		}
+		for _, p := range done {
+			s.logger.Info("placed a runner", "runner", p.runner.Name, "scaleSet", p.runner.ScaleSet, "server", p.server.Name)
 		}
 		if stale {
 			s.wake()

@@ -79,6 +79,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 
 	srv := newAgentServer(st, logger.With("component", "agents"))
 	sched := newScheduler(srv, cfg.Scheduling.Strategy)
+	sched.logger = logger.With("component", "scheduler")
 	resolver := &imageResolver{store: st, fetch: opts.fetch, notify: srv.notify, logger: logger.With("component", "images"), now: time.Now}
 	workers := map[string]*worker{}
 	owner, _ := os.Hostname()

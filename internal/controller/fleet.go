@@ -278,8 +278,10 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 		f.beforeApply()
 	}
 	var terminated map[string]bool
+	var ended []db.StopRunnerParams
 	err := f.store.Tx(ctx, func(q *db.Queries) error {
 		terminated = map[string]bool{}
+		ended = ended[:0]
 		rev, err := q.NextRevision(ctx)
 		if err != nil {
 			return err
@@ -305,8 +307,13 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 				reason = f.endReason(cur, c.state, c.exit)
 			}
 			if reason != "" {
-				if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: reason, Error: c.err, Now: now, Revision: rev, Name: name}); err != nil {
+				p := db.StopRunnerParams{EndReason: reason, Error: c.err, Now: now, Revision: rev, Name: name}
+				n, err := q.StopRunner(ctx, p)
+				if err != nil {
 					return err
+				}
+				if n > 0 {
+					ended = append(ended, p)
 				}
 			}
 			if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: name}); err != nil {
@@ -324,6 +331,9 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 	})
 	if err != nil {
 		return nil, err
+	}
+	for _, p := range ended {
+		f.logger.Info("a runner ended", "runner", p.Name, "reason", p.EndReason)
 	}
 	// JIT configs go as soon as their runner leaves starting.
 	for _, c := range changes {

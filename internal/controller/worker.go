@@ -478,6 +478,12 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	if err != nil {
 		return fmt.Errorf("failed to record job messages: %w", err)
 	}
+	for _, j := range msg.JobStartedMessages {
+		w.logger.Info("a job started", "runner", j.RunnerName, "repository", j.OwnerName+"/"+j.RepositoryName, "workflowRunID", j.WorkflowRunID, "job", j.JobDisplayName)
+	}
+	for _, j := range msg.JobCompletedMessages {
+		w.logger.Info("a job completed", "runner", j.RunnerName, "repository", j.OwnerName+"/"+j.RepositoryName, "workflowRunID", j.WorkflowRunID, "result", j.Result)
+	}
 	// Published only once the changes they go with are committed: a
 	// message that fails is redelivered, statistics and all.
 	if msg.Statistics != nil {
@@ -715,6 +721,7 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[str
 		if err := w.addPending(ctx, desired-exist); err != nil {
 			return nil, err
 		}
+		w.logger.Info("scaling up", "runners", exist, "desired", desired)
 		if w.wakeScheduler != nil {
 			w.wakeScheduler()
 		}
@@ -736,6 +743,9 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[str
 		}); err != nil {
 			return nil, err
 		}
+		if cancelled > 0 {
+			w.logger.Info("scaling down: cancelled pending runners", "cancelled", cancelled, "desired", desired)
+		}
 		excess -= cancelled
 		if excess <= 0 || w.cfg.IdleTimeout == nil || *w.cfg.IdleTimeout <= 0 {
 			return nil, nil
@@ -751,6 +761,9 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[str
 			if rn.IdleAt != nil && w.now().Sub(time.UnixMilli(*rn.IdleAt)) >= timeout {
 				out = append(out, rn)
 			}
+		}
+		if len(out) > 0 {
+			w.logger.Info("scaling down: stopping idle runners", "runners", len(out), "desired", desired)
 		}
 		return out, nil
 	}
@@ -889,6 +902,7 @@ func (w *worker) registerOne(ctx, gh context.Context, rn db.Runner, scaleSetID i
 		w.jit.drop(rn.Name)
 		return nil
 	}
+	w.logger.Info("registered a runner", "runner", rn.Name, "server", rn.ServerName, "githubRunnerID", jit.Runner.ID)
 	w.changed(rn.ServerID)
 	return nil
 }
