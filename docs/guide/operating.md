@@ -151,12 +151,53 @@ each server you deleted after the backup was taken, or `--keep-servers` if
 there were none.
 
 The CA comes back with the database, so agents keep trusting the controller
-and keep their identities, even on a new machine. They notice the restore and
-reconnect on their own. A restore costs what happened after the backup:
+and keep their identities. They notice the restore and reconnect on their
+own. A restore costs what happened after the backup:
 runners created since then are stopped, busy ones too, and servers that
 joined since then must join again.
 [Backups, restores, and losing the database](/design/05-storage#backups-restores-and-losing-the-database)
 has the details.
+
+### On a new machine
+
+To move the controller to a new machine, or replace a lost one, restore
+**before** its first start. A started controller creates a new, empty
+database, and restoring over a readable database deletes every server the
+backup has but it lacks: all of them.
+
+1. Install without starting, with the same `--controller` URL the agents
+   use, and point that address at the new machine:
+
+   ```sh
+   sudo host/install.sh controller --binary ./bin/fc-scaleset \
+     --controller https://ctl.example.com:8443 --no-start
+   ```
+
+2. Copy back `controller.yaml`, and the credential files it names, owned
+   by `fc-scaleset` with mode 0600.
+3. Put the backup where `fc-scaleset` can read it, and restore. With no
+   current database to compare with, restore needs to be told about servers
+   deleted since the backup: `--keep-servers` if there are none, or
+   `--delete-server <name>` for each one. Without either, it lists the
+   backup's servers and stops.
+
+   ```sh
+   sudo install -m 0600 -o fc-scaleset -g fc-scaleset ./backup.db \
+     /var/lib/fc-scaleset-controller/backups/restore.db
+   sudo -u fc-scaleset fc-scaleset controller restore \
+     --keep-servers /var/lib/fc-scaleset-controller/backups/restore.db
+   ```
+
+4. Start it, and check that the agents reconnect:
+
+   ```sh
+   sudo systemctl enable --now fc-scaleset-controller fc-scaleset-backup.timer
+   sudo fc-scaleset ctl servers
+   ```
+
+If the controller has already started there, stop it and move its
+`state.db`, `state.db-wal` and `state.db-shm` out of
+`/var/lib/fc-scaleset-controller` before restoring.
 
 ## Agent identity
 

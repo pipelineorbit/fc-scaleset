@@ -21,19 +21,21 @@ one-server install becomes a controller and an agent on the same machine.
    ```sh
    (cd web && npm ci && npm run build)
    CGO_ENABLED=0 go build -trimpath -tags ui -o bin/fc-scaleset .
-   sudo host/install.sh one-server --binary ./bin/fc-scaleset
+   sudo host/install.sh one-server --binary ./bin/fc-scaleset --no-start
    ```
 
-   It installs and starts the
-   controller and an agent, joined over `https://127.0.0.1:8443`
+   It installs the controller and an agent without starting them
    ([Controller](02-controller.md#installing-and-upgrading)). The agent uses
    `/var/lib/fc-scaleset`; do not discard its new persistent identity when
-   cleaning up old images or journals. Use `--no-start` to stage configuration
-   first, then run the installer again without it: that starts the controller,
-   makes the agent's join-token file and starts the agent.
-3. Write the scale set into `/etc/fc-scaleset/controller.yaml` from the old env
-   file (table below), and reload the controller. An image pinned by digest
-   in the env file has to be a build that meets the runner contract: older
+   cleaning up old images or journals.
+3. Write the scale set into `/etc/fc-scaleset/controller.yaml` and the
+   server's settings into `/etc/fc-scaleset/agent.yaml` from the old env
+   file (table below), then run the installer again without `--no-start`:
+   that starts the controller, makes the agent's join-token file and starts
+   the agent, joined over `https://127.0.0.1:8443`. Agent settings must be in
+   place first: a controller reload doesn't apply them, and the agent's
+   identity stays in the state directory it joined with. An image pinned by
+   digest in the env file has to be a build that meets the runner contract: older
    builds of fc-runner-images lack the declared sizes and the listening line,
    so the controller won't roll them out
    ([Runner images](09-runner-images.md#how-fc-scaleset-checks-an-image)).

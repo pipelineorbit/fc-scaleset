@@ -194,15 +194,29 @@ set. To move to the controller and agent:
    `/var/lib/fc-scaleset/runners` is a runner to remove in GitHub's
    settings. The controller doesn't read that old journal, so keep the files
    until you've cleaned up.
-2. Install with `install.sh one-server`, or a controller and agents.
+2. Install without starting anything, so the agent never runs with
+   settings you haven't moved yet:
+
+   ```sh
+   sudo host/install.sh one-server --binary ./bin/fc-scaleset --no-start
+   ```
+
 3. Move each old env file's settings into `controller.yaml` and
    `agent.yaml`, using the
    [migration table](/design/11-migration-and-plan#migrating-from-the-single-service),
-   and reload the controller. An image pinned by digest must be a build that
-   meets the [runner contract](./images); older fc-runner-images builds
+   and put the credential files in place. Agent settings such as the state
+   directory, subnet and DNS servers must be in `agent.yaml` now: a controller
+   reload doesn't apply them, and the agent's identity stays in the state
+   directory it first joined with. An image pinned by digest must be a build
+   that meets the [runner contract](./images); older fc-runner-images builds
    don't.
-4. The controller finds each existing scale set on GitHub by name and runner
-   group and reuses it.
+4. Run the installer again without `--no-start`. It starts the controller,
+   writes a join token where `agent.yaml` says, and starts the agent.
+5. The controller finds each existing scale set on GitHub by name and runner
+   group and reuses it. Check with `sudo fc-scaleset ctl status`.
+
+For a separate controller and agents, follow the same order with
+`install.sh controller` and `install.sh agent`, both with `--no-start`.
 
 Several old services on one server become one agent and several
 `scaleSets` entries. The old state directories, tap prefixes, subnets and
