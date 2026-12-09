@@ -210,6 +210,10 @@ func syncScaleSets(ctx context.Context, st *store.Store, scaleSets []ScaleSetCon
 		for _, c := range counts {
 			active[c.ScaleSet] += c.Runners
 		}
+		pending, err := q.PendingRunners(ctx)
+		if err != nil {
+			return err
+		}
 		stored := map[string]db.ScaleSet{}
 		for _, row := range rows {
 			stored[row.Name] = row
@@ -237,6 +241,21 @@ func syncScaleSets(ctx context.Context, st *store.Store, scaleSets []ScaleSetCon
 			if err := q.UpsertScaleSet(ctx, db.UpsertScaleSetParams{Name: ss.Name, Config: string(raw), Now: now}); err != nil {
 				return err
 			}
+			// A new shape is for new runners. Pending ones haven't started,
+			// and one of a shape no server prepares its image for would
+			// never be placed: they make way for runners of the new shape.
+			for _, rn := range pending {
+				if rn.ScaleSet != ss.Name || sameShape(rn, ss) {
+					continue
+				}
+				rev, err := q.NextRevision(ctx)
+				if err != nil {
+					return err
+				}
+				if _, err := q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endReconfigured, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+					return err
+				}
+			}
 		}
 		for _, row := range rows {
 			if configured[row.Name] || row.RemovedAt != nil {
@@ -260,6 +279,13 @@ func syncScaleSets(ctx context.Context, st *store.Store, scaleSets []ScaleSetCon
 
 // drainAdvice is how to empty a scale set: maxRunners can't be 0.
 const drainAdvice = "start it with the previous configuration, stop sending it jobs, set minRunners to 0 and idleTimeout above 0, and wait for its runners to finish"
+
+// sameShape reports whether a pending runner is what the scale set would
+// make now.
+func sameShape(rn db.Runner, ss ScaleSetConfig) bool {
+	return rn.Image == ss.Image && rn.VCPUs == int64(ss.VCPUs) && rn.MemoryMiB == int64(ss.MemoryMiB) &&
+		rn.DiskGiB == int64(ss.DiskGiB) && rn.BootArgs == ss.BootArgs
+}
 
 // identityChanges lists what changed of a scale set's identity on GitHub,
 // which its runners' registrations belong to.

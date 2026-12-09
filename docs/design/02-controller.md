@@ -146,7 +146,7 @@ What a reload changes:
 | Scale set added | Its worker starts. |
 | Scale set removed | Its worker drains it: it stops listening, cancels pending runners, removes idle ones (through GitHub first, as always) and lets busy ones finish. Its row stays until it's drained, which means no runner with a microVM or a known registration is left, and its name can't be reused until then. The scale set stays on GitHub until `ctl scaleset delete`. |
 | `minRunners`, `maxRunners`, `idleTimeout`, `maxRunnerLifetime` | At once. `maxRunners` also goes to the listener (`SetMaxRunners`). |
-| `image`, `vcpus`, `memoryMiB`, `diskGiB`, `bootArgs`, `serverLabels` | For new runners. Running ones finish as they are. |
+| `image`, `vcpus`, `memoryMiB`, `diskGiB`, `bootArgs`, `serverLabels` | For new runners. Running ones finish as they are. Pending ones of another shape are cancelled (`reconfigured`) and made again, since none has started, and no server may prepare the image at their old disk size. |
 | `labels` | GitHub keeps the labels a scale set was created with. As today, a warning lists both sets; delete and recreate the scale set to change them. |
 | `url`, `github`, `runnerGroup`, `scaleSetName` | Rejected while the scale set has runners, because cleaning them up needs the old identity. Remove it, wait for it to drain (`ctl scalesets` shows when), then add it back, or add the new one under another name. |
 | A `github` entry removed | Rejected while a scale set, a draining one included, still uses it. `ctl scaleset forget` is the way out when the credentials no longer work anyway. |
@@ -325,7 +325,8 @@ Rules:
   `boot-timeout`, `refused` (the agent couldn't take it),
   `registration-failed`, `lost` (server lost), `agent-restarted`,
   `interrupted` (the controller restarted mid-way), `removed` (scale set left
-  the config), `stopped` (operator).
+  the config), `reconfigured` (a pending runner of a shape the configuration
+  no longer has), `stopped` (operator).
 
 ### Failures and breakers
 

@@ -54,6 +54,7 @@ const (
 	endBootTimeout        = "boot-timeout"
 	endRegistrationFailed = "registration-failed"
 	endLifetime           = "lifetime"
+	endReconfigured       = "reconfigured"
 )
 
 // worker runs one scale set: its listener, which records GitHub's job

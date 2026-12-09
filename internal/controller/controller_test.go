@@ -295,9 +295,10 @@ func TestAgentRequestsAreAnsweredInTime(t *testing.T) {
 func TestScaleSetsWithRunnersKeepTheirIdentity(t *testing.T) {
 	ctx := context.Background()
 	st := openStore(t)
-	a := ScaleSetConfig{Name: "a", URL: "https://github.com/one", GitHub: "main", Labels: []string{"x"}}
-	b := ScaleSetConfig{Name: "b", URL: "https://github.com/one", GitHub: "main"}
-	c := ScaleSetConfig{Name: "c", URL: "https://github.com/one", GitHub: "main"}
+	shape := RunnerShape{VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20}
+	a := ScaleSetConfig{Name: "a", URL: "https://github.com/one", GitHub: "main", Labels: []string{"x"}, RunnerShape: shape}
+	b := ScaleSetConfig{Name: "b", URL: "https://github.com/one", GitHub: "main", RunnerShape: shape}
+	c := ScaleSetConfig{Name: "c", URL: "https://github.com/one", GitHub: "main", RunnerShape: shape}
 	require.NoError(t, syncScaleSets(ctx, st, []ScaleSetConfig{a, b, c}))
 	require.NoError(t, st.Tx(ctx, func(q *db.Queries) error {
 		for _, ss := range []string{"a", "b"} {
@@ -342,7 +343,38 @@ func TestScaleSetsWithRunnersKeepTheirIdentity(t *testing.T) {
 	changed.Labels, changed.MaxRunners, changed.RunnerGroup = []string{"y"}, 5, scaleset.DefaultRunnerGroup
 	require.NoError(t, syncScaleSets(ctx, st, []ScaleSetConfig{changed, b}))
 	require.Equal(t, 5, config("a").MaxRunners)
+	rn, err := st.Read.GetRunner(ctx, "r-a")
+	require.NoError(t, err)
+	require.Equal(t, "pending", rn.Phase)
 	row, err := st.Read.GetScaleSet(ctx, "c")
 	require.NoError(t, err)
 	require.NotNil(t, row.RemovedAt)
+}
+
+func TestPendingRunnersTakeANewShape(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	ss := ScaleSetConfig{Name: "a", URL: "https://github.com/one", GitHub: "main",
+		RunnerShape: RunnerShape{Image: "img", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20}}
+	require.NoError(t, syncScaleSets(ctx, st, []ScaleSetConfig{ss}))
+	require.NoError(t, st.Tx(ctx, func(q *db.Queries) error {
+		return q.InsertRunner(ctx, db.InsertRunnerParams{Name: "r", ScaleSet: "a", Image: "img", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1})
+	}))
+	phase := func() (string, string) {
+		rn, err := st.Read.GetRunner(ctx, "r")
+		require.NoError(t, err)
+		return rn.Phase, rn.EndReason
+	}
+
+	// The same shape, and other changes, leave it be.
+	ss.MaxRunners = 3
+	require.NoError(t, syncScaleSets(ctx, st, []ScaleSetConfig{ss}))
+	p, _ := phase()
+	require.Equal(t, "pending", p)
+
+	ss.DiskGiB = 30
+	require.NoError(t, syncScaleSets(ctx, st, []ScaleSetConfig{ss}))
+	p, reason := phase()
+	require.Equal(t, "terminated", p)
+	require.Equal(t, endReconfigured, reason)
 }

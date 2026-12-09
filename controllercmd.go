@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -128,11 +129,23 @@ func ctlJoinToken(ctx context.Context, c CtlConfig) error {
 	if err != nil {
 		return err
 	}
-	if c.JSON {
-		return json.NewEncoder(os.Stdout).Encode(tok)
+	return printJoinToken(os.Stdout, os.Stderr, tok, c.JSON)
+}
+
+// printJoinToken shows a new token, the only time it can be shown, and
+// fails if it couldn't be, so a pipe that broke doesn't pass for a token
+// delivered.
+func printJoinToken(out, note io.Writer, tok controller.JoinTokenResponse, asJSON bool) error {
+	var err error
+	if asJSON {
+		err = json.NewEncoder(out).Encode(tok)
+	} else {
+		fmt.Fprintf(note, "Join token %s, valid until %s. Put it in the agent's joinToken file; it isn't shown again.\n", tok.ID, tok.ExpiresAt.Format(time.RFC3339))
+		_, err = fmt.Fprintln(out, tok.Token)
 	}
-	fmt.Fprintf(os.Stderr, "Join token %s, valid until %s. Put it in the agent's joinToken file; it isn't shown again.\n", tok.ID, tok.ExpiresAt.Format(time.RFC3339))
-	fmt.Println(tok.Token)
+	if err != nil {
+		return fmt.Errorf("join token %s was made but couldn't be shown, so make another (it expires at %s): %w", tok.ID, tok.ExpiresAt.Format(time.RFC3339), err)
+	}
 	return nil
 }
 
