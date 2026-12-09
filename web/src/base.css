@@ -8,7 +8,7 @@
   --muted: #4f4f59;
   --subtle: #6b6b76;
   --accent: #c2410c;
-  --accent-strong: #f26522;
+  --accent-strong: #e4570f;
   --accent-bg: #fff0e5;
   --accent-gradient: linear-gradient(135deg, #ffad42 0%, #f6602d 55%, #e23f6f 100%);
   --glow: #f2652214;
@@ -21,7 +21,7 @@
   --bad: #b42323;
   --bad-bg: #fdeaea;
   --chart-teal: #0f9488;
-  --chart-gold: #c78a00;
+  --chart-gold: #a16207;
   --chart-violet: #7c3aed;
   --chart-pink: #d63384;
   --chart-sky: #0284c7;
@@ -125,7 +125,7 @@ button, input, select {
 }
 button { transition: border-color .15s, background-color .15s, box-shadow .15s; }
 button:hover:not(:disabled) { border-color: var(--subtle); background: var(--soft); }
-input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--glow); outline: none; }
+input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--glow); }
 button:disabled { cursor: not-allowed; opacity: .65; }
 button svg { vertical-align: middle; }
 input::placeholder { color: var(--subtle); opacity: 1; }
