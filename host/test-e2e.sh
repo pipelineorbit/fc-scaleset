@@ -115,21 +115,23 @@ serverListed() {
 
 run() {
   : "${E2E_REPO:?}" "${SCALE_SET:?}" "${GH_TOKEN:?}"
-  local title="fc-e2e on $SCALE_SET" id="" status conclusion
+  local id="" status conclusion
+  # From the dispatch on, whatever ends this early, a failure or the job
+  # being cancelled, cancels the run, so it doesn't wait for a runner
+  # that's gone.
+  unfinished=1
+  trap cancelRun EXIT
+  trap 'exit 1' INT TERM
   gh workflow run fc-e2e.yml -R "$E2E_REPO" -f runs-on="$SCALE_SET" >/dev/null
   local end=$((SECONDS + 120))
   while [[ -z $id ]]; do
     ((SECONDS < end)) || fail "the dispatched run didn't show up"
     sleep 5
-    id=$(gh run list -R "$E2E_REPO" -w fc-e2e.yml -e workflow_dispatch -L 30 --json databaseId,displayTitle \
-      --jq ".[] | select(.displayTitle == \"$title\") | .databaseId" | head -n 1)
+    # A failed lookup is tried again.
+    id=$(findRun) || true
   done
-  echo "Dispatched https://github.com/$E2E_REPO/actions/runs/$id"
-  # Whatever ends this early, a failure or the job being cancelled, the
-  # run mustn't wait on for a runner that's gone.
   dispatched=$id
-  trap cancelRun EXIT
-  trap 'exit 1' INT TERM
+  echo "Dispatched https://github.com/$E2E_REPO/actions/runs/$id"
 
   # Booting takes a minute or two; pulling the image the first time, longer.
   end=$((SECONDS + 20 * 60))
@@ -143,7 +145,7 @@ run() {
     fi
     sleep 10
   done
-  dispatched=""
+  unfinished=""
   [[ $conclusion == success ]] || fail "the run ended $conclusion"
 
   # It ran on one of this scale set's runners, in a microVM here.
@@ -156,13 +158,28 @@ run() {
   echo "The job ran on $runner and succeeded"
 }
 
-dispatched=""
+unfinished="" dispatched=""
 
-# cancelRun cancels the dispatched run if it didn't finish.
+# findRun prints the ID of the run dispatched at the scale set, which the
+# test repository's workflow names after its label.
+findRun() {
+  gh run list -R "$E2E_REPO" -w fc-e2e.yml -e workflow_dispatch -L 30 --json databaseId,displayTitle \
+    --jq ".[] | select(.displayTitle == \"fc-e2e on $SCALE_SET\") | .databaseId" | head -n 1
+}
+
+# cancelRun cancels the dispatched run if it didn't finish, finding it
+# first if it hadn't been found.
 cancelRun() {
-  if [[ -n $dispatched ]]; then
-    echo "Cancelling run $dispatched" >&2
-    gh run cancel "$dispatched" -R "$E2E_REPO" >/dev/null || true
+  [[ -n $unfinished ]] || return 0
+  local id=$dispatched try
+  for try in 1 2 3 4 5; do
+    [[ -z $id ]] || break
+    ((try == 1)) || sleep 3
+    id=$(findRun) || true
+  done
+  if [[ -n $id ]]; then
+    echo "Cancelling run $id" >&2
+    gh run cancel "$id" -R "$E2E_REPO" >/dev/null || true
   fi
 }
 
