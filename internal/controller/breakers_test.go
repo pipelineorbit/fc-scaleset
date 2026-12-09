@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -625,4 +626,45 @@ func TestAnAgentRestartFreesATrialItEnded(t *testing.T) {
 	require.Equal(t, "terminated", h.runner("fc-trial").Phase)
 	ok, tr, _ := brk.allows("linux", a.id, false)
 	require.True(t, ok && tr.server, "the next runner goes through")
+}
+
+func TestUndoingAnOpeningRestoresItsWait(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	b := &breaker{}
+	b.fail("a", now, now)
+	b.fail("b", now, now)
+	b.fail("c", now, now)
+	b.trial = "t"
+	b.fail("t", now, now)
+	require.Equal(t, 2*breakerFirstWait, b.wait)
+	b.succeed(now, now)
+
+	// On probation, a failure that turns out to be a short job.
+	b.fail("x", now, now)
+	require.Equal(t, 4*breakerFirstWait, b.wait)
+	b.takeBack("x", now)
+	require.Equal(t, 2*breakerFirstWait, b.wait)
+	b.fail("y", now, now)
+	require.Equal(t, 4*breakerFirstWait, b.wait, "not eight times: the undone opening doesn't count")
+}
+
+func TestATrialWhoseRegistrationFailsFreesItsBreaker(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	brk := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.now })
+	h.w.breakers = brk
+	a := h.join("fsn1-01")
+	for _, name := range []string{"x", "y", "z"} {
+		brk.ended(db.Runner{Name: name, ScaleSet: "linux", ServerID: &a.id, ServerName: a.name}, endBootFailed)
+	}
+	h.now = h.now.Add(breakerFirstWait)
+	h.registering(a, "fc-trial")
+	brk.placed("linux", a.id, "fc-trial")
+	h.gh.mu.Lock()
+	h.gh.jitErr = errors.New("GitHub is down")
+	h.gh.mu.Unlock()
+	h.live(1)
+	h.reconcile()
+	require.Equal(t, endRegistrationFailed, h.runner("fc-trial").EndReason)
+	ok, tr, _ := brk.allows("linux", a.id, false)
+	require.True(t, ok && tr.server, "the next runner goes through at once")
 }

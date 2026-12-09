@@ -239,14 +239,31 @@ func (w *worker) endAbandoned(ctx context.Context, runners []db.Runner) error {
 	if len(abandoned) == 0 {
 		return nil
 	}
-	return w.tx(ctx, func(q *db.Queries, rev int64, now int64) error {
+	if err := w.tx(ctx, func(q *db.Queries, rev int64, now int64) error {
 		for _, name := range abandoned {
 			if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endInterrupted, Now: now, Revision: rev, Name: name}); err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	for _, rn := range runners {
+		if slices.Contains(abandoned, rn.Name) {
+			w.registeringEnded(1, rn, endInterrupted)
+		}
+	}
+	return nil
+}
+
+// registeringEnded tells the breakers a registering runner ended, so a
+// trial it held is freed at once, not once its registration is cleaned
+// up, which can take ten minutes. These ends count against nothing.
+func (w *worker) registeringEnded(n int64, rn db.Runner, reason string) {
+	if n > 0 && w.breakers != nil {
+		w.breakers.ended(rn, reason)
+	}
 }
 
 // tx runs fn in a transaction that takes the next revision.
@@ -784,6 +801,7 @@ func (w *worker) giveUpLost(ctx context.Context, runners []db.Runner, removals *
 		}
 		for _, rn := range registering {
 			w.jit.drop(rn.Name)
+			w.registeringEnded(1, rn, endLost)
 		}
 	}
 	for _, rn := range stopping {
@@ -1061,12 +1079,19 @@ func (w *worker) registerOne(ctx, gh context.Context, rn db.Runner, scaleSetID i
 	}
 	if err != nil {
 		w.logger.Warn("failed to register a runner", "runner", rn.Name, "error", err)
-		return w.tx(ctx, func(q *db.Queries, rev, now int64) error {
-			_, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{
-				EndReason: endRegistrationFailed, Error: agentapi.Sanitize(err.Error(), agentapi.MaxErrorBytes), Now: now, Revision: rev, Name: rn.Name,
+		msg := agentapi.Sanitize(err.Error(), agentapi.MaxErrorBytes)
+		var n int64
+		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+			var err error
+			n, err = q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{
+				EndReason: endRegistrationFailed, Error: msg, Now: now, Revision: rev, Name: rn.Name,
 			})
 			return err
-		})
+		}); err != nil {
+			return err
+		}
+		w.registeringEnded(n, rn, endRegistrationFailed)
+		return nil
 	}
 
 	w.jit.put(rn.Name, jit.EncodedJITConfig, w.caCerts)

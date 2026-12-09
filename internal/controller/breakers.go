@@ -38,6 +38,9 @@ type breaker struct {
 	wait     time.Duration
 	openedBy []string
 	reopened bool
+	// waitBefore is the wait before it last opened, which undoing that
+	// opening restores.
+	waitBefore time.Duration
 	// trial is the runner let through, until it ends: every way a runner
 	// ends frees it, a failure by opening the breaker again.
 	trial string
@@ -50,6 +53,7 @@ type breaker struct {
 
 // trip opens the breaker, or opens it again with a longer wait.
 func (b *breaker) trip(now time.Time) {
+	b.waitBefore = b.wait
 	if b.open || now.Before(b.probation) {
 		b.wait = min(b.wait*2, breakerMaxWait)
 	} else {
@@ -151,7 +155,7 @@ func (b *breaker) takeBack(name string, now time.Time) bool {
 	// a row undone doesn't.
 	after := slices.Clone(b.openedBy[i+1:])
 	b.close(now, b.reopened)
-	b.fails = after
+	b.fails, b.wait = after, b.waitBefore
 	return true
 }
 
