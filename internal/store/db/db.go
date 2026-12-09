@@ -144,6 +144,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.insertSessionStmt, err = db.PrepareContext(ctx, insertSession); err != nil {
 		return nil, fmt.Errorf("error preparing query InsertSession: %w", err)
 	}
+	if q.listAllRunnersStmt, err = db.PrepareContext(ctx, listAllRunners); err != nil {
+		return nil, fmt.Errorf("error preparing query ListAllRunners: %w", err)
+	}
 	if q.listEventsStmt, err = db.PrepareContext(ctx, listEvents); err != nil {
 		return nil, fmt.Errorf("error preparing query ListEvents: %w", err)
 	}
@@ -490,6 +493,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing insertSessionStmt: %w", cerr)
 		}
 	}
+	if q.listAllRunnersStmt != nil {
+		if cerr := q.listAllRunnersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listAllRunnersStmt: %w", cerr)
+		}
+	}
 	if q.listEventsStmt != nil {
 		if cerr := q.listEventsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listEventsStmt: %w", cerr)
@@ -804,6 +812,7 @@ type Queries struct {
 	insertServerStmt              *sql.Stmt
 	insertServerSampleStmt        *sql.Stmt
 	insertSessionStmt             *sql.Stmt
+	listAllRunnersStmt            *sql.Stmt
 	listEventsStmt                *sql.Stmt
 	listJobsStmt                  *sql.Stmt
 	listJoinTokensStmt            *sql.Stmt
@@ -897,6 +906,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		insertServerStmt:              q.insertServerStmt,
 		insertServerSampleStmt:        q.insertServerSampleStmt,
 		insertSessionStmt:             q.insertSessionStmt,
+		listAllRunnersStmt:            q.listAllRunnersStmt,
 		listEventsStmt:                q.listEventsStmt,
 		listJobsStmt:                  q.listJobsStmt,
 		listJoinTokensStmt:            q.listJoinTokensStmt,

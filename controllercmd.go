@@ -43,6 +43,9 @@ type CtlConfig struct {
 	// runners left.
 	Wait    bool
 	Timeout time.Duration
+	// ScaleSet and Server filter ctl runners.
+	ScaleSet string
+	Server   string
 }
 
 func (c *CtlConfig) Validate() error { return nil }
@@ -167,7 +170,20 @@ func newCtlCommand(a actions) *cobra.Command {
 		}, nil),
 	}
 	servers.Flags().BoolVar(&cfg.JSON, "json", false, "Print JSON")
-	cmd.AddCommand(joinToken, servers, server)
+	simple := func(use, short string, run func(context.Context, CtlConfig) error) *cobra.Command {
+		c := &cobra.Command{
+			Use: use, Short: short, Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true,
+			RunE: commandRunner(&cfg, func(ctx context.Context) error { return run(ctx, cfg) }, nil),
+		}
+		c.Flags().BoolVar(&cfg.JSON, "json", false, "Print JSON")
+		return c
+	}
+	status := simple("status", "Show servers, scale sets, open breakers and recent problems", a.ctlStatus)
+	scaleSets := simple("scalesets", "List the scale sets, with their runners by phase", a.ctlScaleSets)
+	runners := simple("runners", "List the runners that aren't terminated", a.ctlRunners)
+	runners.Flags().StringVar(&cfg.ScaleSet, "scale-set", "", "Only this scale set's")
+	runners.Flags().StringVar(&cfg.Server, "server", "", "Only this server's")
+	cmd.AddCommand(joinToken, servers, server, status, scaleSets, runners)
 	return cmd
 }
 
@@ -322,4 +338,166 @@ func labelsText(labels map[string]string) string {
 	}
 	slices.Sort(parts)
 	return strings.Join(parts, ",")
+}
+
+// phasesText is a scale set's runners by phase, in lifecycle order.
+func phasesText(phases map[string]int64) string {
+	var parts []string
+	for _, p := range []string{"pending", "registering", "starting", "idle", "busy", "stopping"} {
+		if n := phases[p]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, p))
+		}
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// scaleSetState is a scale set's state in a word or two.
+func scaleSetState(s controller.ScaleSetInfo) string {
+	var parts []string
+	switch {
+	case s.Removed:
+		parts = append(parts, "removed, draining")
+	case s.Paused:
+		parts = append(parts, "paused")
+	case s.Listening:
+		parts = append(parts, "listening")
+	default:
+		parts = append(parts, "not listening")
+	}
+	if len(s.BreakersOpenOn) > 0 {
+		parts = append(parts, "breakers open on "+strings.Join(s.BreakersOpenOn, ","))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func shortDigest(d string) string {
+	if _, hex, ok := strings.Cut(d, ":"); ok && len(hex) > 12 {
+		return hex[:12]
+	}
+	return d
+}
+
+func ctlScaleSets(ctx context.Context, c CtlConfig) error {
+	sets, err := controller.NewAdminClient(c.AdminSocket).ScaleSets(ctx)
+	if err != nil {
+		return err
+	}
+	if c.JSON {
+		return json.NewEncoder(os.Stdout).Encode(sets)
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tJOBS\tDESIRED\tMAX\tRUNNERS\tIMAGE\tSTATE")
+	for _, s := range sets {
+		fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%s\t%s\t%s\n", s.Name, s.AssignedJobs, s.Desired, s.MaxRunners, phasesText(s.Phases), shortDigest(s.ImageDigest), scaleSetState(s))
+	}
+	return w.Flush()
+}
+
+func ctlRunners(ctx context.Context, c CtlConfig) error {
+	runners, err := controller.NewAdminClient(c.AdminSocket).Runners(ctx, c.ScaleSet, c.Server)
+	if err != nil {
+		return err
+	}
+	if c.JSON {
+		return json.NewEncoder(os.Stdout).Encode(runners)
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tSCALE SET\tSERVER\tPHASE\tAGE")
+	for _, r := range runners {
+		phase := r.Phase
+		if r.EndReason != "" {
+			phase += " (" + r.EndReason + ")"
+		}
+		server := r.Server
+		if server == "" {
+			server = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.Name, r.ScaleSet, server, phase, time.Since(r.CreatedAt).Round(time.Second))
+	}
+	return w.Flush()
+}
+
+// statusEvents is how many recent events ctl status reads for problems.
+const statusEvents = 200
+
+// ctlStatus shows health, servers, scale sets and problems on one screen.
+func ctlStatus(ctx context.Context, c CtlConfig) error {
+	admin := controller.NewAdminClient(c.AdminSocket)
+	servers, err := admin.Servers(ctx)
+	if err != nil {
+		return err
+	}
+	sets, err := admin.ScaleSets(ctx)
+	if err != nil {
+		return err
+	}
+	breakers, err := admin.Breakers(ctx)
+	if err != nil {
+		return err
+	}
+	events, err := admin.Events(ctx, statusEvents)
+	if err != nil {
+		return err
+	}
+	var problems []controller.EventInfo
+	for _, e := range events {
+		if e.Severity != "info" && time.Since(e.At) < 24*time.Hour && len(problems) < 10 {
+			problems = append(problems, e)
+		}
+	}
+	if c.JSON {
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			Servers  []controller.ServerInfo   `json:"servers"`
+			ScaleSet []controller.ScaleSetInfo `json:"scaleSets"`
+			Breakers []controller.BreakerInfo  `json:"breakers"`
+			Problems []controller.EventInfo    `json:"problems"`
+		}{servers, sets, breakers, problems})
+	}
+	health := map[string]int{}
+	var out []string
+	for _, s := range servers {
+		health[s.Health]++
+		switch {
+		case s.Draining:
+			out = append(out, s.Name+" draining")
+		case s.Cordoned:
+			out = append(out, s.Name+" cordoned")
+		}
+	}
+	line := fmt.Sprintf("Servers: %d (%d ready, %d not ready, %d lost)", len(servers), health["ready"], health["not ready"], health["lost"])
+	if len(out) > 0 {
+		line += "; " + strings.Join(out, ", ")
+	}
+	fmt.Println(line)
+	fmt.Println()
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "SCALE SET\tJOBS\tDESIRED\tRUNNERS\tSTATE")
+	for _, s := range sets {
+		fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", s.Name, s.AssignedJobs, s.Desired, phasesText(s.Phases), scaleSetState(s))
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if len(breakers) > 0 {
+		fmt.Println()
+		fmt.Println("Open breakers:")
+		for _, b := range breakers {
+			on := "server " + b.Server
+			if b.ScaleSet != "" {
+				on = "scale set " + b.ScaleSet + " on " + b.Server
+			}
+			fmt.Printf("  %s: last failure %s, retries at %s\n", on, b.LastFailure, b.RetryAt.UTC().Format(time.RFC3339))
+		}
+	}
+	if len(problems) > 0 {
+		fmt.Println()
+		fmt.Println("Problems in the last 24 hours:")
+		for _, e := range problems {
+			fmt.Printf("  %s %s %s: %s\n", e.At.UTC().Format(time.RFC3339), e.Object, e.Kind, e.Message)
+		}
+	}
+	return nil
 }

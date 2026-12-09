@@ -56,6 +56,9 @@ type actions struct {
 	ctlJoinTokens      func(context.Context, CtlConfig) error
 	ctlJoinTokenDelete func(context.Context, CtlConfig) error
 	ctlServer          func(context.Context, CtlConfig) error
+	ctlStatus          func(context.Context, CtlConfig) error
+	ctlScaleSets       func(context.Context, CtlConfig) error
+	ctlRunners         func(context.Context, CtlConfig) error
 }
 
 func defaultActions() actions {
@@ -63,6 +66,7 @@ func defaultActions() actions {
 		run: run, delete: deleteScaleSet, pull: pullImage, push: pushImage, smoke: smoke, agent: runAgent, agentNetwork: agentNetwork,
 		controller: runController, ctlJoinToken: ctlJoinToken, ctlServers: ctlServers,
 		ctlJoinTokens: ctlJoinTokens, ctlJoinTokenDelete: ctlJoinTokenDelete, ctlServer: ctlServer,
+		ctlStatus: ctlStatus, ctlScaleSets: ctlScaleSets, ctlRunners: ctlRunners,
 	}
 }
 

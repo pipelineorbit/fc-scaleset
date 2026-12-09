@@ -3,6 +3,7 @@ package controller
 import (
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -500,4 +501,35 @@ func (bs *breakers) freeTrial(name string) {
 			b.trial = ""
 		}
 	}
+}
+
+// openBreaker is an open breaker, as ctl and the UI show it.
+type openBreaker struct {
+	// ScaleSet is empty for a server's own breaker.
+	ScaleSet    string
+	ServerID    string
+	Since       time.Time
+	Wait        time.Duration
+	LastFailure string
+}
+
+// list is every open breaker.
+func (bs *breakers) list() []openBreaker {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	var out []openBreaker
+	for id, b := range bs.servers {
+		if b.open {
+			out = append(out, openBreaker{ServerID: id, Since: b.openedAt, Wait: b.wait, LastFailure: b.last})
+		}
+	}
+	for k, b := range bs.sets {
+		if b.open {
+			out = append(out, openBreaker{ScaleSet: k.scaleSet, ServerID: k.serverID, Since: b.openedAt, Wait: b.wait, LastFailure: b.last})
+		}
+	}
+	slices.SortFunc(out, func(a, b openBreaker) int {
+		return strings.Compare(a.ScaleSet+"/"+a.ServerID, b.ScaleSet+"/"+b.ServerID)
+	})
+	return out
 }

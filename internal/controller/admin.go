@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -196,6 +198,8 @@ type adminDeps struct {
 	// workers act on it soon.
 	health  func(serverID string) string
 	changed func()
+	// breakers, if set, are the open breakers.
+	breakers func() []openBreaker
 }
 
 // adminHandler answers ctl.
@@ -336,11 +340,172 @@ func adminHandler(d adminDeps) http.Handler {
 		}
 		out := make([]RunnerInfo, 0, len(runners))
 		for _, rn := range runners {
-			out = append(out, RunnerInfo{Name: rn.Name, ScaleSet: rn.ScaleSet, Phase: rn.Phase})
+			out = append(out, runnerInfo(rn))
+		}
+		writeJSON(w, out)
+	})
+	mux.HandleFunc("GET /scalesets", func(w http.ResponseWriter, r *http.Request) {
+		rows, err := st.Read.ListScaleSets(r.Context())
+		if err != nil {
+			http.Error(w, "failed to list scale sets", http.StatusServiceUnavailable)
+			return
+		}
+		names, err := serverNames(r.Context(), st)
+		if err != nil {
+			http.Error(w, "failed to list servers", http.StatusServiceUnavailable)
+			return
+		}
+		var open []openBreaker
+		if d.breakers != nil {
+			open = d.breakers()
+		}
+		out := make([]ScaleSetInfo, 0, len(rows))
+		for _, row := range rows {
+			var status workerStatus
+			_ = json.Unmarshal([]byte(row.Status), &status)
+			var cfg ScaleSetConfig
+			_ = json.Unmarshal([]byte(row.Config), &cfg)
+			info := ScaleSetInfo{
+				Name: row.Name, Listening: status.Listening, Desired: status.Desired, AssignedJobs: status.Assigned,
+				MaxRunners: cfg.MaxRunners, Phases: status.Phases, ImageDigest: row.ImageDigest, Paused: row.Paused != 0,
+				Removed: row.RemovedAt != nil, LastError: status.LastError, ListenerError: status.Listener, LabelsOnGitHub: status.LabelsOnGitHub,
+			}
+			for _, b := range open {
+				if b.ScaleSet == row.Name {
+					info.BreakersOpenOn = append(info.BreakersOpenOn, names[b.ServerID])
+				}
+			}
+			out = append(out, info)
+		}
+		writeJSON(w, out)
+	})
+	mux.HandleFunc("GET /runners", func(w http.ResponseWriter, r *http.Request) {
+		scaleSet, serverName := r.URL.Query().Get("scaleSet"), r.URL.Query().Get("server")
+		var runners []db.Runner
+		var err error
+		switch {
+		case serverName != "":
+			var server db.Server
+			server, err = st.Read.GetServerByName(r.Context(), serverName)
+			if errors.Is(err, sql.ErrNoRows) {
+				http.Error(w, fmt.Sprintf("no server %s", serverName), http.StatusNotFound)
+				return
+			}
+			if err == nil {
+				runners, err = st.Read.ListServerRunners(r.Context(), &server.ID)
+			}
+		case scaleSet != "":
+			runners, err = st.Read.ListRunners(r.Context(), scaleSet)
+		default:
+			runners, err = st.Read.ListAllRunners(r.Context())
+		}
+		if err != nil {
+			http.Error(w, "failed to list runners", http.StatusServiceUnavailable)
+			return
+		}
+		out := make([]RunnerInfo, 0, len(runners))
+		for _, rn := range runners {
+			if scaleSet != "" && rn.ScaleSet != scaleSet {
+				continue
+			}
+			out = append(out, runnerInfo(rn))
+		}
+		writeJSON(w, out)
+	})
+	mux.HandleFunc("GET /breakers", func(w http.ResponseWriter, r *http.Request) {
+		names, err := serverNames(r.Context(), st)
+		if err != nil {
+			http.Error(w, "failed to list servers", http.StatusServiceUnavailable)
+			return
+		}
+		out := []BreakerInfo{}
+		if d.breakers != nil {
+			for _, b := range d.breakers() {
+				out = append(out, BreakerInfo{
+					ScaleSet: b.ScaleSet, Server: names[b.ServerID], Since: b.Since,
+					RetryAt: b.Since.Add(b.Wait), LastFailure: b.LastFailure,
+				})
+			}
+		}
+		writeJSON(w, out)
+	})
+	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
+		limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+		if err != nil || limit < 1 || limit > 1000 {
+			limit = 20
+		}
+		events, err := st.Read.ListEvents(r.Context(), db.ListEventsParams{
+			Before: strings.Repeat("Z", 26), Object: r.URL.Query().Get("object"), PageSize: int64(limit),
+		})
+		if err != nil {
+			http.Error(w, "failed to list events", http.StatusServiceUnavailable)
+			return
+		}
+		out := make([]EventInfo, 0, len(events))
+		for _, e := range events {
+			out = append(out, EventInfo{
+				At: time.UnixMilli(e.At), Severity: e.Severity, Kind: e.Kind, Object: e.Object, Reason: e.Reason, Message: e.Message,
+			})
 		}
 		writeJSON(w, out)
 	})
 	return mux
+}
+
+// serverNames maps servers' IDs to their names.
+func serverNames(ctx context.Context, st *store.Store) (map[string]string, error) {
+	servers, err := st.Read.ListServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(servers))
+	for _, s := range servers {
+		names[s.ID] = s.Name
+	}
+	return names, nil
+}
+
+func runnerInfo(rn db.Runner) RunnerInfo {
+	return RunnerInfo{
+		Name: rn.Name, ScaleSet: rn.ScaleSet, Phase: rn.Phase, Server: rn.ServerName, Image: rn.Image,
+		CreatedAt: time.UnixMilli(rn.CreatedAt), Stopping: rn.Desired == "stopped", EndReason: rn.EndReason,
+	}
+}
+
+// ScaleSetInfo is a scale set as ctl lists it.
+type ScaleSetInfo struct {
+	Name           string           `json:"name"`
+	Listening      bool             `json:"listening"`
+	Desired        int              `json:"desired"`
+	AssignedJobs   int              `json:"assignedJobs"`
+	MaxRunners     int              `json:"maxRunners"`
+	Phases         map[string]int64 `json:"phases"`
+	ImageDigest    string           `json:"imageDigest"`
+	Paused         bool             `json:"paused"`
+	Removed        bool             `json:"removed"`
+	BreakersOpenOn []string         `json:"breakersOpenOn,omitempty"`
+	LastError      string           `json:"lastError,omitempty"`
+	ListenerError  string           `json:"listenerError,omitempty"`
+	LabelsOnGitHub []string         `json:"labelsOnGitHub,omitempty"`
+}
+
+// BreakerInfo is an open breaker: on a server, or on a scale set on it.
+type BreakerInfo struct {
+	ScaleSet    string    `json:"scaleSet,omitempty"`
+	Server      string    `json:"server"`
+	Since       time.Time `json:"since"`
+	RetryAt     time.Time `json:"retryAt"`
+	LastFailure string    `json:"lastFailure"`
+}
+
+// EventInfo is an event from the controller's history.
+type EventInfo struct {
+	At       time.Time `json:"at"`
+	Severity string    `json:"severity"`
+	Kind     string    `json:"kind"`
+	Object   string    `json:"object"`
+	Reason   string    `json:"reason,omitempty"`
+	Message  string    `json:"message"`
 }
 
 // JoinTokenInfo is a join token as ctl lists it: never its secret, which
@@ -356,9 +521,16 @@ type JoinTokenInfo struct {
 
 // RunnerInfo is a runner as ctl lists it.
 type RunnerInfo struct {
-	Name     string `json:"name"`
-	ScaleSet string `json:"scaleSet"`
-	Phase    string `json:"phase"`
+	Name      string    `json:"name"`
+	ScaleSet  string    `json:"scaleSet"`
+	Phase     string    `json:"phase"`
+	Server    string    `json:"server,omitempty"`
+	Image     string    `json:"image,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	// Stopping says its agent is told to stop it; EndReason, once it's
+	// ending, why.
+	Stopping  bool   `json:"stopping,omitempty"`
+	EndReason string `json:"endReason,omitempty"`
 }
 
 // AdminClient talks to a running controller over its admin socket.
@@ -455,5 +627,41 @@ func (c *AdminClient) ServerAction(ctx context.Context, name, action string) err
 func (c *AdminClient) ServerRunners(ctx context.Context, name string) ([]RunnerInfo, error) {
 	var out []RunnerInfo
 	err := c.do(ctx, http.MethodGet, "/servers/"+url.PathEscape(name)+"/runners", nil, &out)
+	return out, err
+}
+
+// ScaleSets lists the scale sets, removed ones still draining included.
+func (c *AdminClient) ScaleSets(ctx context.Context) ([]ScaleSetInfo, error) {
+	var out []ScaleSetInfo
+	err := c.do(ctx, http.MethodGet, "/scalesets", nil, &out)
+	return out, err
+}
+
+// Runners lists the runners that aren't terminated, of a scale set or on a
+// server if given.
+func (c *AdminClient) Runners(ctx context.Context, scaleSet, server string) ([]RunnerInfo, error) {
+	q := url.Values{}
+	if scaleSet != "" {
+		q.Set("scaleSet", scaleSet)
+	}
+	if server != "" {
+		q.Set("server", server)
+	}
+	var out []RunnerInfo
+	err := c.do(ctx, http.MethodGet, "/runners?"+q.Encode(), nil, &out)
+	return out, err
+}
+
+// Breakers lists the open breakers.
+func (c *AdminClient) Breakers(ctx context.Context) ([]BreakerInfo, error) {
+	var out []BreakerInfo
+	err := c.do(ctx, http.MethodGet, "/breakers", nil, &out)
+	return out, err
+}
+
+// Events lists the latest events, newest first.
+func (c *AdminClient) Events(ctx context.Context, limit int) ([]EventInfo, error) {
+	var out []EventInfo
+	err := c.do(ctx, http.MethodGet, "/events?limit="+strconv.Itoa(limit), nil, &out)
 	return out, err
 }

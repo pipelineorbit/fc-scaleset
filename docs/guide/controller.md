@@ -108,6 +108,21 @@ their state: `ready`, `not ready` (no report in the last 40 seconds) or
 expiry but never their secret, and `ctl join-token delete <id>` stops more
 servers joining with one. Servers that joined with it stay.
 
+## Seeing what it's doing
+
+```sh
+sudo fc-scaleset ctl status      # servers, scale sets, open breakers, recent problems
+sudo fc-scaleset ctl scalesets   # jobs, desired runners and runners by phase, per scale set
+sudo fc-scaleset ctl runners --scale-set linux --server fsn1-01
+```
+
+`ctl status` fits on one screen. It lists how many servers are ready, not
+ready or lost, and which are cordoned or draining. For each scale set it
+shows its assigned jobs, desired runners, runners by phase, and whether it's
+listening. It also lists the open breakers, with each one's last failure and
+when it next lets a runner through, and the warnings of the last 24 hours,
+such as servers lost. Every command takes `--json`.
+
 ## Taking a server out
 
 Before restarting an agent or rebooting its server, take the server out of

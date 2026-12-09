@@ -184,3 +184,29 @@ func TestAnInterruptedDrainWaitSaysSo(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotContains(t, err.Error(), "after 1h")
 }
+
+func TestCtlViewCommands(t *testing.T) {
+	var got []CtlConfig
+	record := func(_ context.Context, c CtlConfig) error { got = append(got, c); return nil }
+	a := defaultActions()
+	a.ctlStatus, a.ctlScaleSets, a.ctlRunners = record, record, record
+	for _, args := range [][]string{
+		{"ctl", "status", "--json"},
+		{"ctl", "scalesets"},
+		{"ctl", "runners", "--scale-set", "linux", "--server", "fsn1-01"},
+	} {
+		cmd := newCommand(a)
+		cmd.SetArgs(args)
+		require.NoError(t, cmd.Execute(), args)
+	}
+	require.Len(t, got, 3)
+	assert.True(t, got[0].JSON)
+	assert.Equal(t, "linux", got[2].ScaleSet)
+	assert.Equal(t, "fsn1-01", got[2].Server)
+
+	assert.Equal(t, "1 pending, 2 busy", phasesText(map[string]int64{"busy": 2, "pending": 1, "terminated": 9}))
+	assert.Equal(t, "none", phasesText(nil))
+	assert.Equal(t, "listening; breakers open on a,b", scaleSetState(controller.ScaleSetInfo{Listening: true, BreakersOpenOn: []string{"a", "b"}}))
+	assert.Equal(t, "removed, draining", scaleSetState(controller.ScaleSetInfo{Removed: true, Listening: true}))
+	assert.Equal(t, "5ba2cbcecf2d", shortDigest("sha256:5ba2cbcecf2dbdcd686f71a7ba1823414ee90815d2150c0ba96052e8742e5d58"))
+}

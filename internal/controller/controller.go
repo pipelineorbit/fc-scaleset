@@ -145,7 +145,8 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	}
 	adminHTTP := &http.Server{Handler: adminHandler(adminDeps{
 		store: st, caDER: caDER, logger: logger,
-		health: func(id string) string { return srv.health(id, lostAfter) },
+		health:   func(id string) string { return srv.health(id, lostAfter) },
+		breakers: brk.list,
 		changed: func() {
 			sched.wake()
 			for _, w := range workers {

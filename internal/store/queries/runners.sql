@@ -14,6 +14,10 @@ SELECT * FROM runners WHERE name = ?;
 -- Every runner of a scale set that isn't terminated, oldest first.
 SELECT * FROM runners WHERE scale_set = ? AND phase != 'terminated' ORDER BY created_at, name;
 
+-- name: ListAllRunners :many
+-- Every runner that isn't terminated, oldest first.
+SELECT * FROM runners WHERE phase != 'terminated' ORDER BY created_at, name;
+
 -- name: ListServerRunners :many
 SELECT * FROM runners WHERE server_id = ? AND phase != 'terminated' ORDER BY created_at, name;
 

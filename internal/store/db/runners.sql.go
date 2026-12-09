@@ -374,6 +374,64 @@ func (q *Queries) InsertRunner(ctx context.Context, arg InsertRunnerParams) erro
 	return err
 }
 
+const listAllRunners = `-- name: ListAllRunners :many
+SELECT name, scale_set, server_id, server_name, phase, registration, github_runner_id, image, vcpus, memory_mib, disk_gib, boot_args, desired, stop_at, assigned_revision, vm_gone_at, end_reason, error, console_tail, next_lookup_at, lookups, created_at, registering_at, starting_at, idle_at, busy_at, stopping_at, terminated_at, revision FROM runners WHERE phase != 'terminated' ORDER BY created_at, name
+`
+
+// Every runner that isn't terminated, oldest first.
+func (q *Queries) ListAllRunners(ctx context.Context) ([]Runner, error) {
+	rows, err := q.query(ctx, q.listAllRunnersStmt, listAllRunners)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Runner{}
+	for rows.Next() {
+		var i Runner
+		if err := rows.Scan(
+			&i.Name,
+			&i.ScaleSet,
+			&i.ServerID,
+			&i.ServerName,
+			&i.Phase,
+			&i.Registration,
+			&i.GitHubRunnerID,
+			&i.Image,
+			&i.VCPUs,
+			&i.MemoryMiB,
+			&i.DiskGiB,
+			&i.BootArgs,
+			&i.Desired,
+			&i.StopAt,
+			&i.AssignedRevision,
+			&i.VMGoneAt,
+			&i.EndReason,
+			&i.Error,
+			&i.ConsoleTail,
+			&i.NextLookupAt,
+			&i.Lookups,
+			&i.CreatedAt,
+			&i.RegisteringAt,
+			&i.StartingAt,
+			&i.IdleAt,
+			&i.BusyAt,
+			&i.StoppingAt,
+			&i.TerminatedAt,
+			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRunners = `-- name: ListRunners :many
 SELECT name, scale_set, server_id, server_name, phase, registration, github_runner_id, image, vcpus, memory_mib, disk_gib, boot_args, desired, stop_at, assigned_revision, vm_gone_at, end_reason, error, console_tail, next_lookup_at, lookups, created_at, registering_at, starting_at, idle_at, busy_at, stopping_at, terminated_at, revision FROM runners WHERE scale_set = ? AND phase != 'terminated' ORDER BY created_at, name
 `
