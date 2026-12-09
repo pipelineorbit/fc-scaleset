@@ -12,6 +12,7 @@ Type=exec
 User=fc-scaleset
 Group=fc-scaleset
 ExecStart=/usr/local/bin/fc-scaleset controller --config /etc/fc-scaleset/controller.yaml
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=15
 TimeoutStopSec=60

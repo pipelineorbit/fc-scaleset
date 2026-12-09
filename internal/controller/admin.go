@@ -192,6 +192,7 @@ func (r JoinTokenRequest) check() (time.Duration, error) {
 type adminDeps struct {
 	store  *store.Store
 	caDER  []byte
+	caNow  func() []byte
 	logger *slog.Logger
 	// health says how a server's lease stands; changed, if set, is told a
 	// server was cordoned, drained or uncordoned, so placement and the
@@ -237,7 +238,11 @@ func adminHandler(d adminDeps) http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		tok := agentapi.NewJoinToken(caDER)
+		ca := caDER
+		if d.caNow != nil {
+			ca = d.caNow()
+		}
+		tok := agentapi.NewJoinToken(ca)
 		labels, _ := json.Marshal(req.Labels)
 		if req.Labels == nil {
 			labels = []byte("{}")

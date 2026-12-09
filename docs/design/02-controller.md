@@ -145,7 +145,7 @@ What a reload changes:
 |---|---|
 | Scale set added | Its worker starts. |
 | Scale set removed | Its worker drains it: it stops listening, cancels pending runners, removes idle ones (through GitHub first, as always) and lets busy ones finish. Its row stays until it's drained, which means no runner with a microVM or a known registration is left, and its name can't be reused until then. The scale set stays on GitHub until `ctl scaleset delete`. |
-| `minRunners`, `maxRunners`, `idleTimeout`, `maxRunnerLifetime` | At once. `maxRunners` also goes to the listener (`SetMaxRunners`). |
+| `minRunners`, `maxRunners`, `idleTimeout`, `maxRunnerLifetime` | At once. `maxRunners` also goes to the listener (`SetMaxRunners`). A shorter lifetime brings existing runners' stop times forward, measured from registration. Stop times never move later; a longer or zero limit only changes new runners. |
 | `image`, `vcpus`, `memoryMiB`, `diskGiB`, `bootArgs`, `serverLabels` | For new runners. Running ones finish as they are. Pending ones of another shape are cancelled (`reconfigured`) and made again, since none has started, and no server may prepare the image at their old disk size. |
 | `labels` | GitHub keeps the labels a scale set was created with. As today, a warning lists both sets; delete and recreate the scale set to change them. |
 | `url`, `github`, `runnerGroup`, `scaleSetName` | Rejected while the scale set has runners, because cleaning them up needs the old identity. Remove it, wait for it to drain (`ctl scalesets` shows when), then add it back, or add the new one under another name. |
@@ -154,6 +154,21 @@ What a reload changes:
 | `web.passwordFile`, `web.metricsTokenFile`, `web.trustedProxies`, and the certificate and key files of both listeners | At once. The files are read again, so a renewed certificate, a new password or a new token takes effect without a restart. A new password ends every UI session. |
 | `firecracker.version` | Agents install it and use it for new microVMs. |
 | `agents.listen`, `agents.url`, `web.listen`, adding or removing `web`, `stateDir` | Need a restart; the reload says so. |
+
+The [controller preview](/guide/controller#configuration) implements reload
+for workers, scheduling, images, GitHub credentials and agent TLS. Web
+settings are not served yet, and any change to `web` needs a restart in
+this build; web password, token and proxy reload belong to the web UI step.
+Operator TLS files take effect only after a successful whole-file reload,
+not on an individual handshake. The controller's own CA-signed serving
+certificate still renews automatically.
+
+Reload prepares clients and TLS before stopping any worker. Reconcile and
+scheduler passes finish before the database transaction and runtime config
+are updated; image resolution cannot publish an old configuration's result
+afterward. The transaction repeats startup's identity and credential-host
+checks. A failure leaves the old config running. Paused flags are stored
+separately and survive both updates and worker replacement.
 
 ## Scale set workers
 

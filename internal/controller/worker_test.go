@@ -227,12 +227,13 @@ func (g *fakeGitHub) openSession(context.Context, int, string) (session, error) 
 
 // fakeSession hands the listener the messages a test sends.
 type fakeSession struct {
-	stats    scaleset.RunnerScaleSetStatistic
-	messages chan *scaleset.RunnerScaleSetMessage
-	mu       sync.Mutex
-	acquired []int64
-	deleted  []int
-	closed   bool
+	stats      scaleset.RunnerScaleSetStatistic
+	messages   chan *scaleset.RunnerScaleSetMessage
+	mu         sync.Mutex
+	acquired   []int64
+	deleted    []int
+	closed     bool
+	capacities []int
 	// closeBlock, if set, makes Close wait until it's closed.
 	closeBlock chan struct{}
 }
@@ -241,7 +242,10 @@ func newFakeSession(assigned int) *fakeSession {
 	return &fakeSession{stats: scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: assigned}, messages: make(chan *scaleset.RunnerScaleSetMessage)}
 }
 
-func (s *fakeSession) GetMessage(ctx context.Context, _, _ int) (*scaleset.RunnerScaleSetMessage, error) {
+func (s *fakeSession) GetMessage(ctx context.Context, _, capacity int) (*scaleset.RunnerScaleSetMessage, error) {
+	s.mu.Lock()
+	s.capacities = append(s.capacities, capacity)
+	s.mu.Unlock()
 	select {
 	case m := <-s.messages:
 		return m, nil

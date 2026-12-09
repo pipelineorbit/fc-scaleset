@@ -38,6 +38,10 @@ type Options struct {
 	Version string
 	// AdminSocket is DefaultAdminSocket if empty.
 	AdminSocket string
+	// Reload asks Run to load and apply a fresh, validated configuration.
+	// A failed load or apply leaves the previous configuration running.
+	Reload     <-chan os.Signal
+	LoadConfig func() (*Config, error)
 
 	// Tests replace these: how a scale set's GitHub client is made, how
 	// image manifests are fetched, and a hook told the agent API's
@@ -95,8 +99,20 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	workers := newWorkerSupervisor(runCtx)
 	defer workers.close()
 	owner, _ := os.Hostname()
-	lostAfter := time.Duration(cfg.ServerLostAfter)
-	serverLost := func(id string) bool { return srv.lost(id, lostAfter) }
+	reloads := &configReloader{workers: workers, agents: srv, scheduler: sched, resolver: resolver,
+		newGitHub: opts.newGitHub, logger: logger, again: make(chan struct{}, 1)}
+	reloads.current.Store(&runtimeConfig{config: cfg, tls: tlsConf, caDER: caDER})
+	reloads.fingerprints, err = credentialFingerprints(cfg.GitHub)
+	if err != nil {
+		return err
+	}
+	lostAfter := func() time.Duration { return time.Duration(reloads.current.Load().config.ServerLostAfter) }
+	serverLost := func(id string) bool { return srv.lost(id, lostAfter()) }
+	reloads.deps = workerDeps{
+		store: st, jit: srv.jit, notify: srv.notify, logger: logger.With("component", "worker"),
+		wakeScheduler: sched.wake, serverLost: serverLost,
+		lockServer: func(id string) func() { return srv.lockServers([]string{id}) }, breakers: brk, version: opts.Version, owner: "fc-scaleset@" + owner,
+	}
 	githubs := map[string]GitHubConfig{}
 	for _, g := range cfg.GitHub {
 		githubs[g.Name] = g
@@ -148,11 +164,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 			}
 			continue
 		}
-		w := newWorker(ss, gh, caCerts, workerDeps{
-			store: st, jit: srv.jit, notify: srv.notify, logger: logger.With("component", "worker"),
-			wakeScheduler: sched.wake, serverLost: serverLost,
-			lockServer: func(id string) func() { return srv.lockServers([]string{id}) }, breakers: brk, version: opts.Version, owner: "fc-scaleset@" + owner,
-		})
+		w := newWorker(ss, gh, caCerts, reloads.deps)
 		w.removed = row.RemovedAt != nil
 		initial = append(initial, w)
 	}
@@ -167,7 +179,8 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	}
 	srv.reported = sched.wake
 	srv.images = sched.imagesFor
-	srv.firecracker = func() string { return cfg.Firecracker.Version }
+	srv.firecracker = func() string { return reloads.current.Load().config.Firecracker.Version }
+	sched.strategyNow = func() string { return reloads.current.Load().config.Scheduling.Strategy }
 	resolver.rolledOut = func(string) { sched.wake() }
 
 	agentLn, err := net.Listen("tcp", cfg.Agents.Listen)
@@ -188,12 +201,14 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		agentLn.Close()
 		return err
 	}
+	ops := &scaleSetOps{workers: workers, agents: srv, githubs: githubs, newGitHub: opts.newGitHub}
+	reloads.ops = ops
 	adminHTTP := &http.Server{Handler: adminHandler(adminDeps{
-		store: st, caDER: caDER, logger: logger,
-		health:    func(id string) string { return srv.health(id, lostAfter) },
+		store: st, caDER: caDER, caNow: func() []byte { return reloads.current.Load().caDER }, logger: logger,
+		health:    func(id string) string { return srv.health(id, lostAfter()) },
 		breakers:  brk.list,
 		agents:    srv,
-		scaleSets: &scaleSetOps{workers: workers, agents: srv, githubs: githubs, newGitHub: opts.newGitHub},
+		scaleSets: ops,
 		paused: func(ctx context.Context, name string) {
 			if w := workers.get(name); w != nil {
 				if err := w.syncPaused(ctx); err != nil {
@@ -213,7 +228,10 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	wg.Go(func() {
-		if err := agentHTTP.Serve(tls.NewListener(agentLn, tlsConf)); !errors.Is(err, http.ErrServerClosed) {
+		dynamicTLS := &tls.Config{MinVersion: tls.VersionTLS13, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			return reloads.current.Load().tls, nil
+		}}
+		if err := agentHTTP.Serve(tls.NewListener(agentLn, dynamicTLS)); !errors.Is(err, http.ErrServerClosed) {
 			errs <- fmt.Errorf("the agent API stopped: %w", err)
 		}
 	})
@@ -226,10 +244,33 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		}
 	})
 	wg.Go(func() { sched.run(runCtx) })
-	leases := &leaseWatch{store: st, srv: srv, after: lostAfter, logger: logger.With("component", "agents"), wake: workers.wakeAll}
+	leases := &leaseWatch{store: st, srv: srv, afterNow: lostAfter, logger: logger.With("component", "agents"), wake: workers.wakeAll}
 	wg.Go(func() { leases.run(runCtx, 5*time.Second) })
 	wg.Go(func() {
-		resolver.run(runCtx, func() []ScaleSetConfig { return cfg.ScaleSets }, nil)
+		resolver.run(runCtx, func() []ScaleSetConfig { return reloads.current.Load().config.ScaleSets }, reloads.again)
+	})
+	wg.Go(func() {
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case _, ok := <-opts.Reload:
+				if !ok {
+					return
+				}
+				if opts.LoadConfig == nil {
+					reloads.failed(runCtx, errors.New("no configuration loader is configured"))
+					continue
+				}
+				next, err := opts.LoadConfig()
+				if err == nil {
+					err = reloads.apply(runCtx, next)
+				}
+				if err != nil {
+					reloads.failed(runCtx, err)
+				}
+			}
+		}
 	})
 	logger.Info("the controller is running", "agentAPI", agentLn.Addr().String(), "scaleSets", len(workers.snapshot()), "adminSocket", opts.AdminSocket)
 	if opts.listening != nil {
@@ -267,100 +308,133 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 // runners keeps its identity and credentials so its worker can drain it.
 func syncScaleSets(ctx context.Context, st *store.Store, scaleSets []ScaleSetConfig, githubs []GitHubConfig) error {
 	return st.Tx(ctx, func(q *db.Queries) error {
-		rows, err := q.ListScaleSets(ctx)
-		if err != nil {
-			return err
-		}
-		if err := checkRetainedHosts(rows, scaleSets); err != nil {
-			return err
-		}
-		counts, err := q.CountRunnersByPhase(ctx)
-		if err != nil {
-			return err
-		}
-		active := map[string]int64{}
-		for _, c := range counts {
-			active[c.ScaleSet] += c.Runners
-		}
-		pending, err := q.PendingRunners(ctx)
-		if err != nil {
-			return err
-		}
-		stored := map[string]db.ScaleSet{}
-		for _, row := range rows {
-			stored[row.Name] = row
-		}
-		now := st.Now()
-		configured := map[string]bool{}
-		var errs []error
-		for _, ss := range scaleSets {
-			configured[ss.Name] = true
-			if row, ok := stored[ss.Name]; ok && active[ss.Name] > 0 {
-				var old ScaleSetConfig
-				if err := json.Unmarshal([]byte(row.Config), &old); err != nil {
-					return fmt.Errorf("failed to read scale set %s's stored configuration: %w", ss.Name, err)
-				}
-				if changed := identityChanges(old, ss); len(changed) > 0 {
-					errs = append(errs, fmt.Errorf("scale set %s: %s can't change while it has runners (%d): %s, then change it, or add the new one under another name",
-						ss.Name, strings.Join(changed, ", "), active[ss.Name], drainAdvice))
-					continue
-				}
+		return syncScaleSetsTx(ctx, q, scaleSets, githubs, st.Now())
+	})
+}
+
+func syncScaleSetsTx(ctx context.Context, q *db.Queries, scaleSets []ScaleSetConfig, githubs []GitHubConfig, now int64) error {
+	rows, err := q.ListScaleSets(ctx)
+	if err != nil {
+		return err
+	}
+	if err := checkRetainedHosts(rows, scaleSets); err != nil {
+		return err
+	}
+	counts, err := q.CountRunnersByPhase(ctx)
+	if err != nil {
+		return err
+	}
+	active := map[string]int64{}
+	for _, c := range counts {
+		active[c.ScaleSet] += c.Runners
+	}
+	pending, err := q.PendingRunners(ctx)
+	if err != nil {
+		return err
+	}
+	stored := map[string]db.ScaleSet{}
+	for _, row := range rows {
+		stored[row.Name] = row
+	}
+	configured := map[string]bool{}
+	var errs []error
+	for _, ss := range scaleSets {
+		configured[ss.Name] = true
+		if row, ok := stored[ss.Name]; ok && active[ss.Name] > 0 {
+			if row.RemovedAt != nil {
+				errs = append(errs, fmt.Errorf("scale set %s was removed and still has runners: wait for it to drain before adding it back", ss.Name))
+				continue
 			}
-			raw, err := json.Marshal(ss)
-			if err != nil {
-				return err
+			var old ScaleSetConfig
+			if err := json.Unmarshal([]byte(row.Config), &old); err != nil {
+				return fmt.Errorf("failed to read scale set %s's stored configuration: %w", ss.Name, err)
 			}
-			if err := q.UpsertScaleSet(ctx, db.UpsertScaleSetParams{Name: ss.Name, Config: string(raw), Now: now}); err != nil {
-				return err
-			}
-			// A new shape is for new runners. Pending ones haven't started,
-			// and one of a shape no server prepares its image for would
-			// never be placed: they make way for runners of the new shape.
-			for _, rn := range pending {
-				if rn.ScaleSet != ss.Name || sameShape(rn, ss) {
-					continue
-				}
-				rev, err := q.NextRevision(ctx)
+			if lt := ss.MaxRunnerLifetime; lt != nil && *lt > 0 {
+				runners, err := q.ListRunners(ctx, ss.Name)
 				if err != nil {
 					return err
 				}
-				if _, err := q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endReconfigured, Now: now, Revision: rev, Name: rn.Name}); err != nil {
-					return err
+				for _, rn := range runners {
+					if rn.StartingAt == nil || (rn.Phase != "starting" && rn.Phase != "idle" && rn.Phase != "busy") {
+						continue
+					}
+					rev, err := q.NextRevision(ctx)
+					if err != nil {
+						return err
+					}
+					if _, err := q.SetStopAt(ctx, db.SetStopAtParams{
+						Name: rn.Name, StopAt: *rn.StartingAt + time.Duration(*lt).Milliseconds(), Revision: rev,
+					}); err != nil {
+						return err
+					}
 				}
 			}
-		}
-		for _, row := range rows {
-			if configured[row.Name] {
+			if changed := identityChanges(old, ss); len(changed) > 0 {
+				errs = append(errs, fmt.Errorf("scale set %s: %s can't change while it has runners (%d): %s, then change it, or add the new one under another name",
+					ss.Name, strings.Join(changed, ", "), active[ss.Name], drainAdvice))
 				continue
 			}
-			if active[row.Name] > 0 {
-				var old ScaleSetConfig
-				if err := json.Unmarshal([]byte(row.Config), &old); err != nil {
-					return fmt.Errorf("failed to read scale set %s's stored configuration: %w", row.Name, err)
-				}
-				found := false
-				for _, g := range githubs {
-					found = found || g.Name == old.GitHub
-				}
-				if !found {
-					errs = append(errs, fmt.Errorf("scale set %s still has runners (%d): add github entry %s back so it can drain, or use ctl scaleset forget %s before removing the entry",
-						row.Name, active[row.Name], old.GitHub, row.Name))
-					continue
-				}
-			}
-			if _, err := q.MarkScaleSetRemoved(ctx, db.MarkScaleSetRemovedParams{Now: now, Name: row.Name}); err != nil {
+		}
+		raw, err := json.Marshal(ss)
+		if err != nil {
+			return err
+		}
+		if err := q.UpsertScaleSet(ctx, db.UpsertScaleSetParams{Name: ss.Name, Config: string(raw), Now: now}); err != nil {
+			return err
+		}
+		// A new shape is for new runners. Pending ones haven't started,
+		// and one of a shape no server prepares its image for would
+		// never be placed: they make way for runners of the new shape.
+		var old ScaleSetConfig
+		if row, ok := stored[ss.Name]; ok {
+			if err := json.Unmarshal([]byte(row.Config), &old); err != nil {
 				return err
 			}
-			if active[row.Name] == 0 {
-				// No worker is needed for an empty removed set. Don't leave
-				// the last listener's counts on display indefinitely.
-				if err := q.SetScaleSetStatus(ctx, db.SetScaleSetStatusParams{Name: row.Name, Status: "{}"}); err != nil {
-					return err
-				}
+		}
+		for _, rn := range pending {
+			if rn.ScaleSet != ss.Name || (sameShape(rn, ss) && maps.Equal(old.ServerLabels, ss.ServerLabels)) {
+				continue
+			}
+			rev, err := q.NextRevision(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endReconfigured, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+				return err
 			}
 		}
-		return errors.Join(errs...)
-	})
+	}
+	for _, row := range rows {
+		if configured[row.Name] {
+			continue
+		}
+		if active[row.Name] > 0 {
+			var old ScaleSetConfig
+			if err := json.Unmarshal([]byte(row.Config), &old); err != nil {
+				return fmt.Errorf("failed to read scale set %s's stored configuration: %w", row.Name, err)
+			}
+			found := false
+			for _, g := range githubs {
+				found = found || g.Name == old.GitHub
+			}
+			if !found {
+				errs = append(errs, fmt.Errorf("scale set %s still has runners (%d): add github entry %s back so it can drain, or use ctl scaleset forget %s before removing the entry",
+					row.Name, active[row.Name], old.GitHub, row.Name))
+				continue
+			}
+		}
+		if _, err := q.MarkScaleSetRemoved(ctx, db.MarkScaleSetRemovedParams{Now: now, Name: row.Name}); err != nil {
+			return err
+		}
+		if active[row.Name] == 0 {
+			// No worker is needed for an empty removed set. Don't leave
+			// the last listener's counts on display indefinitely.
+			if err := q.SetScaleSetStatus(ctx, db.SetScaleSetStatusParams{Name: row.Name, Status: "{}"}); err != nil {
+				return err
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // drainAdvice is how to empty a scale set: maxRunners can't be 0.

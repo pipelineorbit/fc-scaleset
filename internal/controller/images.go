@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -47,6 +48,7 @@ func remoteManifest(ctx context.Context, ref string) (ocispec.Descriptor, *image
 // configured reference, checks the image meets the runner contract and
 // fits the scale set's disk, and only then rolls it out.
 type imageResolver struct {
+	passMu sync.Mutex
 	store  *store.Store
 	fetch  fetchManifest
 	notify *notifier
@@ -82,9 +84,20 @@ func pinnedDigest(ref string) string {
 // registry changes nothing; an image that fails the check is recorded as
 // rejected, and the scale set keeps the digest it has.
 func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
+	r.passMu.Lock()
+	defer r.passMu.Unlock()
 	row, err := r.store.Read.GetScaleSet(ctx, cfg.Name)
 	if err != nil {
 		return err
+	}
+	var currentConfig ScaleSetConfig
+	if err := json.Unmarshal([]byte(row.Config), &currentConfig); err != nil {
+		return err
+	}
+	// A list captured before reload may still be queued behind passMu.
+	// Never publish a resolution for the previous image or disk shape.
+	if row.RemovedAt != nil || currentConfig.Image != cfg.Image || currentConfig.DiskGiB != cfg.DiskGiB {
+		return nil
 	}
 	pinned := pinnedDigest(cfg.Image)
 	repo := repositoryOf(cfg.Image)

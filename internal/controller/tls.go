@@ -59,10 +59,13 @@ func agentTLS(ctx context.Context, st *store.Store, cfg AgentsConfig, now func()
 	conf := &tls.Config{MinVersion: tls.VersionTLS13}
 	if cfg.CertFile != "" {
 		files := &certFiles{cert: cfg.CertFile, key: cfg.KeyFile}
-		if _, err := files.get(); err != nil {
+		cert, err := files.get()
+		if err != nil {
 			return nil, nil, err
 		}
-		conf.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return files.get() }
+		// Freeze the validated pair. Only a successful whole-file reload
+		// publishes renewed operator certificates.
+		conf.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return cert, nil }
 		return conf, nil, nil
 	}
 	ca, err := loadCA(ctx, st)

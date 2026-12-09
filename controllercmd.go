@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 	"unicode/utf8"
@@ -96,7 +98,13 @@ func runController(ctx context.Context, c ControllerConfig) error {
 	if err != nil {
 		return err
 	}
-	return controller.Run(ctx, cfg, controller.Options{Logger: c.Logger(), Version: version, AdminSocket: c.AdminSocket})
+	reload := make(chan os.Signal, 1)
+	signal.Notify(reload, syscall.SIGHUP)
+	defer signal.Stop(reload)
+	return controller.Run(ctx, cfg, controller.Options{
+		Logger: c.Logger(), Version: version, AdminSocket: c.AdminSocket, Reload: reload,
+		LoadConfig: func() (*controller.Config, error) { return controller.LoadConfig(c.ConfigFile, known) },
+	})
 }
 
 func newCtlCommand(a actions) *cobra.Command {

@@ -61,7 +61,16 @@ func newResolverHarness(t *testing.T) *resolverHarness {
 	return h
 }
 
-func (h *resolverHarness) resolve() error { return h.r.resolve(context.Background(), h.cfg) }
+func (h *resolverHarness) resolve() error {
+	raw, err := json.Marshal(h.cfg)
+	if err != nil {
+		return err
+	}
+	h.tx(func(q *db.Queries, now int64) error {
+		return q.UpsertScaleSet(context.Background(), db.UpsertScaleSetParams{Name: h.cfg.Name, Config: string(raw), Now: now})
+	})
+	return h.r.resolve(context.Background(), h.cfg)
+}
 
 func (h *resolverHarness) row() db.ScaleSet {
 	h.t.Helper()
@@ -331,6 +340,7 @@ func TestAnImageCopiedToAnotherRepositoryMovesThere(t *testing.T) {
 		if err := h.resolve(); err != nil {
 			t.Fatal(err)
 		}
+
 		h.cfg.Image = image
 		if err := h.resolve(); err != nil {
 			t.Fatal(err)
@@ -344,5 +354,23 @@ func TestAnImageCopiedToAnotherRepositoryMovesThere(t *testing.T) {
 		if err := h.resolve(); err != nil || (strings.Contains(image, "@") && h.reg.calls != 2) {
 			t.Fatalf("%s: %v, %d fetches", image, err, h.reg.calls)
 		}
+	}
+}
+
+func TestAQueuedResolutionCannotRollBackTheReloadedImage(t *testing.T) {
+	h := newResolverHarness(t)
+	old := h.cfg
+	h.cfg.Image = "ghcr.io/acme/new-images:latest"
+	h.reg.digest = sha('b')
+	if err := h.resolve(); err != nil {
+		t.Fatal(err)
+	}
+	h.reg.digest = sha('a')
+	calls := h.reg.calls
+	if err := h.r.resolve(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	if h.reg.calls != calls || h.row().ImageDigest != sha('b') {
+		t.Fatal("a queued old-config resolution overwrote the new image")
 	}
 }

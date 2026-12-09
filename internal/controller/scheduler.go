@@ -44,11 +44,13 @@ const (
 // (docs/design/02-controller.md#scheduling). Only one goroutine runs it, so
 // two placements can't take the same room.
 type scheduler struct {
-	store    *store.Store
-	srv      *agentServer
-	logger   *slog.Logger
-	strategy string
-	now      func() time.Time
+	store       *store.Store
+	srv         *agentServer
+	logger      *slog.Logger
+	strategy    string
+	strategyNow func() string
+	passMu      sync.Mutex
+	now         func() time.Time
 
 	// listening, if set, says whether a scale set has a live listener:
 	// without one, nobody would take its runners' jobs.
@@ -349,6 +351,8 @@ type placement struct {
 
 // pass places what it can of the pending runners.
 func (s *scheduler) pass(ctx context.Context) error {
+	s.passMu.Lock()
+	defer s.passMu.Unlock()
 	pending, err := s.store.Read.PendingRunners(ctx)
 	if err != nil {
 		return err
@@ -661,9 +665,13 @@ func (s *scheduler) choose(rn db.Runner, ss scaleSetView, servers []*serverView,
 		return nil, "", why
 	}
 	free := func(sv *serverView) int { return sv.capacity.MemoryMiB - sv.memoryMiB }
+	strategy := s.strategy
+	if s.strategyNow != nil {
+		strategy = s.strategyNow()
+	}
 	best := slices.MinFunc(candidates, func(a, b *serverView) int {
 		byMemory := cmp.Compare(free(b), free(a)) // spread: most free first
-		if s.strategy == "pack" {
+		if strategy == "pack" {
 			byMemory = -byMemory
 		}
 		return cmp.Or(byMemory, cmp.Compare(a.microVMs, b.microVMs), cmp.Compare(a.Name, b.Name))

@@ -298,7 +298,7 @@ func TestScaleSetDeletionRefusesSharedRemoteIdentity(t *testing.T) {
 			h := newWorkerHarness(t, nil)
 			ops, admin := scaleSetOperations(t, h)
 			ctx := context.Background()
-			other := h.w.cfg
+			other := h.w.config()
 			other.Name, other.ScaleSetName = "alias", "linux"
 			other.GitHub = "different-credentials"
 			other.RunnerGroup = scaleset.DefaultRunnerGroup
@@ -332,7 +332,7 @@ func TestScaleSetDeletionChecksRetainedCredentialHosts(t *testing.T) {
 	h := newWorkerHarness(t, nil)
 	ops, admin := scaleSetOperations(t, h)
 	ctx := context.Background()
-	other := h.w.cfg
+	other := h.w.config()
 	other.Name, other.URL = "other", "https://ghes.example/acme"
 	raw, err := json.Marshal(other)
 	require.NoError(t, err)

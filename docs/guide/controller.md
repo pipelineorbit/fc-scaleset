@@ -2,8 +2,8 @@
 
 ::: warning Preview
 The controller is being built ([status](/guide/roadmap)). It runs scale sets,
-places runners and answers agents, but there's no installer yet, and
-failures such as lost servers are handled in step 5. Today's single service,
+places runners, handles failures, supports configuration reload and answers
+agents, but there's no installer or web UI yet. Today's single service,
 in the [README](https://github.com/pipelineorbit/fc-scaleset#readme), is what
 runs runners now.
 :::
@@ -56,15 +56,48 @@ Other errors do quote the value they're about, such as a name, a label or a
 listen address, so keep secrets in the credential files, never in the
 configuration itself.
 
-The controller reads the file when it starts; it doesn't reload it yet.
-A start refuses a change to `url`, `github`, `runnerGroup` or `scaleSetName`
+The controller reads the file when it starts and on `SIGHUP`:
+
+```sh
+sudo systemctl reload fc-scaleset-controller
+```
+
+Reload validates the whole file, the credential files, the agent API's TLS
+certificate pair and the stored scale set identities before applying any
+change. A rejected reload keeps the old configuration, clients and TLS
+certificate. The log explains why, and `ctl status` lists the failure among
+recent problems. `systemctl reload` only sends the signal; check the log or
+`ctl status` for the outcome.
+
+Limits and timeouts change without closing a live message session.
+`maxRunners` also changes the capacity advertised by its listener. A shorter
+`maxRunnerLifetime` brings existing runners' deadlines forward, measured
+from their registration; existing deadlines never move later, even when
+the new limit is zero. New runners use the new limit.
+Image, size, boot arguments and server label changes affect new runners;
+pending runners of the old shape are cancelled as `reconfigured`. Running
+ones keep their shape. Reload also resolves image tags again, applies
+`scheduling.strategy` and `serverLostAfter`, and wakes agents to learn
+image and Firecracker changes.
+
+Rotating a GitHub entry, or changing the contents of its key, token or CA
+file, restarts its workers with the new credentials. Other workers keep
+their sessions. New registrations carry the new GitHub CA certificates.
+Agent TLS files are read again, even at unchanged paths, and published only
+after a successful reload. Paused sets stay paused throughout.
+
+`agents.listen`, `agents.url` and `stateDir` need a restart. Web settings
+aren't served by this preview; changing `web` is also rejected on reload
+until the web UI is implemented.
+
+A start or reload refuses a change to `url`, `github`, `runnerGroup` or `scaleSetName`
 while the scale set has runners, because cleaning them up needs the old
-identity. Remove the scale set from the file and restart, wait until it
+identity. Remove the scale set from the file and reload, wait until it
 drains (`ctl runners --scale-set <name>` is empty), then add it back with
 the new identity, or add the new one under another name.
 
 A removed scale set drains with its stored configuration. Keep its
-`github` entry until its runners are gone: a start refuses to lose that
+`github` entry until its runners are gone: a start or reload refuses to lose that
 entry while it still needs it. If the credentials no longer work, keep
 the entry long enough to start the controller and use
 [`ctl scaleset forget`](#removing-a-scale-set).
@@ -181,7 +214,7 @@ recorded as an event.
 
 ## Removing a scale set
 
-Remove it from `scaleSets` and restart the controller. Its worker uses the
+Remove it from `scaleSets` and reload the controller. Its worker uses the
 stored configuration to drain it: it opens no message session, cancels
 pending runners, removes starting and idle runners through GitHub first,
 and lets busy ones finish. A runner that took a job just before removal
@@ -214,8 +247,17 @@ an event.
 If a removed set's GitHub client can't start, such as with an empty token
 file, its cleanup is blocked, but the admin API and unrelated sets stay
 up. `ctl scalesets --json` shows the error, and an event records it. Fix
-the credential file and restart to resume cleanup, or forget the set.
+the credential file and reload to resume cleanup, or forget the set.
 A configured set's client failure still refuses the start.
+A failed credential reload keeps the previous workers running.
+
+There are two tracked cleanup limitations:
+[missing credential files on removed-only entries](https://github.com/pipelineorbit/fc-scaleset/issues/32)
+still fail startup validation before the admin fallback, and
+[malformed successful scale set lookup responses](https://github.com/pipelineorbit/fc-scaleset/issues/33)
+can still be mistaken for absence during deletion. Neither is fixed by
+reload. Keep removed-only credential files readable until those entries
+are no longer needed.
 
 ## What happens to a job
 

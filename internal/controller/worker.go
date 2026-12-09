@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/actions/scaleset"
@@ -74,7 +75,7 @@ const lostBusyRetry = time.Minute
 // to GitHub about registrations.
 type worker struct {
 	name    string
-	cfg     ScaleSetConfig
+	cfg     atomic.Pointer[ScaleSetConfig]
 	gh      gitHubAPI
 	caCerts string
 	version string
@@ -152,6 +153,9 @@ type worker struct {
 	stopListener    context.CancelFunc
 	stoppedForPause bool
 	resumed         chan struct{}
+	listener        *listener.Listener
+	// passMu keeps a reconcile pass wholly before or after a reload.
+	passMu sync.Mutex
 	// pauseMu makes reading the paused flag and applying it one step, so
 	// an older read can't be applied over a newer one.
 	pauseMu sync.Mutex
@@ -192,12 +196,38 @@ func newWorker(cfg ScaleSetConfig, gh gitHubAPI, caCerts string, d workerDeps) *
 	if d.now == nil {
 		d.now = time.Now
 	}
-	return &worker{
-		name: cfg.Name, cfg: cfg, gh: gh, caCerts: caCerts, version: d.version, owner: d.owner,
+	w := &worker{
+		name: cfg.Name, gh: gh, caCerts: caCerts, version: d.version, owner: d.owner,
 		store: d.store, jit: d.jit, notify: d.notify, logger: d.logger.With("scaleSet", cfg.Name), now: d.now,
 		wakeScheduler: d.wakeScheduler, serverLost: d.serverLost, lockServer: d.lockServer, breakers: d.breakers, wakeCh: make(chan struct{}, 1), resumed: make(chan struct{}, 1), lostChecked: map[string]time.Time{},
 		callTimeout: gitHubCallTimeout, passBudget: gitHubPassBudget,
 	}
+	w.cfg.Store(&cfg)
+	return w
+}
+
+func (w *worker) config() ScaleSetConfig { return *w.cfg.Load() }
+
+// updateConfig runs between reconcile passes. The listener publication and
+// its capacity change share mu, including when a session is opening.
+func (w *worker) updateConfig(cfg ScaleSetConfig) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	old := w.config()
+	if !slices.Equal(old.Labels, cfg.Labels) {
+		have := w.labelsOnGitHub
+		if len(have) == 0 {
+			have = old.Labels
+		}
+		w.labelsOnGitHub = slices.Clone(have)
+		w.logger.Warn("GitHub keeps the scale set's existing labels; delete and recreate it to change them",
+			"labelsOnGitHub", have, "configuredLabels", cfg.Labels)
+	}
+	w.cfg.Store(&cfg)
+	if w.listener != nil {
+		w.listener.SetMaxRunners(cfg.MaxRunners)
+	}
+	w.wake()
 }
 
 // wake asks for a reconcile pass soon.
@@ -522,11 +552,12 @@ func (w *worker) listenOnce(ctx context.Context) error {
 	}()
 	// The listener acknowledges messages without a deadline of its own.
 	sess = boundedSession{session: sess, timeout: w.callTimeout}
-	l, err := listener.New(sess, listener.Config{ScaleSetID: id, MaxRunners: w.cfg.MaxRunners, Logger: w.logger.WithGroup("listener")})
+	w.mu.Lock()
+	l, err := listener.New(sess, listener.Config{ScaleSetID: id, MaxRunners: w.config().MaxRunners, Logger: w.logger.WithGroup("listener")})
 	if err != nil {
+		w.mu.Unlock()
 		return err
 	}
-	w.mu.Lock()
 	// A pause cancels ctx under w.mu: a session it ended isn't published.
 	if err := ctx.Err(); err != nil {
 		w.mu.Unlock()
@@ -534,6 +565,7 @@ func (w *worker) listenOnce(ctx context.Context) error {
 	}
 	// Statistics come from this session's listener, not an earlier one's.
 	w.sess, w.stats, w.listenErr = sess, nil, ""
+	w.listener = l
 	w.mu.Unlock()
 	w.logger.Info("listening for jobs", "scaleSetID", id)
 	return l.Run(ctx, w)
@@ -547,25 +579,29 @@ func (w *worker) endSession() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.sess, w.stats = nil, nil
+	w.listener = nil
 }
 
 // ensureScaleSet finds or creates the scale set on GitHub, with runner
 // self-updates off, and returns its ID.
 func (w *worker) ensureScaleSet(ctx context.Context) (int, error) {
+	w.passMu.Lock()
+	defer w.passMu.Unlock()
+	cfg := w.config()
 	callCtx, cancel := context.WithTimeout(ctx, w.callTimeout)
 	defer cancel()
-	groupID, err := runnerGroupID(callCtx, w.gh, w.cfg.RunnerGroup)
+	groupID, err := runnerGroupID(callCtx, w.gh, cfg.RunnerGroup)
 	if err != nil {
 		return 0, err
 	}
-	labels := make([]scaleset.Label, 0, len(w.cfg.Labels))
-	for _, l := range w.cfg.Labels {
+	labels := make([]scaleset.Label, 0, len(cfg.Labels))
+	for _, l := range cfg.Labels {
 		labels = append(labels, scaleset.Label{Type: "System", Name: l})
 	}
 	if len(labels) == 0 {
-		labels = append(labels, scaleset.Label{Type: "System", Name: w.cfg.GitHubName()})
+		labels = append(labels, scaleset.Label{Type: "System", Name: cfg.GitHubName()})
 	}
-	rs, err := w.gh.GetRunnerScaleSet(callCtx, groupID, w.cfg.GitHubName())
+	rs, err := w.gh.GetRunnerScaleSet(callCtx, groupID, cfg.GitHubName())
 	if err != nil {
 		return 0, fmt.Errorf("failed to look up the scale set: %w", err)
 	}
@@ -584,7 +620,7 @@ func (w *worker) ensureScaleSet(ctx context.Context) (int, error) {
 	switch {
 	case rs == nil:
 		rs, err = w.gh.CreateRunnerScaleSet(callCtx, &scaleset.RunnerScaleSet{
-			Name: w.cfg.GitHubName(), RunnerGroupID: groupID, Labels: labels,
+			Name: cfg.GitHubName(), RunnerGroupID: groupID, Labels: labels,
 			RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
 		})
 		if err != nil {
@@ -767,7 +803,7 @@ func (w *worker) jobParams(j scaleset.JobMessageBase, runner, result string, now
 		return &v
 	}
 	var runURL string
-	if u, err := url.Parse(w.cfg.URL); err == nil && j.OwnerName != "" && j.RepositoryName != "" && j.WorkflowRunID != 0 {
+	if u, err := url.Parse(w.config().URL); err == nil && j.OwnerName != "" && j.RepositoryName != "" && j.WorkflowRunID != 0 {
 		runURL = fmt.Sprintf("%s://%s/%s/%s/actions/runs/%d", u.Scheme, u.Host, url.PathEscape(j.OwnerName), url.PathEscape(j.RepositoryName), j.WorkflowRunID)
 	}
 	var repository string
@@ -807,6 +843,8 @@ type removal struct {
 
 // reconcile is one pass: bookkeeping first, GitHub calls last.
 func (w *worker) reconcile(ctx context.Context) error {
+	w.passMu.Lock()
+	defer w.passMu.Unlock()
 	// An operator's pause or resume is announced at once; reading it here
 	// too catches one whose announcement failed.
 	if err := w.syncPaused(ctx); err != nil {
@@ -1206,6 +1244,7 @@ func (w *worker) checkLostBusy(ctx, gh context.Context) error {
 // scale adds or cancels pending runners to meet the desired count, and
 // returns the idle runners to remove for it.
 func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[string]bool) ([]db.Runner, error) {
+	cfg := w.config()
 	// Held through the writes, so the session can't end between the check
 	// and them: only the scale set's live listener scales it.
 	w.sessionMu.RLock()
@@ -1220,7 +1259,7 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[str
 	if w.afterScaleCheck != nil {
 		w.afterScaleCheck()
 	}
-	desired := min(w.cfg.MaxRunners, w.cfg.MinRunners+stats.TotalAssignedJobs)
+	desired := min(cfg.MaxRunners, cfg.MinRunners+stats.TotalAssignedJobs)
 	// Scale-up counts every active runner, including ones being removed
 	// for a timeout, since their removal may yet fail; scale-down counts
 	// what they leave behind, so it doesn't remove more on top.
@@ -1275,11 +1314,11 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[str
 			w.logger.Info("scaling down: cancelled pending runners", "cancelled", cancelled, "desired", desired)
 		}
 		excess -= cancelled
-		if excess <= 0 || w.cfg.IdleTimeout == nil || *w.cfg.IdleTimeout <= 0 {
+		if excess <= 0 || cfg.IdleTimeout == nil || *cfg.IdleTimeout <= 0 {
 			return nil, nil
 		}
 		// Then idle runners idle for idleTimeout, oldest first.
-		timeout := time.Duration(*w.cfg.IdleTimeout)
+		timeout := time.Duration(*cfg.IdleTimeout)
 		slices.SortFunc(idle, func(a, b db.Runner) int { return cmp.Compare(*a.IdleAt, *b.IdleAt) })
 		var out []db.Runner
 		for _, rn := range idle {
@@ -1300,6 +1339,7 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[str
 
 // addPending adds n pending runners with the scale set's shape.
 func (w *worker) addPending(ctx context.Context, n int) error {
+	cfg := w.config()
 	return w.store.Tx(ctx, func(q *db.Queries) error {
 		now := w.now().UnixMilli()
 		for range n {
@@ -1312,8 +1352,8 @@ func (w *worker) addPending(ctx context.Context, n int) error {
 					return err
 				}
 				if err := q.InsertRunner(ctx, db.InsertRunnerParams{
-					Name: name, ScaleSet: w.name, Image: w.cfg.Image, VCPUs: int64(w.cfg.VCPUs),
-					MemoryMiB: int64(w.cfg.MemoryMiB), DiskGiB: int64(w.cfg.DiskGiB), BootArgs: w.cfg.BootArgs, CreatedAt: now,
+					Name: name, ScaleSet: w.name, Image: cfg.Image, VCPUs: int64(cfg.VCPUs),
+					MemoryMiB: int64(cfg.MemoryMiB), DiskGiB: int64(cfg.DiskGiB), BootArgs: cfg.BootArgs, CreatedAt: now,
 				}); err != nil {
 					return err
 				}
@@ -1411,7 +1451,7 @@ func (w *worker) registerOne(ctx, gh context.Context, rn db.Runner, scaleSetID i
 
 	w.jit.put(rn.Name, jit.EncodedJITConfig, w.caCerts)
 	var stopAt *int64
-	if lt := w.cfg.MaxRunnerLifetime; lt != nil && *lt > 0 {
+	if lt := w.config().MaxRunnerLifetime; lt != nil && *lt > 0 {
 		v := w.now().Add(time.Duration(*lt)).UnixMilli()
 		stopAt = &v
 	}
@@ -1669,7 +1709,8 @@ func (w *worker) saveStatus(ctx context.Context) {
 	}
 	if w.stats != nil {
 		st.Assigned = w.stats.TotalAssignedJobs
-		st.Desired = min(w.cfg.MaxRunners, w.cfg.MinRunners+w.stats.TotalAssignedJobs)
+		cfg := w.config()
+		st.Desired = min(cfg.MaxRunners, cfg.MinRunners+w.stats.TotalAssignedJobs)
 	}
 	w.mu.Unlock()
 	for _, c := range counts {
