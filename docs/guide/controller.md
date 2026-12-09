@@ -52,6 +52,17 @@ at once. Among other things, it refuses:
 Its errors name the setting, never the value, so a token pasted into the
 wrong place doesn't end up in the logs.
 
+The controller reads the file when it starts; it doesn't reload it yet. A
+start refuses two changes while a scale set still has runners, because
+cleaning them up needs the scale set as it was:
+
+- changing its `url`, `github`, `runnerGroup` or `scaleSetName`;
+- removing it. Draining a removed scale set comes with the
+  [failure handling](/guide/roadmap) step.
+
+To make either change, set the scale set's `minRunners` and `maxRunners` to
+0, restart, wait until its runners have finished, then make the change.
+
 ## Running it
 
 ```sh
@@ -61,7 +72,8 @@ sudo systemctl enable --now fc-scaleset-controller
 ```
 
 The unit runs it as that user, with its database in
-`/var/lib/fc-scaleset-controller` and its admin socket in `/run/fc-scaleset`.
+`/var/lib/fc-scaleset-controller` and its admin socket in
+`/run/fc-scaleset-controller`.
 The first start makes the controller's own CA, which agents trust through
 their join token. The agent API listens on port 8443.
 

@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -21,7 +23,7 @@ func shortDir(t *testing.T) string {
 func TestTheAdminSocketIsPrivate(t *testing.T) {
 	path := filepath.Join(shortDir(t), "run", "c.sock")
 	// A socket left behind by a controller that stopped uncleanly.
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	stale, err := net.Listen("unix", path)
@@ -47,6 +49,61 @@ func TestTheAdminSocketIsPrivate(t *testing.T) {
 	}
 }
 
+func TestTheAdminSocketMakesItsDirectory(t *testing.T) {
+	path := filepath.Join(shortDir(t), "a", "b", "c.sock")
+	ln, err := listenAdmin(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+	if info, err := os.Stat(filepath.Dir(path)); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("%v %v", info.Mode(), err)
+	}
+}
+
+func TestTheAdminSocketNeedsAPrivateDirectory(t *testing.T) {
+	// Such as /run or /tmp: never made private, which would lock others out.
+	shared := filepath.Join(shortDir(t), "shared")
+	if err := os.Mkdir(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenAdmin(filepath.Join(shared, "c.sock")); err == nil || !strings.Contains(err.Error(), "mode 0700") {
+		t.Fatalf("got %v", err)
+	}
+	if info, _ := os.Stat(shared); info.Mode().Perm() != 0o755 {
+		t.Fatalf("the directory's mode changed to %#o", info.Mode().Perm())
+	}
+	if _, err := os.Lstat(filepath.Join(shared, "c.sock")); err == nil {
+		t.Fatal("a socket was made")
+	}
+}
+
+func TestTheAdminSocketLeavesALiveOneAlone(t *testing.T) {
+	path := filepath.Join(shortDir(t), "c.sock")
+	live, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	if _, err := listenAdmin(path); err == nil || !strings.Contains(err.Error(), "another controller is listening") {
+		t.Fatalf("got %v", err)
+	}
+	// Still the first one's.
+	go func() {
+		if c, err := live.Accept(); err == nil {
+			c.Close()
+		}
+	}()
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatalf("the live socket was replaced: %v", err)
+	}
+	c.Close()
+}
+
 func TestTheAdminSocketLeavesOtherFilesAlone(t *testing.T) {
 	path := filepath.Join(shortDir(t), "c.sock")
 	if err := os.WriteFile(path, []byte("important"), 0o600); err != nil {
@@ -65,6 +122,16 @@ func TestJoinTokenRequestsAreChecked(t *testing.T) {
 	if _, err := ok.check(); err != nil {
 		t.Fatal(err)
 	}
+	// Whatever a scale set's serverLabels may ask for.
+	long := strings.Repeat("a", 64)
+	for _, labels := range []map[string]string{{"_pool": "large"}, {".a": "-b"}, {long: long}} {
+		if _, err := (JoinTokenRequest{Uses: 1, TTL: "1h", Labels: labels}).check(); err != nil {
+			t.Errorf("%v: %v", labels, err)
+		}
+		if !validLabel.MatchString(slices.Collect(maps.Keys(labels))[0]) {
+			t.Errorf("%v: the config would reject it", labels)
+		}
+	}
 	for name, req := range map[string]JoinTokenRequest{
 		"no uses":                  {Uses: 0, TTL: "1h"},
 		"too many uses":            {Uses: 1001, TTL: "1h"},
@@ -74,6 +141,7 @@ func TestJoinTokenRequestsAreChecked(t *testing.T) {
 		"a bad label":              {Uses: 1, TTL: "1h", Labels: map[string]string{"po ol": "x"}},
 		"dedicated to a non-label": {Uses: 1, TTL: "1h", Dedicated: []string{"pool"}},
 		"an empty label value":     {Uses: 1, TTL: "1h", Labels: map[string]string{"pool": ""}},
+		"a label too long":         {Uses: 1, TTL: "1h", Labels: map[string]string{strings.Repeat("a", 65): "x"}},
 	} {
 		if _, err := req.check(); err == nil {
 			t.Errorf("%s: accepted", name)

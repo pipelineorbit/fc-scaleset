@@ -12,8 +12,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
@@ -29,14 +29,24 @@ func listenAdmin(path string) (net.Listener, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("failed to make the admin socket's directory: %w", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	// An existing directory is never made private: it may be one others
+	// share, such as /run or /tmp.
+	if err := privateDir(dir); err != nil {
 		return nil, err
 	}
-	// A socket left by a controller that stopped uncleanly; anything else
-	// at the path is left alone.
+	// A socket left by a controller that stopped uncleanly is replaced; one
+	// a running controller listens on, or anything else, is left alone.
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode().Type() != os.ModeSocket {
 			return nil, fmt.Errorf("%s exists and isn't a socket", path)
+		}
+		c, err := net.DialTimeout("unix", path, time.Second)
+		if err == nil {
+			c.Close()
+			return nil, fmt.Errorf("another controller is listening on %s", path)
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, fmt.Errorf("failed to check whether a controller is listening on %s: %w", path, err)
 		}
 		if err := os.Remove(path); err != nil {
 			return nil, err
@@ -51,6 +61,20 @@ func listenAdmin(path string) (net.Listener, error) {
 		return nil, err
 	}
 	return ln, nil
+}
+
+// privateDir checks that dir is a directory, not a link, that only the
+// controller's user owns and can open.
+func privateDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !ok || int(st.Uid) != os.Geteuid() {
+		return fmt.Errorf("the admin socket's directory %s must be a directory only the controller's user owns and can open (mode 0700)", dir)
+	}
+	return nil
 }
 
 // JoinTokenRequest asks for a join token.
@@ -84,8 +108,6 @@ type ServerInfo struct {
 	Facts      json.RawMessage   `json:"facts"`
 }
 
-var labelPart = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
-
 const (
 	maxJoinTokenUses = 1000
 	maxJoinTokenTTL  = 30 * 24 * time.Hour
@@ -102,8 +124,10 @@ func (r JoinTokenRequest) check() (time.Duration, error) {
 		return 0, fmt.Errorf("uses must be between 1 and %d", maxJoinTokenUses)
 	}
 	for k, v := range r.Labels {
-		if !labelPart.MatchString(k) || !labelPart.MatchString(v) {
-			return 0, errors.New("labels are key=value, each 1 to 63 letters, digits, dots, underscores and hyphens")
+		// The same rule as scale sets' serverLabels, so any they ask for
+		// can be given.
+		if !validLabel.MatchString(k) || !validLabel.MatchString(v) {
+			return 0, errors.New("labels are key=value, each 1 to 64 letters, digits, dots, underscores and hyphens")
 		}
 	}
 	for _, k := range r.Dedicated {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
 	"github.com/pipelineorbit/fc-scaleset/internal/image"
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
 )
 
 // e2eController runs a whole controller with a fake GitHub and registry.
@@ -248,4 +251,98 @@ func TestTheControllerRunsAJobEndToEnd(t *testing.T) {
 	if _, err := os.Stat(c.socket); !os.IsNotExist(err) {
 		t.Fatalf("the admin socket was left behind: %v", err)
 	}
+}
+
+func TestAgentRequestsAreAnsweredInTime(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	h := withRequestTimeout(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case agentapi.PathStatus:
+			// Waits on something other than its context, such as a lock.
+			<-release
+		case agentapi.PathAssignments:
+			time.Sleep(100 * time.Millisecond)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}), 50*time.Millisecond)
+
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, agentapi.PathStatus, nil))
+	require.Less(t, time.Since(start), 5*time.Second)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	require.Contains(t, rec.Body.String(), agentapi.CodeUnavailable)
+	require.Equal(t, "5", rec.Header().Get("Retry-After"))
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, agentapi.PathJoin, nil))
+	require.Equal(t, http.StatusCreated, rec.Code)
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	require.Equal(t, `{"ok":true}`, rec.Body.String())
+
+	// A long poll's wait isn't limited.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, agentapi.PathAssignments, nil))
+	require.Equal(t, http.StatusNoContent, rec.Code)
+}
+
+func TestScaleSetsWithRunnersKeepTheirIdentity(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	a := ScaleSetConfig{Name: "a", URL: "https://github.com/one", GitHub: "main", Labels: []string{"x"}}
+	b := ScaleSetConfig{Name: "b", URL: "https://github.com/one", GitHub: "main"}
+	c := ScaleSetConfig{Name: "c", URL: "https://github.com/one", GitHub: "main"}
+	require.NoError(t, syncScaleSets(ctx, st, []ScaleSetConfig{a, b, c}))
+	require.NoError(t, st.Tx(ctx, func(q *db.Queries) error {
+		for _, ss := range []string{"a", "b"} {
+			if err := q.InsertRunner(ctx, db.InsertRunnerParams{Name: "r-" + ss, ScaleSet: ss, VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	config := func(name string) ScaleSetConfig {
+		row, err := st.Read.GetScaleSet(ctx, name)
+		require.NoError(t, err)
+		var cfg ScaleSetConfig
+		require.NoError(t, json.Unmarshal([]byte(row.Config), &cfg))
+		return cfg
+	}
+
+	for name, change := range map[string]func(*ScaleSetConfig){
+		"url":          func(s *ScaleSetConfig) { s.URL = "https://github.com/two" },
+		"github":       func(s *ScaleSetConfig) { s.GitHub = "other" },
+		"runnerGroup":  func(s *ScaleSetConfig) { s.RunnerGroup = "big" },
+		"scaleSetName": func(s *ScaleSetConfig) { s.ScaleSetName = "renamed" },
+	} {
+		changed := a
+		change(&changed)
+		err := syncScaleSets(ctx, st, []ScaleSetConfig{changed, b, c})
+		require.ErrorContains(t, err, "scale set a: "+name+" can't change while it has runners (1)")
+		require.Equal(t, a.URL, config("a").URL)
+		require.Equal(t, a.GitHub, config("a").GitHub)
+	}
+
+	err := syncScaleSets(ctx, st, []ScaleSetConfig{a})
+	require.ErrorContains(t, err, "scale set b can't be removed while it has runners (1)")
+	for _, name := range []string{"b", "c"} {
+		row, err := st.Read.GetScaleSet(ctx, name)
+		require.NoError(t, err)
+		require.Nil(t, row.RemovedAt, "nothing is written when the start is refused")
+	}
+
+	// Anything else may change, and one without runners may go.
+	changed := a
+	changed.Labels, changed.MaxRunners, changed.RunnerGroup = []string{"y"}, 5, scaleset.DefaultRunnerGroup
+	require.NoError(t, syncScaleSets(ctx, st, []ScaleSetConfig{changed, b}))
+	require.Equal(t, 5, config("a").MaxRunners)
+	row, err := st.Read.GetScaleSet(ctx, "c")
+	require.NoError(t, err)
+	require.NotNil(t, row.RemovedAt)
 }

@@ -18,12 +18,11 @@ TimeoutStopSec=60
 # /var/lib/fc-scaleset-controller: the database, which holds the CA key.
 StateDirectory=fc-scaleset-controller
 StateDirectoryMode=0700
-# /run/fc-scaleset: the admin socket, in a directory only this user opens.
-# Kept across restarts: on a single-server install the agent's locks are
-# there too.
-RuntimeDirectory=fc-scaleset
+# /run/fc-scaleset-controller: the admin socket, in a directory only this
+# user opens. Not /run/fc-scaleset, which holds the agent's locks on a
+# single-server install and stays root's.
+RuntimeDirectory=fc-scaleset-controller
 RuntimeDirectoryMode=0700
-RuntimeDirectoryPreserve=yes
 # Registry credentials for private images, if any.
 Environment=DOCKER_CONFIG=/etc/fc-scaleset/docker
 NoNewPrivileges=yes
