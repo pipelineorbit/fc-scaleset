@@ -443,8 +443,9 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	defer w.scaleMu.Unlock()
 	var servers []*string
 	var settled []string
+	var started []db.Runner
 	err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
-		settled = settled[:0]
+		settled, started = settled[:0], started[:0]
 		if w.failRecord != nil {
 			if err := w.failRecord(); err != nil {
 				return err
@@ -481,7 +482,11 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 			}
 			if n > 0 {
 				w.jit.drop(j.RunnerName)
-				servers = append(servers, w.serverOf(ctx, q, j.RunnerName))
+				if rn, err := q.GetRunner(ctx, j.RunnerName); err == nil {
+					servers = append(servers, rn.ServerID)
+					// It took a job, so it was listening.
+					started = append(started, rn)
+				}
 			}
 			if err := settle(j.RunnerName); err != nil {
 				return err
@@ -509,6 +514,9 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 		return fmt.Errorf("failed to record job messages: %w", err)
 	}
 	if w.breakers != nil {
+		for _, rn := range started {
+			w.breakers.listening(rn)
+		}
 		for _, name := range settled {
 			w.breakers.takeBack(name)
 		}

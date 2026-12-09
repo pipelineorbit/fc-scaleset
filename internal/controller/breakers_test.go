@@ -18,9 +18,9 @@ func TestABreakerOpensWaitsAndCloses(t *testing.T) {
 	b := &breaker{}
 	allows := func() (bool, bool) { return b.allows(now) }
 
-	require.False(t, b.fail("r1", now))
-	require.False(t, b.fail("r2", now))
-	require.True(t, b.fail("r3", now), "three in a row open it")
+	require.False(t, b.fail("r1", now, now))
+	require.False(t, b.fail("r2", now, now))
+	require.True(t, b.fail("r3", now, now), "three in a row open it")
 	ok, _ := allows()
 	require.False(t, ok)
 	now = now.Add(breakerFirstWait)
@@ -32,8 +32,8 @@ func TestABreakerOpensWaitsAndCloses(t *testing.T) {
 	b.trial, b.trialAt = "t1", now
 	ok, _ = allows()
 	require.False(t, ok, "only one runner at a time")
-	require.False(t, b.fail("old", now), "a runner placed before it opened doesn't count")
-	require.True(t, b.fail("t1", now))
+	require.False(t, b.fail("old", now.Add(-time.Hour), now), "a runner placed before it opened doesn't count")
+	require.True(t, b.fail("t1", now, now))
 	require.Equal(t, 2*breakerFirstWait, b.wait)
 
 	// A runner placed before it opened getting to listening doesn't close
@@ -46,48 +46,57 @@ func TestABreakerOpensWaitsAndCloses(t *testing.T) {
 
 	// One failure on probation opens it again, with a longer wait.
 	now = now.Add(time.Minute)
-	require.True(t, b.fail("r4", now))
+	require.True(t, b.fail("r4", now, now))
 	require.Equal(t, 4*breakerFirstWait, b.wait)
 
 	// The waits stop at the maximum.
 	for range 10 {
 		b.trial = "t"
-		b.fail("t", now)
+		b.fail("t", now, now)
 	}
 	require.Equal(t, breakerMaxWait, b.wait)
 
 	// After its probation, it starts over.
 	b.succeed(now, now)
 	now = now.Add(breakerProbation)
-	require.False(t, b.fail("r5", now))
-	require.False(t, b.fail("r6", now))
-	require.True(t, b.fail("r7", now))
+	require.False(t, b.fail("r5", now, now))
+	require.False(t, b.fail("r6", now, now))
+	require.True(t, b.fail("r7", now, now))
 	require.Equal(t, breakerFirstWait, b.wait)
 }
 
 func TestABreakerTakesBackAShortJob(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	b := &breaker{}
-	b.fail("r1", now)
-	b.fail("r2", now)
-	b.fail("r3", now)
+	b.fail("r1", now, now)
+	b.fail("r2", now, now)
+	b.fail("r3", now, now)
 	require.True(t, b.open)
-	require.True(t, b.takeBack("r2"), "the third failure in a row is undone")
+	require.True(t, b.takeBack("r2", now), "the third failure in a row is undone")
 	require.False(t, b.open)
-	require.Equal(t, []string{"r1", "r3"}, b.fails, "two in a row are left")
-	require.True(t, b.fail("r4", now))
+	require.Equal(t, []string{"r3"}, b.fails, "a short job is a success: only what failed after it counts")
+	require.False(t, b.fail("r4", now, now), "not on probation: its opening was undone")
+	require.True(t, b.fail("r5", now, now))
+
+	// On a closed breaker, the failures before the short job stop counting
+	// too.
+	c := &breaker{}
+	c.fail("x", now, now)
+	c.fail("y", now, now)
+	require.False(t, c.takeBack("y", now))
+	require.Empty(t, c.fails)
 
 	// A failure that isn't what opened it changes nothing.
-	require.False(t, b.takeBack("other"))
+	require.False(t, b.takeBack("other", now))
 	require.True(t, b.open)
 }
 
 func TestRefusalsOpenAServersBreaker(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	b := &breaker{}
-	require.False(t, b.refuse("r1", now))
-	require.False(t, b.refuse("r2", now))
-	require.True(t, b.refuse("r3", now))
+	require.False(t, b.refuse("r1", now, now))
+	require.False(t, b.refuse("r2", now, now))
+	require.True(t, b.refuse("r3", now, now))
 	require.True(t, b.open)
 }
 
@@ -98,7 +107,7 @@ func TestFailuresCountAgainstWhatTheyAreTheFaultOf(t *testing.T) {
 	rn := func(name string) db.Runner {
 		return db.Runner{Name: name, ScaleSet: "linux", ServerID: &server, ServerName: "fsn1-01"}
 	}
-	ok := func() bool { ok, _ := bs.allows("linux", server, false); return ok }
+	ok := func() bool { ok, _, _ := bs.allows("linux", server, false); return ok }
 
 	// The server couldn't start them, or they never ran.
 	bs.ended(rn("a"), endBootFailed)
@@ -117,7 +126,7 @@ func TestFailuresCountAgainstWhatTheyAreTheFaultOf(t *testing.T) {
 	require.Nil(t, bs.servers[server], "nothing against the server")
 	require.Equal(t, map[string]bool{server: true}, bs.openOn("linux"))
 	require.False(t, ok())
-	other, _ := bs.allows("windows", server, false)
+	other, _, _ := bs.allows("windows", server, false)
 	require.True(t, other, "other scale sets carry on there")
 
 	// Ends that aren't failures count for nothing.
@@ -221,11 +230,125 @@ func TestRunnersFromReportsAndJobMessagesWorkTheBreakers(t *testing.T) {
 
 	// A runner placed now that gets to listening keeps it closed and
 	// clears the count.
-	h.registering(a, "fc-4")
+	h.tx(func(q *db.Queries, rev int64) error {
+		ctx := context.Background()
+		if err := q.InsertRunner(ctx, db.InsertRunnerParams{Name: "fc-4", ScaleSet: "linux", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1}); err != nil {
+			return err
+		}
+		_, err := q.MarkRegistering(ctx, db.MarkRegisteringParams{ServerID: &a.id, ServerName: a.name, Image: repo + "@sha256:1", Now: h.now.UnixMilli(), Revision: rev, Name: "fc-4"})
+		return err
+	})
 	h.reconcile()
 	listening := vm("fc-4", agentapi.VMRunning)
 	listening.Listening = true
 	r.send(listening)
 	require.Equal(t, agentapi.PhaseIdle, h.runner("fc-4").Phase)
 	require.Empty(t, brk.sets[breakerKey{"linux", a.id}].fails)
+}
+
+func TestAnExitSettledBeforeItsEndIsntAFailure(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	bs := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return now })
+	server := "s1"
+	rn := func(name string) db.Runner { return db.Runner{Name: name, ScaleSet: "linux", ServerID: &server} }
+	// The job message's settlement committed before the exit was counted.
+	bs.takeBack("b")
+	for _, name := range []string{"a", "b", "c"} {
+		bs.ended(rn(name), endExited)
+	}
+	require.Empty(t, bs.openOn("linux"))
+	require.Equal(t, []string{"a", "c"}, bs.sets[breakerKey{"linux", server}].fails)
+}
+
+func TestRunnersPlacedBeforeABreakerOpenedDontCountAfterItCloses(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	before := now.Add(-time.Minute)
+	b := &breaker{}
+	b.fail("r1", before, now)
+	b.fail("r2", before, now)
+	b.fail("r3", before, now)
+	now = now.Add(breakerFirstWait)
+	b.trial = "t"
+	require.True(t, b.succeed(now, now))
+
+	// On probation, a late failure of a runner placed before it opened.
+	require.False(t, b.fail("late", before, now))
+	require.False(t, b.open)
+	// And a late success of one doesn't clear what counts.
+	require.False(t, b.fail("new", now, now.Add(breakerProbation)))
+	b.succeed(before, now)
+	require.Equal(t, []string{"new"}, b.fails)
+}
+
+func TestARefusedTrialOpensTheBreakerAgain(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	b := &breaker{}
+	b.refuse("r1", now, now)
+	b.refuse("r2", now, now)
+	b.refuse("r3", now, now)
+	require.True(t, b.open)
+	now = now.Add(breakerFirstWait)
+	b.trial, b.trialAt = "t", now
+	require.True(t, b.refuse("t", now, now))
+	require.Empty(t, b.trial)
+	require.Equal(t, 2*breakerFirstWait, b.wait)
+	now = now.Add(2 * breakerFirstWait)
+	ok, trial := b.allows(now)
+	require.True(t, ok && trial, "another runner through after the longer wait, not after trialTimeout")
+}
+
+func TestARunnerThatTookAJobClosesItsBreaker(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	brk := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.now })
+	h.srv.fleet.breakers, h.w.breakers = brk, brk
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.reconcile()
+	b := brk.set("linux", a.id)
+	b.open, b.openedAt, b.wait = true, time.UnixMilli(0), breakerFirstWait
+
+	// JobStarted arrives before any report shows it listening.
+	require.NoError(t, h.w.Scale(context.Background(), &scaleset.RunnerScaleSetMessage{
+		JobStartedMessages: []*scaleset.JobStarted{{RunnerName: "fc-1", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 1}}},
+	}))
+	require.Equal(t, agentapi.PhaseBusy, h.runner("fc-1").Phase)
+	require.False(t, b.open)
+}
+
+func TestAPlacementThatDidntCommitLeavesTheBreakersTrialFree(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.s.breakers = newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.srv.now() })
+	h.scaleSet("linux", nil, "sha256:1")
+	a, r := h.server("fsn1-01", roomy(), "sha256:1")
+	for _, name := range []string{"x", "y", "z"} {
+		h.s.breakers.ended(db.Runner{Name: name, ScaleSet: "linux", ServerID: &a.id, ServerName: a.name}, endExited)
+	}
+	h.advance(breakerFirstWait)
+
+	// The server reports while the pass places a runner: the placement
+	// is dropped, and the breaker isn't left waiting for it.
+	h.s.afterRead = func(string) {
+		h.s.afterRead = nil
+		h.report(r, roomy(), nil, "sha256:1")
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	server, _ := h.placedOn("fc-1")
+	require.Empty(t, server)
+	require.Empty(t, h.s.breakers.sets[breakerKey{"linux", a.id}].trial)
+
+	h.pending("linux", "fc-2", 4096)
+	h.pass()
+	one, _ := h.placedOn("fc-1")
+	two, _ := h.placedOn("fc-2")
+	require.Equal(t, 1, btoi(one != "")+btoi(two != ""), "one runner through, no more")
+	require.NotEmpty(t, h.s.breakers.sets[breakerKey{"linux", a.id}].trial)
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

@@ -164,7 +164,9 @@ trying every server in turn. Other scale sets carry on.
 A breaker waits 30 seconds, then lets one runner through. If that runner
 fails, the breaker waits twice as long, up to 10 minutes. If it gets to
 `listening`, the breaker closes, on probation for 10 minutes: one failure
-in that time opens it again with a longer wait. An exit that turns out to
-be a short job, when its job message arrives, is taken back. The controller
+in that time opens it again with a longer wait. Runners placed before a
+breaker opened don't count for or against it. An exit that turns out to be
+a short job, when its job message arrives, counts as a success instead, and
+undoes the opening it caused. The controller
 logs `a breaker opened` and `a breaker closed`. Breakers live in memory, so
 a restart closes them.

@@ -157,6 +157,12 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 		reported[m.Name] = true
 		rn, ok := placed[m.Name]
 		ended := agentapi.Over(m.State)
+		// Listening shows the server and the image work, whatever phase
+		// job messages moved the runner to meanwhile: before its exit, if
+		// it's over, counts.
+		if ok && m.Listening && f.breakers != nil {
+			f.breakers.listening(rn)
+		}
 		if ended {
 			over[m.Name] = !ok
 			// An agent sends diagnostics once, maybe in a later report than
@@ -298,10 +304,9 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 	}
 	var terminated map[string]bool
 	var ended []end
-	var listening []db.Runner
 	err := f.store.Tx(ctx, func(q *db.Queries) error {
 		terminated = map[string]bool{}
-		ended, listening = ended[:0], listening[:0]
+		ended = ended[:0]
 		rev, err := q.NextRevision(ctx)
 		if err != nil {
 			return err
@@ -310,12 +315,8 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 		for _, c := range changes {
 			name := c.runner.Name
 			if c.idle {
-				n, err := q.MarkIdle(ctx, db.MarkIdleParams{Now: now, Revision: rev, Name: name})
-				if err != nil {
+				if _, err := q.MarkIdle(ctx, db.MarkIdleParams{Now: now, Revision: rev, Name: name}); err != nil {
 					return err
-				}
-				if n > 0 {
-					listening = append(listening, c.runner)
 				}
 				continue
 			}
@@ -361,11 +362,7 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 			f.breakers.ended(e.runner, e.reason)
 		}
 	}
-	if f.breakers != nil {
-		for _, rn := range listening {
-			f.breakers.listening(rn)
-		}
-	}
+
 	// JIT configs go as soon as their runner leaves starting.
 	for _, c := range changes {
 		if c.runner.Phase == agentapi.PhaseStarting {

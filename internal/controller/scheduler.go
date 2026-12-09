@@ -305,6 +305,18 @@ func (s *scheduler) serverViews(ctx context.Context) ([]*serverView, error) {
 	return out, nil
 }
 
+// trialKeys name the breakers that would let a runner through.
+func trialKeys(scaleSet, serverID string, t trials) []string {
+	var keys []string
+	if t.server {
+		keys = append(keys, "server/"+serverID)
+	}
+	if t.set {
+		keys = append(keys, "set/"+scaleSet+"/"+serverID)
+	}
+	return keys
+}
+
 // placement is a runner put on a server.
 type placement struct {
 	runner db.Runner
@@ -372,6 +384,9 @@ func (s *scheduler) pass(ctx context.Context) error {
 
 	reasons := map[string]string{}
 	var placements []placement
+	// trialsTaken are the breakers letting a runner through that this pass
+	// placed one on.
+	trialsTaken := map[string]bool{}
 	for _, rn := range roundRobin(pending, s.cursor) {
 		ss, ok := byName[rn.ScaleSet]
 		switch {
@@ -388,13 +403,18 @@ func (s *scheduler) pass(ctx context.Context) error {
 			reasons[rn.Name] = fmt.Sprintf("%d of its scale set's runners are registering already", maxRegistering)
 			continue
 		}
-		sv, image, why := s.choose(rn, ss, servers, heldOf(ss))
+		sv, image, why := s.choose(rn, ss, servers, heldOf(ss), trialsTaken)
 		if sv == nil {
 			reasons[rn.Name] = why
 			continue
 		}
 		if s.breakers != nil {
-			s.breakers.placed(ss.name, sv.ID, rn.Name)
+			// A breaker lets one runner through: no more this pass. The
+			// breaker takes it once its placement commits.
+			_, t, _ := s.breakers.allows(ss.name, sv.ID, heldOf(ss))
+			for _, k := range trialKeys(ss.name, sv.ID, t) {
+				trialsTaken[k] = true
+			}
 		}
 		sv.vcpus += int(rn.VCPUs)
 		sv.memoryMiB += int(rn.MemoryMiB) + vmOverheadMiB
@@ -460,6 +480,9 @@ func (s *scheduler) pass(ctx context.Context) error {
 		}
 		for _, p := range done {
 			s.logger.Info("placed a runner", "runner", p.runner.Name, "scaleSet", p.runner.ScaleSet, "server", p.server.Name)
+			if s.breakers != nil {
+				s.breakers.placed(p.runner.ScaleSet, p.server.ID, p.runner.Name)
+			}
 		}
 		if stale {
 			s.wake()
@@ -505,7 +528,7 @@ func roundRobin(pending []db.Runner, after string) []db.Runner {
 
 // choose picks a server for a runner, or says why none would do: the
 // check that the servers that got furthest failed.
-func (s *scheduler) choose(rn db.Runner, ss scaleSetView, servers []*serverView, held bool) (*serverView, string, string) {
+func (s *scheduler) choose(rn db.Runner, ss scaleSetView, servers []*serverView, held bool, trialsTaken map[string]bool) (*serverView, string, string) {
 	var candidates []*serverView
 	images := map[*serverView]string{}
 	furthest, why := -1, "no servers have joined"
@@ -529,7 +552,11 @@ func (s *scheduler) choose(rn db.Runner, ss scaleSetView, servers []*serverView,
 			continue
 		}
 		if s.breakers != nil {
-			if ok, why := s.breakers.allows(ss.name, sv.ID, held); !ok {
+			ok, t, why := s.breakers.allows(ss.name, sv.ID, held)
+			if ok && slices.ContainsFunc(trialKeys(ss.name, sv.ID, t), func(k string) bool { return trialsTaken[k] }) {
+				ok, why = false, "a breaker there is letting a runner through"
+			}
+			if !ok {
 				fail(3, "no server it can use without an open breaker: on "+sv.Name+", "+why)
 				continue
 			}
