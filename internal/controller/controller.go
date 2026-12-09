@@ -224,8 +224,8 @@ func syncScaleSets(ctx context.Context, st *store.Store, scaleSets []ScaleSetCon
 					return fmt.Errorf("failed to read scale set %s's stored configuration: %w", ss.Name, err)
 				}
 				if changed := identityChanges(old, ss); len(changed) > 0 {
-					errs = append(errs, fmt.Errorf("scale set %s: %s can't change while it has runners (%d): set minRunners and maxRunners to 0, wait for them to finish, then change it, or add the new one under another name",
-						ss.Name, strings.Join(changed, ", "), active[ss.Name]))
+					errs = append(errs, fmt.Errorf("scale set %s: %s can't change while it has runners (%d): %s, then change it, or add the new one under another name",
+						ss.Name, strings.Join(changed, ", "), active[ss.Name], drainAdvice))
 					continue
 				}
 			}
@@ -245,8 +245,8 @@ func syncScaleSets(ctx context.Context, st *store.Store, scaleSets []ScaleSetCon
 			// docs/design/11-migration-and-plan.md), so one with runners
 			// stays until they're gone.
 			if active[row.Name] > 0 {
-				errs = append(errs, fmt.Errorf("scale set %s can't be removed while it has runners (%d): set its minRunners and maxRunners to 0, wait for them to finish, then remove it",
-					row.Name, active[row.Name]))
+				errs = append(errs, fmt.Errorf("scale set %s can't be removed while it has runners (%d): %s, then remove it",
+					row.Name, active[row.Name], drainAdvice))
 				continue
 			}
 			if _, err := q.MarkScaleSetRemoved(ctx, db.MarkScaleSetRemovedParams{Now: now, Name: row.Name}); err != nil {
@@ -256,6 +256,9 @@ func syncScaleSets(ctx context.Context, st *store.Store, scaleSets []ScaleSetCon
 		return errors.Join(errs...)
 	})
 }
+
+// drainAdvice is how to empty a scale set: maxRunners can't be 0.
+const drainAdvice = "start it with the previous configuration, stop sending it jobs, set minRunners to 0 and idleTimeout above 0, and wait for its runners to finish"
 
 // identityChanges lists what changed of a scale set's identity on GitHub,
 // which its runners' registrations belong to.

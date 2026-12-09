@@ -60,8 +60,10 @@ cleaning them up needs the scale set as it was:
 - removing it. Draining a removed scale set comes with the
   [failure handling](/guide/roadmap) step.
 
-To make either change, set the scale set's `minRunners` and `maxRunners` to
-0, restart, wait until its runners have finished, then make the change.
+To make either change, empty the scale set first: with its current
+configuration, stop sending it jobs (change or disable the workflows that
+use its labels), set `minRunners` to 0 and `idleTimeout` above 0, restart,
+and wait until its runners have finished. Then make the change.
 
 ## Running it
 
