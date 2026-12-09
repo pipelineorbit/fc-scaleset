@@ -20,9 +20,6 @@ const (
 	// breakerProbation is how long a breaker that closed opens again at
 	// its next failure, with a longer wait.
 	breakerProbation = 10 * time.Minute
-	// trialTimeout is how long the runner let through has before another
-	// may be: one placed is either listening or ended by then.
-	trialTimeout = bootTimeout + time.Minute
 )
 
 // breaker counts failures in a row against a server, or against a scale
@@ -41,9 +38,9 @@ type breaker struct {
 	wait     time.Duration
 	openedBy []string
 	reopened bool
-	// trial is the runner let through, at trialAt.
-	trial   string
-	trialAt time.Time
+	// trial is the runner let through, until it ends: every way a runner
+	// ends frees it, a failure by opening the breaker again.
+	trial string
 	// probation is when a breaker that closed stops opening at its next
 	// failure.
 	probation time.Time
@@ -183,7 +180,7 @@ func (b *breaker) allows(now time.Time) (ok, trial bool) {
 	if b == nil || !b.open {
 		return true, false
 	}
-	if b.trial != "" && now.Sub(b.trialAt) < trialTimeout {
+	if b.trial != "" {
 		return false, false
 	}
 	return !now.Before(b.openedAt.Add(b.wait)), true
@@ -396,7 +393,7 @@ func (t *breakerTxn) openOn(scaleSet string) map[string]bool {
 func (t *breakerTxn) placed(scaleSet, serverID, runner string) {
 	for _, b := range []*breaker{t.bs.servers[serverID], t.bs.sets[breakerKey{scaleSet, serverID}]} {
 		if ok, trial := b.allows(t.now); ok && trial {
-			b.trial, b.trialAt = runner, t.now
+			b.trial = runner
 		}
 	}
 }
@@ -431,7 +428,7 @@ func (bs *breakers) forget(name string) {
 
 // freeTrial frees the trial a runner holds on a breaker that's still
 // open, so another runner can go through without waiting for
-// trialTimeout. The caller holds bs.mu.
+// its breaker's wait. The caller holds bs.mu.
 func (bs *breakers) freeTrial(name string) {
 	for _, b := range bs.servers {
 		if b.trial == name {

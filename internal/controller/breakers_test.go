@@ -29,7 +29,7 @@ func TestABreakerOpensWaitsAndCloses(t *testing.T) {
 	require.True(t, trial, "one runner through")
 
 	// The runner let through fails: open again, with twice the wait.
-	b.trial, b.trialAt = "t1", now
+	b.trial = "t1"
 	ok, _ = allows()
 	require.False(t, ok, "only one runner at a time")
 	require.False(t, b.fail("old", now.Add(-time.Hour), now), "a runner placed before it opened doesn't count")
@@ -329,13 +329,13 @@ func TestARefusedTrialOpensTheBreakerAgain(t *testing.T) {
 	b.refuse("r3", now, now)
 	require.True(t, b.open)
 	now = now.Add(breakerFirstWait)
-	b.trial, b.trialAt = "t", now
+	b.trial = "t"
 	require.True(t, b.refuse("t", now, now))
 	require.Empty(t, b.trial)
 	require.Equal(t, 2*breakerFirstWait, b.wait)
 	now = now.Add(2 * breakerFirstWait)
 	ok, trial := b.allows(now)
-	require.True(t, ok && trial, "another runner through after the longer wait, not after trialTimeout")
+	require.True(t, ok && trial, "another runner through after the longer wait")
 }
 
 func TestARunnerThatTookAJobClosesItsBreaker(t *testing.T) {
@@ -510,4 +510,26 @@ func TestAHoldLiftsWhenTheServersItFailedOnGoAway(t *testing.T) {
 	h.pass()
 	server, _ = h.placedOn("fc-1")
 	require.Equal(t, "fsn1-03", server)
+}
+
+func TestATrialHoldsItsBreakerUntilItsRunnerEnds(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	bs := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return now })
+	server := "s1"
+	rn := func(name string) db.Runner {
+		return db.Runner{Name: name, ScaleSet: "linux", ServerID: &server, RegisteringAt: new(now.UnixMilli())}
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		bs.ended(rn(name), endExited)
+	}
+	now = now.Add(breakerFirstWait)
+	bs.placed("linux", server, "t")
+	// However long it takes to register and boot.
+	now = now.Add(time.Hour)
+	ok, _, _ := bs.allows("linux", server, false)
+	require.False(t, ok)
+	// Its failure, when it comes, still counts.
+	bs.vmRunning("t")
+	bs.ended(rn("t"), endBootTimeout)
+	require.Equal(t, 2*breakerFirstWait, bs.sets[breakerKey{"linux", server}].wait)
 }
