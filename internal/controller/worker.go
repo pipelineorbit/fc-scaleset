@@ -57,6 +57,7 @@ const (
 	endReconfigured       = "reconfigured"
 	endLost               = "lost"
 	endDrained            = "drained"
+	endPaused             = "paused"
 )
 
 // lostBusyCheckEvery is how often the worker asks GitHub whether a busy
@@ -206,12 +207,12 @@ func (w *worker) wake() {
 }
 
 // listening reports whether the scale set's listener holds a session and
-// has statistics from it: without one, its counts are stale, and nobody
-// would take its runners' jobs.
+// has statistics from it, and isn't paused: without one, its counts are
+// stale, and nobody would take its runners' jobs.
 func (w *worker) listening() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.sess != nil && w.stats != nil
+	return w.sess != nil && w.stats != nil && !w.paused
 }
 
 // run runs the listener and the reconcile loop until ctx ends.
@@ -385,6 +386,10 @@ func (w *worker) syncPaused(ctx context.Context) error {
 // setPaused pauses or resumes the scale set's listener. Pausing ends the
 // message session, so GitHub sends it no more jobs; its runners carry on.
 func (w *worker) setPaused(paused bool) {
+	// Scaling and publishing check the session under sessionMu: once a
+	// pause is set, none that checked before it is still going on.
+	w.sessionMu.Lock()
+	defer w.sessionMu.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.paused == paused {
@@ -901,6 +906,9 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 	if err := w.giveUpLost(ctx, runners, &removals); err != nil {
 		return nil, nil, err
 	}
+	if err := w.pauseRunners(ctx, runners, &removals); err != nil {
+		return nil, nil, err
+	}
 
 	// Settle: exits no job message claimed in time are early exits.
 	if err := w.store.Tx(ctx, func(q *db.Queries) error {
@@ -984,6 +992,54 @@ func (w *worker) drain(ctx context.Context, runners []db.Runner, removals *[]rem
 	}
 	for _, rn := range unregistered {
 		w.registeringEnded(1, rn, endDrained)
+	}
+	return nil
+}
+
+// pauseRunners empties a paused scale set, so it takes no new jobs:
+// pending runners are cancelled, starting and idle ones are removed
+// through GitHub first, and busy ones finish. One GitHub refuses to
+// remove has just taken a job; without a session no job message says so,
+// so the exits of its runners are taken as short jobs, not failures.
+func (w *worker) pauseRunners(ctx context.Context, runners []db.Runner, removals *[]removal) error {
+	w.mu.Lock()
+	paused := w.paused
+	w.mu.Unlock()
+	if !paused {
+		return nil
+	}
+	var pending []db.Runner
+	for _, rn := range runners {
+		switch rn.Phase {
+		case "pending":
+			pending = append(pending, rn)
+		case agentapi.PhaseStarting, agentapi.PhaseIdle:
+			if !slices.ContainsFunc(*removals, func(r removal) bool { return r.runner.Name == rn.Name }) {
+				*removals = append(*removals, removal{rn, endPaused})
+			}
+		}
+	}
+	var settled []db.Runner
+	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		for _, rn := range pending {
+			n, err := q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endPaused, Now: now, Revision: rev, Name: rn.Name})
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				w.passEnded[rn.Name] = true
+			}
+		}
+		var err error
+		settled, err = q.SettleExitsOf(ctx, db.SettleExitsOfParams{ScaleSet: w.name, Since: now - settleWindow.Milliseconds()})
+		return err
+	}); err != nil {
+		return err
+	}
+	if w.breakers != nil {
+		for _, rn := range settled {
+			w.breakers.takeBack(rn)
+		}
 	}
 	return nil
 }
@@ -1142,7 +1198,7 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[str
 	w.sessionMu.RLock()
 	defer w.sessionMu.RUnlock()
 	w.mu.Lock()
-	stats, live := w.stats, w.sess != nil
+	stats, live := w.stats, w.sess != nil && !w.paused
 	w.mu.Unlock()
 	if !live || stats == nil {
 		// Without a session the counts are stale: change nothing.
@@ -1595,7 +1651,7 @@ func (w *worker) saveStatus(ctx context.Context) {
 	}
 	w.mu.Lock()
 	st := workerStatus{
-		Listening: w.sess != nil && w.stats != nil, ScaleSetID: w.scaleSetID, Phases: map[string]int64{},
+		Listening: w.sess != nil && w.stats != nil && !w.paused, ScaleSetID: w.scaleSetID, Phases: map[string]int64{},
 		Listener: w.listenErr, LastError: w.lastErr, LabelsOnGitHub: w.labelsOnGitHub,
 	}
 	if w.stats != nil {

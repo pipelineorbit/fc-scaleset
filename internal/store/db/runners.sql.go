@@ -994,6 +994,72 @@ func (q *Queries) SettleExit(ctx context.Context, arg SettleExitParams) (int64, 
 	return result.RowsAffected()
 }
 
+const settleExitsOf = `-- name: SettleExitsOf :many
+UPDATE runners SET end_reason = 'completed'
+WHERE scale_set = ?1 AND end_reason = 'exited' AND stopping_at >= CAST(?2 AS INTEGER)
+RETURNING name, scale_set, server_id, server_name, phase, registration, github_runner_id, image, vcpus, memory_mib, disk_gib, boot_args, desired, stop_at, assigned_revision, vm_gone_at, end_reason, error, console_tail, next_lookup_at, lookups, created_at, registering_at, starting_at, idle_at, busy_at, stopping_at, terminated_at, revision
+`
+
+type SettleExitsOfParams struct {
+	ScaleSet string
+	Since    int64
+}
+
+// A paused scale set gets no job messages, so its runners' exits within the
+// window are taken as short jobs.
+func (q *Queries) SettleExitsOf(ctx context.Context, arg SettleExitsOfParams) ([]Runner, error) {
+	rows, err := q.query(ctx, q.settleExitsOfStmt, settleExitsOf, arg.ScaleSet, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Runner{}
+	for rows.Next() {
+		var i Runner
+		if err := rows.Scan(
+			&i.Name,
+			&i.ScaleSet,
+			&i.ServerID,
+			&i.ServerName,
+			&i.Phase,
+			&i.Registration,
+			&i.GitHubRunnerID,
+			&i.Image,
+			&i.VCPUs,
+			&i.MemoryMiB,
+			&i.DiskGiB,
+			&i.BootArgs,
+			&i.Desired,
+			&i.StopAt,
+			&i.AssignedRevision,
+			&i.VMGoneAt,
+			&i.EndReason,
+			&i.Error,
+			&i.ConsoleTail,
+			&i.NextLookupAt,
+			&i.Lookups,
+			&i.CreatedAt,
+			&i.RegisteringAt,
+			&i.StartingAt,
+			&i.IdleAt,
+			&i.BusyAt,
+			&i.StoppingAt,
+			&i.TerminatedAt,
+			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const stopOverrunRunner = `-- name: StopOverrunRunner :execrows
 UPDATE runners SET desired = 'stopped', revision = ?1
 WHERE name = ?2 AND phase = 'stopping' AND desired = 'running' AND vm_gone_at IS NULL

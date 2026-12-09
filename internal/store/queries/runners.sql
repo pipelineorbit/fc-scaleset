@@ -200,6 +200,13 @@ UPDATE runners SET console_tail = '' WHERE console_tail != '' AND phase = 'termi
 UPDATE runners SET end_reason = 'completed'
 WHERE name = sqlc.arg(name) AND end_reason = 'exited' AND stopping_at >= CAST(sqlc.arg(since) AS INTEGER);
 
+-- name: SettleExitsOf :many
+-- A paused scale set gets no job messages, so its runners' exits within the
+-- window are taken as short jobs.
+UPDATE runners SET end_reason = 'completed'
+WHERE scale_set = sqlc.arg(scale_set) AND end_reason = 'exited' AND stopping_at >= CAST(sqlc.arg(since) AS INTEGER)
+RETURNING *;
+
 -- name: ExpireExits :many
 -- Exits no job message settled within the window end as 'early-exit', which
 -- the metrics count.

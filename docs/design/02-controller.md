@@ -262,10 +262,13 @@ to 30 seconds once a listener has run for 10 minutes. Other scale sets aren't
 affected.
 
 `ctl scaleset pause` closes the message session, so GitHub stops sending
-jobs; existing runners finish. Without a session the worker doesn't scale,
-so idle runners stay, and can take jobs, until their lifetime ends.
-`resume` opens it again at once. The flag is kept in the scale set's row,
-so a paused scale set opens no session after a restart either.
+jobs, and empties the scale set: pending runners are cancelled, and
+starting and idle ones are removed through GitHub first, since an idle
+runner takes jobs without the listener. Busy ones finish. Without a
+session no job message arrives, so an exit while paused can't be told
+from a short job, and is taken as one rather than counted as a failure.
+`resume` opens the session again at once. The flag is kept in the scale
+set's row, so a paused scale set opens no session after a restart either.
 
 ## Runner lifecycle
 
@@ -296,9 +299,9 @@ Every change names the phases a runner may come from:
 | `idle` | `starting` | The agent reports the runner listening. |
 | `busy` | `starting`, `idle` | GitHub sends `JobStarted`. |
 | `stopping` | `starting`, `idle`, `busy` | GitHub sends `JobCompleted`; the agent reports the microVM exited, failed or refused; the agent restarted; an operator stops it; a busy runner is still reported running 5 minutes after its stop time. |
-| `stopping` | `starting`, `idle` | GitHub removed the registration first: scale-down, the boot timeout, a draining or lost server, a removed scale set, an idle runner kept past its stop time. |
+| `stopping` | `starting`, `idle` | GitHub removed the registration first: scale-down, the boot timeout, a draining or lost server, a paused or removed scale set, an idle runner kept past its stop time. |
 | `stopping` | `registering` | The JIT config request failed; the server was lost; the controller restarted mid-request. |
-| `terminated` | `pending` | Cancelled: fewer runners wanted, nothing to clean up. |
+| `terminated` | `pending` | Cancelled: fewer runners wanted, or the scale set paused; nothing to clean up. |
 | `terminated` | `stopping` | Its microVM is gone and no registration of it can run a job. |
 
 Rules:

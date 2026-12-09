@@ -47,6 +47,8 @@ type fakeGitHub struct {
 	// opened counts the sessions opened, and openErr fails opening one.
 	opened  int
 	openErr error
+	// onJIT, if set, runs during each JIT config request.
+	onJIT func()
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -86,8 +88,11 @@ func (g *fakeGitHub) GenerateJitRunnerConfig(ctx context.Context, s *scaleset.Ru
 		return nil, err
 	}
 	g.mu.Lock()
-	block := g.jitBlocks
+	block, on := g.jitBlocks, g.onJIT
 	g.mu.Unlock()
+	if on != nil {
+		on()
+	}
 	if block {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -1099,5 +1104,102 @@ func TestTheSessionEndsOnlyAfterScalingWrites(t *testing.T) {
 	<-ended
 	if p := h.phases(); p["pending"] != 2 {
 		t.Fatalf("phases %v", p)
+	}
+}
+
+func TestAPausedScaleSetEmpties(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.w.breakers = newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.now })
+	a := h.join("fsn1-01")
+	for _, name := range []string{"fc-idle", "fc-taken", "fc-busy", "fc-exited"} {
+		h.registering(a, name)
+	}
+	h.live(4)
+	h.reconcile() // registers all four
+	ctx := context.Background()
+	now := h.now.UnixMilli()
+	h.tx(func(q *db.Queries, rev int64) error {
+		for _, name := range []string{"fc-idle", "fc-taken", "fc-busy"} {
+			if _, err := q.MarkIdle(ctx, db.MarkIdleParams{Now: now, Revision: rev, Name: name}); err != nil {
+				return err
+			}
+		}
+		if _, err := q.MarkBusy(ctx, db.MarkBusyParams{Now: now, Revision: rev, Name: "fc-busy"}); err != nil {
+			return err
+		}
+		// It took a job as the scale set was paused, so no message says so.
+		if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: endExited, Now: now, Revision: rev, Name: "fc-exited"}); err != nil {
+			return err
+		}
+		return q.InsertRunner(ctx, db.InsertRunnerParams{Name: "fc-pending", ScaleSet: "linux", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: now})
+	})
+	// fc-taken was just given a job: GitHub refuses.
+	h.gh.removeErr[h.gh.runners["fc-taken"]] = fmt.Errorf("refused: %w", scaleset.JobStillRunningError)
+	setPaused(t, h, true)
+	h.reconcile()
+
+	if rn := h.runner("fc-pending"); rn.Phase != agentapi.PhaseTerminated || rn.EndReason != endPaused {
+		t.Fatalf("fc-pending: %s %q", rn.Phase, rn.EndReason)
+	}
+	if rn := h.runner("fc-idle"); rn.Phase != agentapi.PhaseStopping || rn.EndReason != endPaused || rn.Registration != "removed" {
+		t.Fatalf("fc-idle: %s %q %s", rn.Phase, rn.EndReason, rn.Registration)
+	}
+	if rn := h.runner("fc-taken"); rn.Phase != agentapi.PhaseIdle {
+		t.Fatalf("a runner GitHub refused to remove is %s", rn.Phase)
+	}
+	if rn := h.runner("fc-busy"); rn.Phase != agentapi.PhaseBusy {
+		t.Fatalf("a busy runner is %s", rn.Phase)
+	}
+	if rn := h.runner("fc-exited"); rn.EndReason != endCompleted {
+		t.Fatalf("an exit while paused ended as %q", rn.EndReason)
+	}
+	h.w.breakers.mu.Lock()
+	_, settled := h.w.breakers.settled["fc-exited"]
+	h.w.breakers.mu.Unlock()
+	if !settled {
+		t.Fatal("the breakers weren't told the exit was a short job")
+	}
+	if p := h.phases(); p["pending"] != 0 || p["registering"] != 0 {
+		t.Fatalf("runners added while paused: %v", p)
+	}
+}
+
+func TestPausingWaitsForScalingWrites(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.live(2)
+	paused := make(chan struct{})
+	h.w.afterScaleCheck = func() {
+		h.w.afterScaleCheck = nil
+		go func() {
+			setPaused(t, h, true)
+			close(paused)
+		}()
+		select {
+		case <-paused:
+			t.Error("pausing didn't wait for scaling's writes")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	h.reconcile()
+	<-paused
+	// Added before the pause, and cancelled by it.
+	h.reconcile()
+	if p := h.phases(); p["pending"] != 0 {
+		t.Fatalf("phases %v", p)
+	}
+}
+
+func TestARunnerRegisteredAfterAPauseIsntPublished(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.gh.onJIT = func() {
+		h.gh.onJIT = nil
+		setPaused(t, h, true)
+	}
+	h.w.reconcile(context.Background())
+	if rn := h.runner("fc-1"); rn.Phase == agentapi.PhaseStarting || rn.Registration != "removed" {
+		t.Fatalf("fc-1 is %s, registration %s", rn.Phase, rn.Registration)
 	}
 }
