@@ -40,7 +40,10 @@ type fakeGitHub struct {
 	removeBlocks map[int]bool
 	removed      []int
 	lookups      []string
-	sess         *fakeSession
+	// lookupErr fails lookups by name, and onLookup runs during each.
+	lookupErr error
+	onLookup  func()
+	sess      *fakeSession
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -124,8 +127,17 @@ func (g *fakeGitHub) GetRunnerByName(ctx context.Context, name string) (*scalese
 		return nil, ctx.Err()
 	}
 	g.mu.Lock()
+	on := g.onLookup
+	g.mu.Unlock()
+	if on != nil {
+		on()
+	}
+	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.lookups = append(g.lookups, name)
+	if g.lookupErr != nil {
+		return nil, g.lookupErr
+	}
 	if id, ok := g.runners[name]; ok {
 		return &scaleset.RunnerReference{ID: id, Name: name}, nil
 	}

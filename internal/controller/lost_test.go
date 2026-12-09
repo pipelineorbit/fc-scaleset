@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -172,4 +173,111 @@ func TestLostServersAreRecordedAndWakeTheWorkers(t *testing.T) {
 		kinds = append(kinds, e.Kind)
 	}
 	require.Equal(t, []string{"server-back", "server-lost"}, kinds)
+}
+
+// lostRunners puts runners on a server in the given phases, registered.
+func lostRunners(h *workerHarness, a agent, phases map[string]string) {
+	h.t.Helper()
+	ctx := context.Background()
+	for name := range phases {
+		h.registering(a, name)
+	}
+	h.live(len(phases))
+	h.reconcile()
+	h.tx(func(q *db.Queries, rev int64) error {
+		for name, phase := range phases {
+			var err error
+			switch phase {
+			case agentapi.PhaseIdle:
+				_, err = q.MarkIdle(ctx, db.MarkIdleParams{Now: h.now.UnixMilli(), Revision: rev, Name: name})
+			case agentapi.PhaseBusy:
+				_, err = q.MarkBusy(ctx, db.MarkBusyParams{Now: h.now.UnixMilli(), Revision: rev, Name: name})
+			case "completed":
+				if _, err = q.MarkBusy(ctx, db.MarkBusyParams{Now: h.now.UnixMilli(), Revision: rev, Name: name}); err == nil {
+					_, err = q.CompleteRunner(ctx, db.CompleteRunnerParams{StopAt: h.now.Add(completedGrace).UnixMilli(), Now: h.now.UnixMilli(), Revision: rev, Name: name})
+				}
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func TestAMicroVMIsntTakenAsGoneOnceItsServerIsBack(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	lostRunners(h, a, map[string]string{"fc-done": "completed", "fc-busy": agentapi.PhaseBusy})
+	h.w.lockServer = func(id string) func() { return h.srv.lockServers([]string{id}) }
+
+	// Lost when the pass looked, back by the time it would write: its
+	// report may have shown the microVM running.
+	checks := 0
+	h.w.serverLost = func(id string) bool { checks++; return checks <= 2 }
+	h.reconcile()
+	require.Nil(t, h.runner("fc-done").VMGoneAt)
+
+	// The same while a busy runner is looked up.
+	lost := true
+	h.w.serverLost = func(string) bool { return lost }
+	h.reconcile()
+	h.gh.mu.Lock()
+	delete(h.gh.runners, "fc-busy")
+	h.gh.onLookup = func() { lost = false }
+	h.gh.mu.Unlock()
+	h.now = h.now.Add(lostBusyCheckEvery)
+	h.reconcile()
+	rn := h.runner("fc-busy")
+	require.Equal(t, agentapi.PhaseBusy, rn.Phase)
+	require.Nil(t, rn.VMGoneAt)
+}
+
+func TestARunnerStartingOnALostServerEndsAsLost(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	lostRunners(h, a, map[string]string{"fc-starting": agentapi.PhaseStarting})
+	// By the time a server is lost, a runner starting there is past its
+	// boot timeout too.
+	h.now = h.now.Add(leaseDuration + 5*time.Minute)
+	h.w.serverLost = func(string) bool { return true }
+	h.reconcile()
+	require.Equal(t, endLost, h.runner("fc-starting").EndReason)
+}
+
+func TestAFailedLookupOfABusyRunnerOnALostServerWaitsAMinute(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	a := h.join("fsn1-01")
+	lostRunners(h, a, map[string]string{"fc-busy": agentapi.PhaseBusy})
+	h.w.serverLost = func(string) bool { return true }
+	h.reconcile()
+	h.gh.mu.Lock()
+	h.gh.lookupErr = errors.New("rate limited")
+	h.gh.mu.Unlock()
+	h.now = h.now.Add(lostBusyCheckEvery)
+	count := func() int {
+		h.gh.mu.Lock()
+		defer h.gh.mu.Unlock()
+		return len(h.gh.lookups)
+	}
+	_ = h.w.reconcile(context.Background())
+	require.Equal(t, 1, count())
+	_ = h.w.reconcile(context.Background())
+	require.Equal(t, 1, count(), "not again on the next pass")
+	h.now = h.now.Add(lostBusyRetry)
+	_ = h.w.reconcile(context.Background())
+	require.Equal(t, 2, count())
+}
+
+func TestAServerThatJustJoinedIsntLost(t *testing.T) {
+	h := newHarness(t)
+	advance := h.fakeClock()
+	h.srv.started = h.srv.now()
+	// Up longer than a lease and the time to lose, within the token's TTL.
+	advance(10 * time.Minute)
+	a := h.join("fsn1-01")
+	require.False(t, h.srv.lost(a.id, 5*time.Minute))
+	require.Equal(t, healthNotReady, h.srv.health(a.id, 5*time.Minute))
+	advance(leaseDuration + 5*time.Minute)
+	require.True(t, h.srv.lost(a.id, 5*time.Minute))
 }

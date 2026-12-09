@@ -103,6 +103,9 @@ type serverState struct {
 	// usage.
 	renewed, touched, wrote time.Time
 	lastFacts               string
+	// joined is when the server joined, if it did since the controller
+	// started.
+	joined time.Time
 	// poll is closed to end the server's waiting long poll when a new one
 	// arrives.
 	poll chan struct{}
@@ -287,6 +290,12 @@ func (s *agentServer) join(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.unavailable(w, "join", err)
 	default:
+		// Its lease runs from its join at the earliest, like everyone's
+		// from the controller's start.
+		st := s.state(out.ServerID)
+		s.mu.Lock()
+		st.joined = s.now()
+		s.mu.Unlock()
 		s.logger.Info("a server joined", "server", req.Name, "serverID", out.ServerID)
 		writeJSON(w, out)
 	}
@@ -782,12 +791,17 @@ func (s *agentServer) leaseRenewed(serverID string) (time.Time, bool) {
 
 // lost reports whether a server has been without a lease for after: its
 // lease ran out (it renews with every report from its current run, and
-// from this controller's start at the latest) at least after ago.
+// runs from this controller's start or the server's join at the latest)
+// at least after ago.
 func (s *agentServer) lost(serverID string, after time.Duration) bool {
 	s.mu.Lock()
 	since := s.started
-	if st, ok := s.servers[serverID]; ok && st.renewed.After(since) {
-		since = st.renewed
+	if st, ok := s.servers[serverID]; ok {
+		for _, t := range []time.Time{st.joined, st.renewed} {
+			if t.After(since) {
+				since = t
+			}
+		}
 	}
 	s.mu.Unlock()
 	return s.now().Sub(since) >= leaseDuration+after

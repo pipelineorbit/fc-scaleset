@@ -101,7 +101,8 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		}
 		workers[ss.Name] = newWorker(ss, gh, caCerts, workerDeps{
 			store: st, jit: srv.jit, notify: srv.notify, logger: logger.With("component", "worker"),
-			wakeScheduler: sched.wake, serverLost: serverLost, version: opts.Version, owner: "fc-scaleset@" + owner,
+			wakeScheduler: sched.wake, serverLost: serverLost,
+			lockServer: func(id string) func() { return srv.lockServers([]string{id}) }, version: opts.Version, owner: "fc-scaleset@" + owner,
 		})
 	}
 

@@ -63,6 +63,9 @@ const (
 // GitHub fails its job and removes it.
 const lostBusyCheckEvery = 15 * time.Minute
 
+// lostBusyRetry is how soon a lookup that failed is tried again.
+const lostBusyRetry = time.Minute
+
 // worker runs one scale set: its listener, which records GitHub's job
 // messages, and a reconcile loop, which adds and removes runners and talks
 // to GitHub about registrations.
@@ -81,8 +84,11 @@ type worker struct {
 	now    func() time.Time
 	// wakeScheduler, if set, is called when runners are added.
 	wakeScheduler func()
-	// serverLost, if set, reports whether a server is lost.
+	// serverLost, if set, reports whether a server is lost, and
+	// lockServer takes its apply lock, so taking a lost server's microVMs
+	// as gone can't follow a report that shows them running.
 	serverLost func(id string) bool
+	lockServer func(id string) (unlock func())
 
 	wakeCh chan struct{}
 	// callTimeout and passBudget are gitHubCallTimeout and
@@ -151,6 +157,7 @@ type workerDeps struct {
 	now           func() time.Time
 	wakeScheduler func()
 	serverLost    func(id string) bool
+	lockServer    func(id string) (unlock func())
 	version       string
 	owner         string
 }
@@ -162,7 +169,7 @@ func newWorker(cfg ScaleSetConfig, gh gitHubAPI, caCerts string, d workerDeps) *
 	return &worker{
 		name: cfg.Name, cfg: cfg, gh: gh, caCerts: caCerts, version: d.version, owner: d.owner,
 		store: d.store, jit: d.jit, notify: d.notify, logger: d.logger.With("scaleSet", cfg.Name), now: d.now,
-		wakeScheduler: d.wakeScheduler, serverLost: d.serverLost, wakeCh: make(chan struct{}, 1), lostChecked: map[string]time.Time{},
+		wakeScheduler: d.wakeScheduler, serverLost: d.serverLost, lockServer: d.lockServer, wakeCh: make(chan struct{}, 1), lostChecked: map[string]time.Time{},
 		callTimeout: gitHubCallTimeout, passBudget: gitHubPassBudget,
 	}
 }
@@ -715,7 +722,10 @@ func (w *worker) giveUpLost(ctx context.Context, runners []db.Runner, removals *
 		case "registering":
 			registering = append(registering, rn)
 		case agentapi.PhaseStarting, agentapi.PhaseIdle:
-			if !slices.ContainsFunc(*removals, func(r removal) bool { return r.runner.Name == rn.Name }) {
+			// Lost outranks a timeout: the server went first.
+			if i := slices.IndexFunc(*removals, func(r removal) bool { return r.runner.Name == rn.Name }); i >= 0 {
+				(*removals)[i].reason = endLost
+			} else {
 				*removals = append(*removals, removal{rn, endLost})
 			}
 		case agentapi.PhaseStopping:
@@ -736,29 +746,56 @@ func (w *worker) giveUpLost(ctx context.Context, runners []db.Runner, removals *
 			delete(w.lostChecked, name)
 		}
 	}
-	if len(registering) == 0 && len(stopping) == 0 {
-		return nil
-	}
-	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+	if len(registering) > 0 {
+		// Never given to the agent: nothing of them runs there.
+		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+			for _, rn := range registering {
+				if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endLost, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 		for _, rn := range registering {
-			if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endLost, Now: now, Revision: rev, Name: rn.Name}); err != nil {
-				return err
-			}
+			w.jit.drop(rn.Name)
 		}
-		for _, rn := range stopping {
-			if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: rn.Name}); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
 	}
-	for _, rn := range registering {
-		w.jit.drop(rn.Name)
+	for _, rn := range stopping {
+		if err := w.markLostVMGone(ctx, rn, nil); err != nil && !errors.Is(err, errServerBack) {
+			return err
+		}
 	}
 	return nil
 }
+
+// markLostVMGone takes a runner's microVM as gone, and does more in the
+// same transaction, if its server is still lost. It's checked again under
+// the server's apply lock: a server that reported meanwhile may have shown
+// the microVM running, and taking it as gone after that would free room
+// the microVM still uses. It returns errServerBack if the server is back.
+func (w *worker) markLostVMGone(ctx context.Context, rn db.Runner, more func(q *db.Queries, rev, now int64) error) error {
+	if w.lockServer != nil {
+		defer w.lockServer(*rn.ServerID)()
+	}
+	if !w.serverLost(*rn.ServerID) {
+		return errServerBack
+	}
+	return w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		if more != nil {
+			if err := more(q, rev, now); err != nil {
+				return err
+			}
+		}
+		_, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: rn.Name})
+		return err
+	})
+}
+
+// errServerBack says a lost server reported again: its agent says what
+// runs there.
+var errServerBack = errors.New("the server is back")
 
 // checkLostBusy looks up busy runners on lost servers, each every
 // lostBusyCheckEvery: one GitHub no longer has, its job is over, and it
@@ -780,6 +817,8 @@ func (w *worker) checkLostBusy(ctx, gh context.Context) error {
 		ref, err := w.gh.GetRunnerByName(callCtx, rn.Name)
 		cancel()
 		if err != nil && !gone(err) {
+			// Tried again in a minute, not every pass.
+			w.lostChecked[rn.Name] = w.now().Add(lostBusyRetry - lostBusyCheckEvery)
 			errs = append(errs, fmt.Errorf("failed to look up runner %s: %w", rn.Name, err))
 			continue
 		}
@@ -787,16 +826,17 @@ func (w *worker) checkLostBusy(ctx, gh context.Context) error {
 		if err == nil && ref != nil {
 			continue
 		}
-		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		err = w.markLostVMGone(ctx, rn, func(q *db.Queries, rev, now int64) error {
 			if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: endLost, Now: now, Revision: rev, Name: rn.Name}); err != nil {
-				return err
-			}
-			if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: rn.Name}); err != nil {
 				return err
 			}
 			_, err := q.MarkRegistrationRemoved(ctx, rn.Name)
 			return err
-		}); err != nil {
+		})
+		if errors.Is(err, errServerBack) {
+			continue
+		}
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
