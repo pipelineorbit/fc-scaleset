@@ -257,6 +257,43 @@ func (w *worker) endAbandoned(ctx context.Context, runners []db.Runner) error {
 	return nil
 }
 
+// dropUnregistered ends the runners placed but not yet registered while
+// the scale set has no listener: only a live listener registers them, and
+// meanwhile they'd hold their room, and a breaker's trial, for nothing.
+// Nothing of them exists on GitHub or on their server. Once the listener
+// is back, scaling adds runners as needed.
+func (w *worker) dropUnregistered(ctx context.Context, runners []db.Runner) error {
+	if w.listening() {
+		return nil
+	}
+	var drop []db.Runner
+	for _, rn := range runners {
+		if rn.Phase == "registering" && rn.Registration == "none" {
+			drop = append(drop, rn)
+		}
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		for _, rn := range drop {
+			if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endInterrupted, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, rn := range drop {
+		w.registeringEnded(1, rn, endInterrupted)
+	}
+	if w.wakeScheduler != nil {
+		w.wakeScheduler()
+	}
+	return nil
+}
+
 // registeringEnded tells the breakers a registering runner ended, so a
 // trial it held is freed at once, not once its registration is cleaned
 // up, which can take ten minutes. These ends count against nothing.
@@ -670,6 +707,9 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 		w.afterSnapshot()
 	}
 	if err := w.endAbandoned(ctx, runners); err != nil {
+		return nil, nil, err
+	}
+	if err := w.dropUnregistered(ctx, runners); err != nil {
 		return nil, nil, err
 	}
 	now := w.now()

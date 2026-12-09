@@ -821,3 +821,22 @@ func TestARunnerWhoseJobCompletedBeforeItStartedCountsAsListening(t *testing.T) 
 	require.Equal(t, agentapi.PhaseStopping, h.runner("fc-trial").Phase)
 	require.False(t, brk.sets[breakerKey{"linux", a.id}].open)
 }
+
+func TestARunnerPlacedBeforeItsListenerWentDownFreesItsTrial(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	brk := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.now })
+	h.w.breakers = brk
+	a := h.join("fsn1-01")
+	for _, name := range []string{"x", "y", "z"} {
+		brk.ended(db.Runner{Name: name, ScaleSet: "other", ServerID: &a.id, ServerName: a.name}, endBootFailed)
+	}
+	h.now = h.now.Add(breakerFirstWait)
+	// Placed as the server's trial, then the listener went down before
+	// it was registered.
+	h.registering(a, "fc-trial")
+	brk.placed("linux", a.id, "fc-trial")
+	h.reconcile()
+	require.Equal(t, endInterrupted, h.runner("fc-trial").EndReason)
+	ok, tr, _ := brk.allows("other", a.id, false)
+	require.True(t, ok && tr.server, "other scale sets can use the server again")
+}

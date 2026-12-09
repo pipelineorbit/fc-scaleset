@@ -118,7 +118,10 @@ their state: `ready`, `not ready` (no report in the last 40 seconds) or
    controller removes what's left of the runner.
 
 A runner that never listens is removed after 5 minutes, through GitHub first,
-so a runner that took a job meanwhile finishes it. Images are resolved and
+so a runner that took a job meanwhile finishes it. A runner placed but not
+yet registered when its scale set's listener goes down is dropped, since
+only a live listener registers runners; once the listener is back, it adds
+the runners its jobs need. Images are resolved and
 checked before they're used: a tag pushed with something that isn't a runner
 image, or whose root file system doesn't fit the scale set's disk, isn't
 rolled out, and the scale set keeps the image it has.

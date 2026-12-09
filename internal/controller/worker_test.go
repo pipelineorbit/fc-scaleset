@@ -381,15 +381,20 @@ func TestWorkerRemovesIdleRunnersThroughGitHub(t *testing.T) {
 func TestWorkerRegistersPlacedRunners(t *testing.T) {
 	h := newWorkerHarness(t, nil)
 	a := h.join("fsn1-01")
-	h.registering(a, "fc-1")
-	// Not while the listener is down, though it set the scale set up.
+	h.registering(a, "fc-0")
+	// Not while the listener is down, though it set the scale set up: the
+	// runner is dropped, with nothing of it on GitHub.
 	h.w.mu.Lock()
 	h.w.scaleSetID = 42
 	h.w.mu.Unlock()
 	h.reconcile()
-	if rn := h.runner("fc-1"); rn.Phase != "registering" || rn.Registration != "none" {
-		t.Fatalf("registered without a listener: %s %s", rn.Phase, rn.Registration)
+	if rn := h.runner("fc-0"); rn.Phase == "registering" || rn.Registration != "none" || rn.EndReason != endInterrupted {
+		t.Fatalf("without a listener: %s %s %q", rn.Phase, rn.Registration, rn.EndReason)
 	}
+	if _, ok := h.gh.runners["fc-0"]; ok {
+		t.Fatal("registered without a listener")
+	}
+	h.registering(a, "fc-1")
 	h.live(1)
 	h.reconcile()
 	rn := h.runner("fc-1")
