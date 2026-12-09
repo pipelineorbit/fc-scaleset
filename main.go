@@ -59,6 +59,9 @@ type actions struct {
 	ctlStatus          func(context.Context, CtlConfig) error
 	ctlScaleSets       func(context.Context, CtlConfig) error
 	ctlRunners         func(context.Context, CtlConfig) error
+	ctlServerLabel     func(context.Context, CtlConfig) error
+	ctlServerDelete    func(context.Context, CtlConfig) error
+	ctlRunnerStop      func(context.Context, CtlConfig) error
 }
 
 func defaultActions() actions {
@@ -67,6 +70,7 @@ func defaultActions() actions {
 		controller: runController, ctlJoinToken: ctlJoinToken, ctlServers: ctlServers,
 		ctlJoinTokens: ctlJoinTokens, ctlJoinTokenDelete: ctlJoinTokenDelete, ctlServer: ctlServer,
 		ctlStatus: ctlStatus, ctlScaleSets: ctlScaleSets, ctlRunners: ctlRunners,
+		ctlServerLabel: ctlServerLabel, ctlServerDelete: ctlServerDelete, ctlRunnerStop: ctlRunnerStop,
 	}
 }
 

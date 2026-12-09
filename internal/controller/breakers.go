@@ -535,3 +535,15 @@ func (bs *breakers) list() []openBreaker {
 	})
 	return out
 }
+
+// forgetServer drops the breakers of a server that was deleted.
+func (bs *breakers) forgetServer(id string) {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	delete(bs.servers, id)
+	for k := range bs.sets {
+		if k.serverID == id {
+			delete(bs.sets, k)
+		}
+	}
+}

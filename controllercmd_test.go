@@ -258,3 +258,40 @@ func TestStatusFindsWarningsBehindManyEvents(t *testing.T) {
 func TestEventTextIsMadeSafeForATerminal(t *testing.T) {
 	assert.Equal(t, "duplicate layer type application/x evil[31m", printable("duplicate layer type application/x\x1b[2J\x1b]0;pwned\x07\nevil\u009b[31m"))
 }
+
+func TestCtlChangeCommands(t *testing.T) {
+	var got []CtlConfig
+	record := func(_ context.Context, c CtlConfig) error { got = append(got, c); return nil }
+	a := defaultActions()
+	a.ctlServerLabel, a.ctlServerDelete, a.ctlRunnerStop = record, record, record
+	for _, args := range [][]string{
+		{"ctl", "server", "label", "fsn1-01", "pool=big", "zone-", "--dedicated", "pool"},
+		{"ctl", "server", "label", "fsn1-02", "--dedicated", ""},
+		{"ctl", "server", "delete", "fsn1-03", "--force"},
+		{"ctl", "runner", "stop", "fc-1"},
+	} {
+		cmd := newCommand(a)
+		cmd.SetArgs(args)
+		require.NoError(t, cmd.Execute(), args)
+	}
+	require.Len(t, got, 4)
+	assert.Equal(t, "fsn1-01", got[0].Target)
+	assert.Equal(t, []string{"pool=big", "zone-"}, got[0].LabelArgs)
+	assert.True(t, got[0].SetDedicated)
+	assert.Equal(t, []string{"pool"}, got[0].Dedicated)
+	assert.True(t, got[1].SetDedicated)
+	assert.True(t, got[2].Force)
+	assert.Equal(t, "fc-1", got[3].Target)
+
+	// Nothing to change is an error.
+	cmd := newCommand(a)
+	cmd.SetArgs([]string{"ctl", "server", "label", "fsn1-01"})
+	require.Error(t, cmd.Execute())
+
+	set, remove, err := parseLabelArgs([]string{"a=b", "c-", "d="})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"a": "b", "d": ""}, set)
+	assert.Equal(t, []string{"c"}, remove)
+	_, _, err = parseLabelArgs([]string{"oops"})
+	require.Error(t, err)
+}

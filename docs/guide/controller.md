@@ -142,6 +142,23 @@ fails after `--timeout`. Restarting an agent stops every microVM it runs,
 busy ones too, so drain first. Each change is logged and recorded as an
 event.
 
+To change a server's labels, or which of them it's dedicated to:
+
+```sh
+sudo fc-scaleset ctl server label fsn1-01 pool=big zone-   # set pool, remove zone
+sudo fc-scaleset ctl server label fsn1-01 --dedicated pool # only scale sets asking for pool
+```
+
+New runners follow the labels; running ones aren't moved. To retire a
+server, drain it, then `ctl server delete fsn1-01`. That forgets it and
+revokes its token: its agent stops its microVMs and exits, and the name can
+be used again. A server with runners is refused unless `--force`, which
+stops them, busy ones too.
+
+`ctl runner stop <runner>` stops one runner at once, busy or not, so a job
+it's running fails; its registration is removed from GitHub, and scaling
+replaces it if it's still wanted.
+
 ## What happens to a job
 
 1. GitHub tells the scale set's listener a job is waiting. The controller

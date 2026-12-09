@@ -48,6 +48,12 @@ type CtlConfig struct {
 	// ScaleSet and Server filter ctl runners.
 	ScaleSet string
 	Server   string
+	// LabelArgs are ctl server label's key=value and key- arguments, and
+	// SetDedicated says --dedicated was given.
+	LabelArgs    []string
+	SetDedicated bool
+	// Force makes ctl server delete stop the server's runners.
+	Force bool
 }
 
 func (c *CtlConfig) Validate() error { return nil }
@@ -160,6 +166,41 @@ func newCtlCommand(a actions) *cobra.Command {
 		}
 		server.AddCommand(c)
 	}
+	label := &cobra.Command{
+		Use:   "label <server> key=value... [key-]...",
+		Short: "Set or remove a server's labels, or dedicate some",
+		Long: "Set labels (key=value) and remove them (key-). --dedicated replaces which labels are dedicated: " +
+			"only scale sets asking for them run there. New runners follow the labels; running ones aren't moved.",
+		Args: cobra.MinimumNArgs(1), SilenceUsage: true, SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg.Target, cfg.LabelArgs = args[0], args[1:]
+			cfg.SetDedicated = cmd.Flags().Changed("dedicated")
+			if len(cfg.LabelArgs) == 0 && !cfg.SetDedicated {
+				return errors.New("give labels to set (key=value) or remove (key-), or --dedicated")
+			}
+			return commandRunner(&cfg, func(ctx context.Context) error { return a.ctlServerLabel(ctx, cfg) }, nil)(cmd, args)
+		},
+	}
+	label.Flags().StringSliceVar(&cfg.Dedicated, "dedicated", nil, "The labels the server is dedicated to, replacing the ones it had (empty for none)")
+	del2 := &cobra.Command{
+		Use:   "delete <server>",
+		Short: "Forget a server and revoke its token",
+		Long: "Forget the server and revoke its token: its agent stops its microVMs and exits, and its name can be used again. " +
+			"Refused while it has runners, unless --force, which stops them, busy ones too.",
+		Args: cobra.ExactArgs(1), SilenceUsage: true, SilenceErrors: true,
+		RunE: withTarget(&cfg, commandRunner(&cfg, func(ctx context.Context) error { return a.ctlServerDelete(ctx, cfg) }, nil)),
+	}
+	del2.Flags().BoolVar(&cfg.Force, "force", false, "Stop its runners, busy ones too")
+	server.AddCommand(label, del2)
+
+	runner := &cobra.Command{Use: "runner", Short: "Act on one runner", Args: cobra.NoArgs}
+	runner.AddCommand(&cobra.Command{
+		Use: "stop <runner>", Short: "Stop a runner at once, busy or not",
+		Long: "Stop the runner at once: its agent stops its microVM, busy or not, so a job it runs fails. " +
+			"Its registration is removed from GitHub.",
+		Args: cobra.ExactArgs(1), SilenceUsage: true, SilenceErrors: true,
+		RunE: withTarget(&cfg, commandRunner(&cfg, func(ctx context.Context) error { return a.ctlRunnerStop(ctx, cfg) }, nil)),
+	})
 
 	servers := &cobra.Command{
 		Use:           "servers",
@@ -185,7 +226,7 @@ func newCtlCommand(a actions) *cobra.Command {
 	runners := simple("runners", "List the runners that aren't terminated", a.ctlRunners)
 	runners.Flags().StringVar(&cfg.ScaleSet, "scale-set", "", "Only this scale set's")
 	runners.Flags().StringVar(&cfg.Server, "server", "", "Only this server's")
-	cmd.AddCommand(joinToken, servers, server, status, scaleSets, runners)
+	cmd.AddCommand(joinToken, servers, server, status, scaleSets, runners, runner)
 	return cmd
 }
 
@@ -540,4 +581,66 @@ func ctlStatus(ctx context.Context, c CtlConfig) error {
 // have been cleaned when they were recorded.
 func printable(s string) string {
 	return strings.Join(strings.Fields(agentapi.Sanitize(s, len(s)+utf8.UTFMax)), " ")
+}
+
+// parseLabelArgs splits key=value and key- arguments.
+func parseLabelArgs(args []string) (map[string]string, []string, error) {
+	set := map[string]string{}
+	var remove []string
+	for _, a := range args {
+		if k, v, ok := strings.Cut(a, "="); ok {
+			set[k] = v
+			continue
+		}
+		if k, ok := strings.CutSuffix(a, "-"); ok && k != "" {
+			remove = append(remove, k)
+			continue
+		}
+		return nil, nil, fmt.Errorf("%q is neither key=value nor key-", a)
+	}
+	return set, remove, nil
+}
+
+func ctlServerLabel(ctx context.Context, c CtlConfig) error {
+	set, remove, err := parseLabelArgs(c.LabelArgs)
+	if err != nil {
+		return err
+	}
+	req := controller.LabelRequest{Set: set, Remove: remove}
+	if c.SetDedicated {
+		dedicated := slices.DeleteFunc(slices.Clone(c.Dedicated), func(s string) bool { return s == "" })
+		req.Dedicated = &dedicated
+	}
+	out, err := controller.NewAdminClient(c.AdminSocket).LabelServer(ctx, c.Target, req)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "%s: labels %s", c.Target, labelsText(out.Labels))
+	if len(out.Dedicated) > 0 {
+		fmt.Fprintf(os.Stderr, ", dedicated to %s", strings.Join(out.Dedicated, ","))
+	}
+	fmt.Fprintln(os.Stderr, ".")
+	return nil
+}
+
+func ctlServerDelete(ctx context.Context, c CtlConfig) error {
+	out, err := controller.NewAdminClient(c.AdminSocket).DeleteServer(ctx, c.Target, c.Force)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Deleted %s; its agent stops its microVMs and exits at its next request.", c.Target)
+	if out.RunnersStopped > 0 {
+		fmt.Fprintf(os.Stderr, " Stopped %d runners.", out.RunnersStopped)
+	}
+	fmt.Fprintln(os.Stderr)
+	return nil
+}
+
+func ctlRunnerStop(ctx context.Context, c CtlConfig) error {
+	rn, err := controller.NewAdminClient(c.AdminSocket).StopRunner(ctx, c.Target)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Stopping %s (it was %s).\n", c.Target, rn.Phase)
+	return nil
 }

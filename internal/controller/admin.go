@@ -200,6 +200,22 @@ type adminDeps struct {
 	changed func()
 	// breakers, if set, are the open breakers.
 	breakers func() []openBreaker
+	// agents, if set, changes servers and runners under the agent
+	// server's locks.
+	agents *agentServer
+}
+
+// opError answers an operation's error: 404 for something that isn't
+// there, 409 for what its state doesn't allow, 503 otherwise.
+func opError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errNotFound):
+		http.Error(w, strings.TrimPrefix(err.Error(), errNotFound.Error()+": "), http.StatusNotFound)
+	case errors.Is(err, errConflict):
+		http.Error(w, strings.TrimPrefix(err.Error(), errConflict.Error()+": "), http.StatusConflict)
+	default:
+		http.Error(w, "the controller couldn't do it; see its log", http.StatusServiceUnavailable)
+	}
 }
 
 // adminHandler answers ctl.
@@ -344,6 +360,47 @@ func adminHandler(d adminDeps) http.Handler {
 		}
 		writeJSON(w, out)
 	})
+	mux.HandleFunc("POST /servers/{name}/labels", func(w http.ResponseWriter, r *http.Request) {
+		var req LabelRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+			http.Error(w, "the request isn't JSON of the right shape", http.StatusBadRequest)
+			return
+		}
+		labels, dedicated, err := d.agents.labelServer(r.Context(), r.PathValue("name"), req.Set, req.Remove, req.Dedicated)
+		if err != nil {
+			logger.Warn("failed to label a server", "error", err)
+			opError(w, err)
+			return
+		}
+		if d.changed != nil {
+			d.changed()
+		}
+		writeJSON(w, LabelResponse{Labels: labels, Dedicated: dedicated})
+	})
+	mux.HandleFunc("DELETE /servers/{name}", func(w http.ResponseWriter, r *http.Request) {
+		stopped, err := d.agents.deleteServer(r.Context(), r.PathValue("name"), r.URL.Query().Get("force") == "true")
+		if err != nil {
+			logger.Warn("failed to delete a server", "error", err)
+			opError(w, err)
+			return
+		}
+		if d.changed != nil {
+			d.changed()
+		}
+		writeJSON(w, DeleteServerResponse{RunnersStopped: stopped})
+	})
+	mux.HandleFunc("POST /runners/{name}/stop", func(w http.ResponseWriter, r *http.Request) {
+		rn, err := d.agents.stopRunner(r.Context(), r.PathValue("name"))
+		if err != nil {
+			logger.Warn("failed to stop a runner", "error", err)
+			opError(w, err)
+			return
+		}
+		if d.changed != nil {
+			d.changed()
+		}
+		writeJSON(w, runnerInfo(rn))
+	})
 	mux.HandleFunc("GET /scalesets", func(w http.ResponseWriter, r *http.Request) {
 		rows, err := st.Read.ListScaleSets(r.Context())
 		if err != nil {
@@ -474,6 +531,25 @@ func runnerInfo(rn db.Runner) RunnerInfo {
 		Name: rn.Name, ScaleSet: rn.ScaleSet, Phase: rn.Phase, Server: rn.ServerName, Image: rn.Image,
 		CreatedAt: time.UnixMilli(rn.CreatedAt), Stopping: rn.Desired == "stopped", EndReason: rn.EndReason,
 	}
+}
+
+// LabelRequest changes a server's labels: Set adds or replaces, Remove
+// drops, and Dedicated, if given, replaces which are dedicated.
+type LabelRequest struct {
+	Set       map[string]string `json:"set"`
+	Remove    []string          `json:"remove"`
+	Dedicated *[]string         `json:"dedicated"`
+}
+
+// LabelResponse is a server's labels after a change.
+type LabelResponse struct {
+	Labels    map[string]string `json:"labels"`
+	Dedicated []string          `json:"dedicated"`
+}
+
+// DeleteServerResponse says how many runners deleting a server stopped.
+type DeleteServerResponse struct {
+	RunnersStopped int `json:"runnersStopped"`
 }
 
 // ScaleSetInfo is a scale set as ctl lists it.
@@ -676,5 +752,27 @@ func (c *AdminClient) Events(ctx context.Context, limit int, before string) ([]E
 	}
 	var out []EventInfo
 	err := c.do(ctx, http.MethodGet, "/events?"+q.Encode(), nil, &out)
+	return out, err
+}
+
+// LabelServer changes a server's labels.
+func (c *AdminClient) LabelServer(ctx context.Context, name string, req LabelRequest) (LabelResponse, error) {
+	var out LabelResponse
+	err := c.do(ctx, http.MethodPost, "/servers/"+url.PathEscape(name)+"/labels", req, &out)
+	return out, err
+}
+
+// DeleteServer forgets a server and revokes its token. force stops its
+// runners; without it, a server with runners is refused.
+func (c *AdminClient) DeleteServer(ctx context.Context, name string, force bool) (DeleteServerResponse, error) {
+	var out DeleteServerResponse
+	err := c.do(ctx, http.MethodDelete, "/servers/"+url.PathEscape(name)+"?force="+strconv.FormatBool(force), nil, &out)
+	return out, err
+}
+
+// StopRunner stops a runner at once, busy or not.
+func (c *AdminClient) StopRunner(ctx context.Context, name string) (RunnerInfo, error) {
+	var out RunnerInfo
+	err := c.do(ctx, http.MethodPost, "/runners/"+url.PathEscape(name)+"/stop", nil, &out)
 	return out, err
 }
