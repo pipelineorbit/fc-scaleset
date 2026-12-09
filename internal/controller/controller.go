@@ -186,8 +186,9 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		_ = adminHTTP.Close()
 	}
 	stop()
+	// The admin listener removed its socket when it closed: removing the
+	// path again could take a newer controller's.
 	wg.Wait()
-	_ = os.Remove(opts.AdminSocket)
 	return runErr
 }
 
