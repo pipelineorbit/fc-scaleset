@@ -308,15 +308,21 @@ func (s *scheduler) serverViews(ctx context.Context) ([]*serverView, error) {
 }
 
 // heldBy says whether a scale set is held: its breakers are open on two
-// servers, or on the only one it can use.
+// servers, or on the only one it can use. Only ready servers it can use
+// count, so breakers left open on servers that went away don't hold it
+// forever: nothing would close them.
 func heldBy(ss scaleSetView, servers []*serverView, open map[string]bool) bool {
 	var usable []string
+	openThere := 0
 	for _, sv := range servers {
-		if sv.fits(ss.config) {
+		if sv.notReady == "" && sv.fits(ss.config) {
 			usable = append(usable, sv.ID)
+			if open[sv.ID] {
+				openThere++
+			}
 		}
 	}
-	return len(open) >= 2 || (len(usable) == 1 && open[usable[0]])
+	return openThere >= 2 || (len(usable) == 1 && open[usable[0]])
 }
 
 // trialKeys name the breakers that would let a runner through.

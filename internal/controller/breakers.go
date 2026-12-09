@@ -247,6 +247,10 @@ func (bs *breakers) ended(rn db.Runner, reason string) {
 		return
 	}
 	server, placed := *rn.ServerID, placedAt(rn)
+	// A runner let through that ends for a reason that isn't a failure
+	// (scaled down, lost, interrupted) frees its breaker's trial; one that
+	// failed opened the breaker again, which freed it.
+	defer bs.freeTrial(rn.Name)
 	switch {
 	case reason == endBootFailed, reason == endBootTimeout && !running:
 		if b := bs.server(server); b.fail(rn.Name, placed, now) {
@@ -390,10 +394,28 @@ func (bs *breakers) placed(scaleSet, serverID, runner string) {
 	t.placed(scaleSet, serverID, runner)
 }
 
-// forget drops what's kept about a runner that's terminated.
+// forget drops what's kept about a runner that's terminated, and frees
+// a trial it held.
 func (bs *breakers) forget(name string) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	delete(bs.running, name)
 	delete(bs.listened, name)
+	bs.freeTrial(name)
+}
+
+// freeTrial frees the trial a runner holds on a breaker that's still
+// open, so another runner can go through without waiting for
+// trialTimeout. The caller holds bs.mu.
+func (bs *breakers) freeTrial(name string) {
+	for _, b := range bs.servers {
+		if b.trial == name {
+			b.trial = ""
+		}
+	}
+	for _, b := range bs.sets {
+		if b.trial == name {
+			b.trial = ""
+		}
+	}
 }

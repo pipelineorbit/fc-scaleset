@@ -411,3 +411,62 @@ func TestAnEndedRunnerStillReportedListeningCountsOnce(t *testing.T) {
 	defer brk.mu.Unlock()
 	require.NotContains(t, brk.listened, "fc-1")
 }
+
+func TestATrialThatEndsWithoutFailingFreesItsBreaker(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	bs := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return now })
+	server := "s1"
+	rn := func(name string) db.Runner {
+		return db.Runner{Name: name, ScaleSet: "linux", ServerID: &server, RegisteringAt: new(now.UnixMilli())}
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		bs.ended(rn(name), endExited)
+	}
+	now = now.Add(breakerFirstWait)
+	bs.placed("linux", server, "t1")
+	ok, _, _ := bs.allows("linux", server, false)
+	require.False(t, ok, "one at a time")
+
+	// Scaled down before it could show anything.
+	bs.ended(rn("t1"), endScaledDown)
+	ok, tr, _ := bs.allows("linux", server, false)
+	require.True(t, ok && tr.set, "the next runner goes through at once")
+
+	// A trial that fails still opens it again.
+	bs.placed("linux", server, "t2")
+	bs.ended(rn("t2"), endExited)
+	b := bs.sets[breakerKey{"linux", server}]
+	require.Equal(t, 2*breakerFirstWait, b.wait)
+	require.Empty(t, b.trial)
+
+	// And one that's terminated without an end counted frees it too.
+	now = now.Add(2 * breakerFirstWait)
+	bs.placed("linux", server, "t3")
+	bs.forget("t3")
+	require.Empty(t, b.trial)
+}
+
+func TestAHoldLiftsWhenTheServersItFailedOnGoAway(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.s.breakers = newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.srv.now() })
+	h.scaleSet("linux", nil, "sha256:1")
+	a, _ := h.server("fsn1-01", roomy(), "sha256:1")
+	b, _ := h.server("fsn1-02", roomy(), "sha256:1")
+	_, c := h.server("fsn1-03", roomy(), "sha256:1")
+	for _, on := range []agent{a, b} {
+		for _, name := range []string{"x", "y", "z"} {
+			h.s.breakers.ended(db.Runner{Name: on.name + name, ScaleSet: "linux", ServerID: &on.id, ServerName: on.name}, endExited)
+		}
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	server, _ := h.placedOn("fc-1")
+	require.Empty(t, server, "held")
+
+	// The two servers stop reporting; the third carries on.
+	h.advance(readyWithin + time.Second)
+	h.report(c, roomy(), nil, "sha256:1")
+	h.pass()
+	server, _ = h.placedOn("fc-1")
+	require.Equal(t, "fsn1-03", server)
+}
