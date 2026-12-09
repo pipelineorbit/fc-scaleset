@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -33,9 +35,25 @@ type CtlConfig struct {
 	Uses      int
 	TTL       string
 	JSON      bool
+	// Target is the join token or server a command is about, and Action
+	// what to do to a server: cordon, drain or uncordon.
+	Target string
+	Action string
+	// Wait makes drain wait, up to Timeout, until the server has no
+	// runners left.
+	Wait    bool
+	Timeout time.Duration
 }
 
 func (c *CtlConfig) Validate() error { return nil }
+
+// withTarget runs a ctl command with its one argument as cfg.Target.
+func withTarget(cfg *CtlConfig, run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		cfg.Target = args[0]
+		return run(cmd, args)
+	}
+}
 
 func newControllerCommand(a actions) *cobra.Command {
 	var cfg ControllerConfig
@@ -97,7 +115,46 @@ func newCtlCommand(a actions) *cobra.Command {
 	create.Flags().IntVar(&cfg.Uses, "uses", 1, "How many servers can join with it")
 	create.Flags().StringVar(&cfg.TTL, "ttl", "1h", "How long it's valid, such as 30m, 6h or 7d")
 	create.Flags().BoolVar(&cfg.JSON, "json", false, "Print JSON")
-	joinToken.AddCommand(create)
+	list := &cobra.Command{
+		Use:           "list",
+		Short:         "List the join tokens that haven't been deleted",
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE:          commandRunner(&cfg, func(ctx context.Context) error { return a.ctlJoinTokens(ctx, cfg) }, nil),
+	}
+	list.Flags().BoolVar(&cfg.JSON, "json", false, "Print JSON")
+	del := &cobra.Command{
+		Use:           "delete <id>",
+		Short:         "Delete a join token, so no more servers can join with it",
+		Long:          "Delete a join token. Servers that joined with it stay.",
+		Args:          cobra.ExactArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE:          withTarget(&cfg, commandRunner(&cfg, func(ctx context.Context) error { return a.ctlJoinTokenDelete(ctx, cfg) }, nil)),
+	}
+	joinToken.AddCommand(create, list, del)
+
+	server := &cobra.Command{Use: "server", Short: "Take servers out of placement, or put them back", Args: cobra.NoArgs}
+	for _, s := range []struct{ action, short, long string }{
+		{"cordon", "Place no new runners on a server", "Place no new runners on the server. Its runners carry on."},
+		{"drain", "Cordon a server and remove its runners that aren't busy", "Cordon the server, then remove its runners that aren't busy, through GitHub first, and let busy ones finish their jobs. Other servers get replacements. With --wait, wait until it has no runners left."},
+		{"uncordon", "Undo cordon or drain", "Place runners on the server again."},
+	} {
+		c := &cobra.Command{
+			Use: s.action + " <server>", Short: s.short, Long: s.long,
+			Args: cobra.ExactArgs(1), SilenceUsage: true, SilenceErrors: true,
+			RunE: withTarget(&cfg, commandRunner(&cfg, func(ctx context.Context) error {
+				cfg.Action = s.action
+				return a.ctlServer(ctx, cfg)
+			}, nil)),
+		}
+		if s.action == "drain" {
+			c.Flags().BoolVar(&cfg.Wait, "wait", false, "Wait until the server has no runners left, listing the ones left as it goes")
+			c.Flags().DurationVar(&cfg.Timeout, "timeout", 2*time.Hour, "How long --wait waits")
+		}
+		server.AddCommand(c)
+	}
 
 	servers := &cobra.Command{
 		Use:           "servers",
@@ -110,7 +167,7 @@ func newCtlCommand(a actions) *cobra.Command {
 		}, nil),
 	}
 	servers.Flags().BoolVar(&cfg.JSON, "json", false, "Print JSON")
-	cmd.AddCommand(joinToken, servers)
+	cmd.AddCommand(joinToken, servers, server)
 	return cmd
 }
 
@@ -178,4 +235,88 @@ func ctlServers(ctx context.Context, c CtlConfig) error {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, seen, strings.Join(labels, ","), state)
 	}
 	return w.Flush()
+}
+
+func ctlJoinTokens(ctx context.Context, c CtlConfig) error {
+	tokens, err := controller.NewAdminClient(c.AdminSocket).JoinTokens(ctx)
+	if err != nil {
+		return err
+	}
+	if c.JSON {
+		return json.NewEncoder(os.Stdout).Encode(tokens)
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tUSES LEFT\tEXPIRES\tLABELS\tDEDICATED")
+	for _, t := range tokens {
+		expires := t.ExpiresAt.UTC().Format(time.RFC3339)
+		if !t.ExpiresAt.After(time.Now()) {
+			expires += " (expired)"
+		}
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n", t.ID, t.UsesLeft, expires, labelsText(t.Labels), strings.Join(t.Dedicated, ","))
+	}
+	return w.Flush()
+}
+
+func ctlJoinTokenDelete(ctx context.Context, c CtlConfig) error {
+	if err := controller.NewAdminClient(c.AdminSocket).DeleteJoinToken(ctx, c.Target); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Deleted join token %s.\n", c.Target)
+	return nil
+}
+
+// drainPoll is how often drain --wait checks the server's runners.
+var drainPoll = 5 * time.Second
+
+func ctlServer(ctx context.Context, c CtlConfig) error {
+	admin := controller.NewAdminClient(c.AdminSocket)
+	if err := admin.ServerAction(ctx, c.Target, c.Action); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "%s: %s.\n", c.Target, map[string]string{"cordon": "cordoned", "drain": "draining", "uncordon": "uncordoned"}[c.Action])
+	if c.Action != "drain" || !c.Wait {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+	last := ""
+	for {
+		runners, err := admin.ServerRunners(ctx, c.Target)
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("%s still had runners after %s", c.Target, c.Timeout)
+			}
+			return err
+		}
+		if len(runners) == 0 {
+			fmt.Fprintf(os.Stderr, "%s has no runners left.\n", c.Target)
+			return nil
+		}
+		parts := make([]string, 0, len(runners))
+		for _, r := range runners {
+			parts = append(parts, r.Name+" ("+r.Phase+")")
+		}
+		if now := strings.Join(parts, ", "); now != last {
+			fmt.Fprintf(os.Stderr, "%d left: %s\n", len(runners), now)
+			last = now
+		}
+		select {
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return fmt.Errorf("%s still had %d runners after %s", c.Target, len(runners), c.Timeout)
+			}
+			return ctx.Err()
+		case <-time.After(drainPoll):
+		}
+	}
+}
+
+// labelsText is labels as key=value, sorted.
+func labelsText(labels map[string]string) string {
+	parts := make([]string, 0, len(labels))
+	for k, v := range labels {
+		parts = append(parts, k+"="+v)
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ",")
 }

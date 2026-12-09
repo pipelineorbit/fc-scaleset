@@ -323,10 +323,10 @@ Rules:
 - **Each end has a reason**: `completed`, `scaled-down`, `lifetime`,
   `early-exit` (the microVM ended before a job started), `boot-failed`,
   `boot-timeout`, `refused` (the agent couldn't take it),
-  `registration-failed`, `lost` (server lost), `agent-restarted`,
-  `interrupted` (the controller restarted mid-way), `removed` (scale set left
-  the config), `reconfigured` (a pending runner of a shape the configuration
-  no longer has), `stopped` (operator).
+  `registration-failed`, `lost` (server lost), `drained` (server drained),
+  `agent-restarted`, `interrupted` (the controller restarted mid-way),
+  `removed` (scale set left the config), `reconfigured` (a pending runner of
+  a shape the configuration no longer has), `stopped` (operator).
 
 ### Failures and breakers
 

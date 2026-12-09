@@ -104,6 +104,29 @@ lists the servers that joined, when each last reported, their labels, and
 their state: `ready`, `not ready` (no report in the last 40 seconds) or
 `lost`, and whether they're cordoned or draining.
 
+`ctl join-token list` shows the tokens that are left, with their uses and
+expiry but never their secret, and `ctl join-token delete <id>` stops more
+servers joining with one. Servers that joined with it stay.
+
+## Taking a server out
+
+Before restarting an agent or rebooting its server, take the server out of
+placement:
+
+```sh
+sudo fc-scaleset ctl server cordon fsn1-01    # no new runners; its runners carry on
+sudo fc-scaleset ctl server drain fsn1-01 --wait --timeout 2h
+sudo fc-scaleset ctl server uncordon fsn1-01  # undo either
+```
+
+`drain` cordons the server, then removes its runners that aren't busy,
+through GitHub first, so one that just took a job keeps it. Busy runners
+finish their jobs, and other servers get replacements. With `--wait`, it
+lists the runners left as they change and returns once there are none, or
+fails after `--timeout`. Restarting an agent stops every microVM it runs,
+busy ones too, so drain first. Each change is logged and recorded as an
+event.
+
 ## What happens to a job
 
 1. GitHub tells the scale set's listener a job is waiting. The controller

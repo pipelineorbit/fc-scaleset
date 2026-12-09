@@ -52,12 +52,17 @@ type actions struct {
 	controller   func(context.Context, ControllerConfig) error
 	ctlJoinToken func(context.Context, CtlConfig) error
 	ctlServers   func(context.Context, CtlConfig) error
+
+	ctlJoinTokens      func(context.Context, CtlConfig) error
+	ctlJoinTokenDelete func(context.Context, CtlConfig) error
+	ctlServer          func(context.Context, CtlConfig) error
 }
 
 func defaultActions() actions {
 	return actions{
 		run: run, delete: deleteScaleSet, pull: pullImage, push: pushImage, smoke: smoke, agent: runAgent, agentNetwork: agentNetwork,
 		controller: runController, ctlJoinToken: ctlJoinToken, ctlServers: ctlServers,
+		ctlJoinTokens: ctlJoinTokens, ctlJoinTokenDelete: ctlJoinTokenDelete, ctlServer: ctlServer,
 	}
 }
 

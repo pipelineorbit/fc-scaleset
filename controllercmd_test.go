@@ -5,7 +5,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,14 +77,86 @@ func TestCtlCommands(t *testing.T) {
 		require.NoError(t, cmd.Execute(), args)
 	}
 	require.Len(t, tokens, 2)
-	assert.Equal(t, CtlConfig{AdminSocket: controller.DefaultAdminSocket, Uses: 1, TTL: "1h"}, tokens[0])
-	assert.Equal(t, CtlConfig{AdminSocket: "/tmp/c.sock", Labels: []string{"zone=fsn1", "pool=big"}, Dedicated: []string{"pool"}, Uses: 3, TTL: "7d", JSON: true}, tokens[1])
+	assert.Equal(t, CtlConfig{AdminSocket: controller.DefaultAdminSocket, Uses: 1, TTL: "1h", Timeout: 2 * time.Hour}, tokens[0])
+	assert.Equal(t, CtlConfig{AdminSocket: "/tmp/c.sock", Labels: []string{"zone=fsn1", "pool=big"}, Dedicated: []string{"pool"}, Uses: 3, TTL: "7d", JSON: true, Timeout: 2 * time.Hour}, tokens[1])
 	require.Len(t, servers, 2)
-	assert.Equal(t, CtlConfig{AdminSocket: controller.DefaultAdminSocket, Uses: 1, TTL: "1h"}, servers[0])
+	assert.Equal(t, CtlConfig{AdminSocket: controller.DefaultAdminSocket, Uses: 1, TTL: "1h", Timeout: 2 * time.Hour}, servers[0])
 	assert.Equal(t, "/tmp/c.sock", servers[1].AdminSocket)
 	assert.True(t, servers[1].JSON)
 
 	// Labels are key=value, checked before the controller is asked.
 	err := ctlJoinToken(context.Background(), CtlConfig{AdminSocket: "/nonexistent/c.sock", Labels: []string{"zone"}, Uses: 1, TTL: "1h"})
 	require.ErrorContains(t, err, `label "zone" isn't key=value`)
+}
+
+func TestCtlServerAndJoinTokenCommands(t *testing.T) {
+	var got []CtlConfig
+	record := func(_ context.Context, c CtlConfig) error { got = append(got, c); return nil }
+	a := defaultActions()
+	a.ctlServer, a.ctlJoinTokens, a.ctlJoinTokenDelete = record, record, record
+	for _, args := range [][]string{
+		{"ctl", "server", "cordon", "fsn1-01"},
+		{"ctl", "server", "drain", "fsn1-02", "--wait", "--timeout", "30m"},
+		{"ctl", "server", "uncordon", "fsn1-03"},
+		{"ctl", "join-token", "list", "--json"},
+		{"ctl", "join-token", "delete", "abc123"},
+	} {
+		cmd := newCommand(a)
+		cmd.SetArgs(args)
+		require.NoError(t, cmd.Execute(), args)
+	}
+	require.Len(t, got, 5)
+	assert.Equal(t, [2]string{"fsn1-01", "cordon"}, [2]string{got[0].Target, got[0].Action})
+	assert.Equal(t, [2]string{"fsn1-02", "drain"}, [2]string{got[1].Target, got[1].Action})
+	assert.True(t, got[1].Wait)
+	assert.Equal(t, 30*time.Minute, got[1].Timeout)
+	assert.Equal(t, [2]string{"fsn1-03", "uncordon"}, [2]string{got[2].Target, got[2].Action})
+	assert.True(t, got[3].JSON)
+	assert.Equal(t, "abc123", got[4].Target)
+
+	// A server name is required.
+	cmd := newCommand(a)
+	cmd.SetArgs([]string{"ctl", "server", "drain"})
+	cmd.SetErr(io.Discard)
+	require.Error(t, cmd.Execute())
+}
+
+func TestDrainWaitsUntilTheServerIsEmpty(t *testing.T) {
+	dir, err := os.MkdirTemp("", "fcs")
+	require.NoError(t, err)
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "c.sock")
+	ln, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	var polls atomic.Int32
+	drained := false
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/servers/fsn1-01/drain":
+			drained = true
+			_, _ = w.Write([]byte(`{}`))
+		case "/servers/fsn1-01/runners":
+			if polls.Add(1) < 3 {
+				_, _ = w.Write([]byte(`[{"name":"fc-1","scaleSet":"linux","phase":"busy"}]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	drainPoll = 10 * time.Millisecond
+	defer func() { drainPoll = 5 * time.Second }()
+
+	c := CtlConfig{AdminSocket: socket, Target: "fsn1-01", Action: "drain", Wait: true, Timeout: time.Minute}
+	require.NoError(t, ctlServer(context.Background(), c))
+	require.True(t, drained)
+	require.EqualValues(t, 3, polls.Load())
+
+	// It gives up after its timeout.
+	polls.Store(-1000)
+	c.Timeout = 50 * time.Millisecond
+	require.ErrorContains(t, ctlServer(context.Background(), c), "still had 1 runners after 50ms")
 }

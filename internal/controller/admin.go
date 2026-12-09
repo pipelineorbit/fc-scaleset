@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -184,8 +186,21 @@ func (r JoinTokenRequest) check() (time.Duration, error) {
 	return ttl, nil
 }
 
-// adminHandler answers ctl. health says how a server's lease stands.
-func adminHandler(st *store.Store, caDER []byte, health func(serverID string) string, logger *slog.Logger) http.Handler {
+// adminDeps are what the admin API needs.
+type adminDeps struct {
+	store  *store.Store
+	caDER  []byte
+	logger *slog.Logger
+	// health says how a server's lease stands; changed, if set, is told a
+	// server was cordoned, drained or uncordoned, so placement and the
+	// workers act on it soon.
+	health  func(serverID string) string
+	changed func()
+}
+
+// adminHandler answers ctl.
+func adminHandler(d adminDeps) http.Handler {
+	st, caDER, health, logger := d.store, d.caDER, d.health, d.logger
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /join-tokens", func(w http.ResponseWriter, r *http.Request) {
 		var req JoinTokenRequest
@@ -234,7 +249,116 @@ func adminHandler(st *store.Store, caDER []byte, health func(serverID string) st
 		}
 		writeJSON(w, out)
 	})
+	mux.HandleFunc("GET /join-tokens", func(w http.ResponseWriter, r *http.Request) {
+		tokens, err := st.Read.ListJoinTokens(r.Context())
+		if err != nil {
+			http.Error(w, "failed to list join tokens", http.StatusServiceUnavailable)
+			return
+		}
+		out := make([]JoinTokenInfo, 0, len(tokens))
+		for _, t := range tokens {
+			var dedicated []string
+			_ = json.Unmarshal([]byte(t.Dedicated), &dedicated)
+			out = append(out, JoinTokenInfo{
+				ID: t.ID, Labels: labelsOf(t.Labels), Dedicated: dedicated, UsesLeft: int(t.UsesLeft),
+				CreatedAt: time.UnixMilli(t.CreatedAt), ExpiresAt: time.UnixMilli(t.ExpiresAt),
+			})
+		}
+		writeJSON(w, out)
+	})
+	mux.HandleFunc("DELETE /join-tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var n int64
+		if err := st.Tx(r.Context(), func(q *db.Queries) error {
+			var err error
+			n, err = q.DeleteJoinToken(r.Context(), id)
+			return err
+		}); err != nil {
+			http.Error(w, "failed to delete the join token", http.StatusServiceUnavailable)
+			return
+		}
+		if n == 0 {
+			http.Error(w, fmt.Sprintf("no join token %s", id), http.StatusNotFound)
+			return
+		}
+		logger.Info("a join token was deleted", "id", id)
+		writeJSON(w, struct{}{})
+	})
+	serverAction := func(action string, apply func(ctx context.Context, q *db.Queries, name string) (int64, error)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			name := r.PathValue("name")
+			var n int64
+			if err := st.Tx(r.Context(), func(q *db.Queries) error {
+				var err error
+				if n, err = apply(r.Context(), q, name); err != nil || n == 0 {
+					return err
+				}
+				return recordEvent(r.Context(), q, time.Now(), event{severity: "info", kind: "server-" + action, object: "server/" + name, message: "by an operator"})
+			}); err != nil {
+				http.Error(w, "failed to change the server", http.StatusServiceUnavailable)
+				return
+			}
+			if n == 0 {
+				http.Error(w, fmt.Sprintf("no server %s", name), http.StatusNotFound)
+				return
+			}
+			logger.Info("a server was changed by an operator", "server", name, "action", action)
+			if d.changed != nil {
+				d.changed()
+			}
+			writeJSON(w, struct{}{})
+		}
+	}
+	mux.HandleFunc("POST /servers/{name}/cordon", serverAction("cordoned", func(ctx context.Context, q *db.Queries, name string) (int64, error) {
+		return q.SetServerCordoned(ctx, db.SetServerCordonedParams{Cordoned: 1, Name: name})
+	}))
+	mux.HandleFunc("POST /servers/{name}/drain", serverAction("draining", func(ctx context.Context, q *db.Queries, name string) (int64, error) {
+		return q.SetServerDraining(ctx, db.SetServerDrainingParams{Draining: 1, Name: name})
+	}))
+	mux.HandleFunc("POST /servers/{name}/uncordon", serverAction("uncordoned", func(ctx context.Context, q *db.Queries, name string) (int64, error) {
+		return q.UncordonServer(ctx, name)
+	}))
+	mux.HandleFunc("GET /servers/{name}/runners", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		server, err := st.Read.GetServerByName(r.Context(), name)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, fmt.Sprintf("no server %s", name), http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, "failed to read the server", http.StatusServiceUnavailable)
+			return
+		}
+		runners, err := st.Read.ListServerRunners(r.Context(), &server.ID)
+		if err != nil {
+			http.Error(w, "failed to list the server's runners", http.StatusServiceUnavailable)
+			return
+		}
+		out := make([]RunnerInfo, 0, len(runners))
+		for _, rn := range runners {
+			out = append(out, RunnerInfo{Name: rn.Name, ScaleSet: rn.ScaleSet, Phase: rn.Phase})
+		}
+		writeJSON(w, out)
+	})
 	return mux
+}
+
+// JoinTokenInfo is a join token as ctl lists it: never its secret, which
+// the controller doesn't keep.
+type JoinTokenInfo struct {
+	ID        string            `json:"id"`
+	Labels    map[string]string `json:"labels"`
+	Dedicated []string          `json:"dedicated"`
+	UsesLeft  int               `json:"usesLeft"`
+	CreatedAt time.Time         `json:"createdAt"`
+	ExpiresAt time.Time         `json:"expiresAt"`
+}
+
+// RunnerInfo is a runner as ctl lists it.
+type RunnerInfo struct {
+	Name     string `json:"name"`
+	ScaleSet string `json:"scaleSet"`
+	Phase    string `json:"phase"`
 }
 
 // AdminClient talks to a running controller over its admin socket.
@@ -274,6 +398,9 @@ func (c *AdminClient) do(ctx context.Context, method, path string, in, out any) 
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return fmt.Errorf("the controller answered %d: %s", resp.StatusCode, bytes.TrimSpace(raw))
 	}
+	if out == nil {
+		return nil
+	}
 	// Only the controller and root can listen here, so the bound is only
 	// against a runaway answer: far above a large fleet's server list.
 	lr := &io.LimitedReader{R: resp.Body, N: maxAdminAnswer + 1}
@@ -299,5 +426,34 @@ func (c *AdminClient) CreateJoinToken(ctx context.Context, req JoinTokenRequest)
 func (c *AdminClient) Servers(ctx context.Context) ([]ServerInfo, error) {
 	var out []ServerInfo
 	err := c.do(ctx, http.MethodGet, "/servers", nil, &out)
+	return out, err
+}
+
+// JoinTokens lists the join tokens.
+func (c *AdminClient) JoinTokens(ctx context.Context) ([]JoinTokenInfo, error) {
+	var out []JoinTokenInfo
+	err := c.do(ctx, http.MethodGet, "/join-tokens", nil, &out)
+	return out, err
+}
+
+// DeleteJoinToken deletes a join token, so no more servers can join with it.
+func (c *AdminClient) DeleteJoinToken(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/join-tokens/"+url.PathEscape(id), nil, nil)
+}
+
+// ServerAction cordons, drains or uncordons a server.
+func (c *AdminClient) ServerAction(ctx context.Context, name, action string) error {
+	switch action {
+	case "cordon", "drain", "uncordon":
+	default:
+		return fmt.Errorf("unknown server action %q", action)
+	}
+	return c.do(ctx, http.MethodPost, "/servers/"+url.PathEscape(name)+"/"+action, nil, nil)
+}
+
+// ServerRunners lists the runners a server has that aren't terminated.
+func (c *AdminClient) ServerRunners(ctx context.Context, name string) ([]RunnerInfo, error) {
+	var out []RunnerInfo
+	err := c.do(ctx, http.MethodGet, "/servers/"+url.PathEscape(name)+"/runners", nil, &out)
 	return out, err
 }

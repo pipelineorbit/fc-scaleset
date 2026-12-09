@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
 )
 
 func shortDir(t *testing.T) string {
@@ -242,5 +245,85 @@ func TestOnlyOneControllerTakesTheAdminSocket(t *testing.T) {
 			t.Fatalf("round %d: %v", round, err)
 		}
 		ln.Close()
+	}
+}
+
+func TestAdminServerActionsAndJoinTokens(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("fsn1-01")
+	h.place(a, "fc-1", nil)
+	changed := 0
+	path := filepath.Join(shortDir(t), "c.sock")
+	ln, err := listenAdmin(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: adminHandler(adminDeps{
+		store: h.st, caDER: []byte("ca"), logger: slog.New(slog.DiscardHandler),
+		health: func(string) string { return healthReady }, changed: func() { changed++ },
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	c := NewAdminClient(path)
+	ctx := context.Background()
+	server := func() db.Server {
+		s, err := h.st.Read.GetServerByName(ctx, "fsn1-01")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	if err := c.ServerAction(ctx, "fsn1-01", "cordon"); err != nil || server().Cordoned != 1 || server().Draining != 0 {
+		t.Fatalf("cordon: %v %+v", err, server())
+	}
+	if err := c.ServerAction(ctx, "fsn1-01", "drain"); err != nil || server().Cordoned != 1 || server().Draining != 1 {
+		t.Fatalf("drain: %v %+v", err, server())
+	}
+	if err := c.ServerAction(ctx, "fsn1-01", "uncordon"); err != nil || server().Cordoned != 0 || server().Draining != 0 {
+		t.Fatalf("uncordon: %v %+v", err, server())
+	}
+	if changed != 3 {
+		t.Fatalf("told of %d changes", changed)
+	}
+	if err := c.ServerAction(ctx, "nope", "cordon"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("unknown server: %v", err)
+	}
+	events, err := h.st.Read.ListEvents(ctx, db.ListEventsParams{Before: strings.Repeat("Z", 26), Object: "server/fsn1-01", PageSize: 10})
+	if err != nil || len(events) != 3 {
+		t.Fatalf("events %d %v", len(events), err)
+	}
+
+	runners, err := c.ServerRunners(ctx, "fsn1-01")
+	if err != nil || len(runners) != 1 || runners[0].Name != "fc-1" || runners[0].Phase != "starting" {
+		t.Fatalf("runners %+v %v", runners, err)
+	}
+
+	tok, err := c.CreateJoinToken(ctx, JoinTokenRequest{Uses: 2, TTL: "1h", Labels: map[string]string{"zone": "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := c.JoinTokens(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *JoinTokenInfo
+	for i := range tokens {
+		if tokens[i].ID == tok.ID {
+			found = &tokens[i]
+		}
+	}
+	if found == nil || found.UsesLeft != 2 || found.Labels["zone"] != "x" {
+		t.Fatalf("tokens %+v", tokens)
+	}
+	raw, _ := json.Marshal(tokens)
+	if strings.Contains(string(raw), tok.Token) {
+		t.Fatal("the list holds a token's secret")
+	}
+	if err := c.DeleteJoinToken(ctx, tok.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteJoinToken(ctx, tok.ID); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("deleted twice: %v", err)
 	}
 }

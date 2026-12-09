@@ -56,6 +56,7 @@ const (
 	endLifetime           = "lifetime"
 	endReconfigured       = "reconfigured"
 	endLost               = "lost"
+	endDrained            = "drained"
 )
 
 // lostBusyCheckEvery is how often the worker asks GitHub whether a busy
@@ -757,6 +758,10 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 		}
 	}
 
+	if err := w.drain(ctx, runners, &removals); err != nil {
+		return nil, nil, err
+	}
+	// After drain: a lost server's runners end as lost.
 	if err := w.giveUpLost(ctx, runners, &removals); err != nil {
 		return nil, nil, err
 	}
@@ -789,6 +794,58 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 	}
 
 	return runners, removals, nil
+}
+
+// drain empties draining servers (docs/design/02-controller.md#servers):
+// runners placed there but not registered yet are dropped, starting and
+// idle ones are removed through GitHub first, and busy ones finish.
+func (w *worker) drain(ctx context.Context, runners []db.Runner, removals *[]removal) error {
+	servers, err := w.store.Read.ListServers(ctx)
+	if err != nil {
+		return err
+	}
+	draining := map[string]bool{}
+	for _, s := range servers {
+		if s.Draining != 0 {
+			draining[s.ID] = true
+		}
+	}
+	if len(draining) == 0 {
+		return nil
+	}
+	var unregistered []db.Runner
+	for _, rn := range runners {
+		if rn.ServerID == nil || !draining[*rn.ServerID] {
+			continue
+		}
+		switch rn.Phase {
+		case "registering":
+			if rn.Registration == "none" {
+				unregistered = append(unregistered, rn)
+			}
+		case agentapi.PhaseStarting, agentapi.PhaseIdle:
+			if !slices.ContainsFunc(*removals, func(r removal) bool { return r.runner.Name == rn.Name }) {
+				*removals = append(*removals, removal{rn, endDrained})
+			}
+		}
+	}
+	if len(unregistered) == 0 {
+		return nil
+	}
+	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		for _, rn := range unregistered {
+			if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endDrained, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, rn := range unregistered {
+		w.registeringEnded(1, rn, endDrained)
+	}
+	return nil
 }
 
 // giveUpLost acts on the runners of lost servers
