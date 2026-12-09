@@ -68,6 +68,11 @@ type rejection struct {
 	At     int64  `json:"at"`
 }
 
+type imageMetadata struct {
+	Version string `json:"version,omitempty"`
+	Source  string `json:"source,omitempty"`
+}
+
 // pinnedDigest is the digest an image reference names, if it names one.
 func pinnedDigest(ref string) string {
 	r, err := registry.ParseReference(ref)
@@ -126,9 +131,18 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 	if pinned != "" && pinned != digest {
 		return r.reject(ctx, cfg.Name, row, digest, fmt.Sprintf("the registry returned %s for %s", digest, pinned))
 	}
+	metadata := imageMetadata{Version: webClean(m.Version()), Source: webLink(m.Source())}
+	metaJSON, _ := json.Marshal(metadata)
 	if unchanged(digest) {
 		// The configuration resolves to what's running: a rejection of
 		// something else no longer applies.
+		if row.ImageMetadata == "" {
+			if err := r.store.Tx(ctx, func(q *db.Queries) error {
+				return q.SetScaleSetImageMetadata(ctx, db.SetScaleSetImageMetadataParams{ImageMetadata: string(metaJSON), Name: cfg.Name, ImageDigest: digest})
+			}); err != nil {
+				return err
+			}
+		}
 		return r.clearRejection(ctx, cfg.Name, row)
 	}
 	if limit := int64(cfg.DiskGiB) << 30; m.Rootfs.Uncompressed > limit {
@@ -146,19 +160,19 @@ func (r *imageResolver) resolve(ctx context.Context, cfg ScaleSetConfig) error {
 	now := r.now()
 	if err := r.store.Tx(ctx, func(q *db.Queries) error {
 		if err := q.SetScaleSetImage(ctx, db.SetScaleSetImageParams{
-			ImageDigest: digest, ImageRootfsBytes: m.Rootfs.Uncompressed, RecentDigests: string(raw), Name: cfg.Name,
+			ImageDigest: digest, ImageRootfsBytes: m.Rootfs.Uncompressed, RecentDigests: string(raw), ImageMetadata: string(metaJSON), Name: cfg.Name,
 		}); err != nil {
 			return err
 		}
 		msg := fmt.Sprintf("%s rolls out as %s", cfg.Image, digest)
-		if v := m.Version(); v != "" {
+		if v := metadata.Version; v != "" {
 			msg += ", version " + v
 		}
 		return recordEvent(ctx, q, now, event{severity: "info", kind: "image-rollout", object: "scaleset/" + cfg.Name, message: msg})
 	}); err != nil {
 		return err
 	}
-	r.logger.Info("rolling out a new image", "scaleSet", cfg.Name, "image", cfg.Image, "digest", digest, "version", m.Version())
+	r.logger.Info("rolling out a new image", "scaleSet", cfg.Name, "image", cfg.Image, "digest", digest, "version", metadata.Version)
 	// Every server's assignments list images: they all hear about it.
 	r.notify.changedAll()
 	if r.rolledOut != nil {

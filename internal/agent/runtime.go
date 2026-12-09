@@ -727,6 +727,7 @@ func (r *runtime) snapshot() (agentapi.Status, map[string]sentDiagnostics) {
 		ObservedController: r.controller,
 		ObservedRevision:   r.revision,
 		AgentTime:          time.Now().UTC(),
+		AgentVersion:       r.agent.version,
 		Host:               host,
 		Images:             images,
 		MicroVMs:           []agentapi.MicroVM{},

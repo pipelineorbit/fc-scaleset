@@ -22,6 +22,7 @@ import (
 const (
 	endCompleted      = "completed"
 	endExited         = "exited"
+	endEarlyExit      = "early-exit"
 	endBootFailed     = "boot-failed"
 	endRefused        = "refused"
 	endInterrupted    = "interrupted"
@@ -45,7 +46,8 @@ type fleet struct {
 	instance string
 
 	// breakers, if set, count runners' failures and successes.
-	breakers *breakers
+	breakers     *breakers
+	metricEvents *webMetricEvents
 
 	// beforeApply, if set, runs before a report's changes are written, and
 	// afterCommit once they're committed, before the breakers hear: for
@@ -100,6 +102,7 @@ type change struct {
 	idle             bool
 	state, exit, err string
 	reportedOver     bool
+	listening        bool // an exit report can be the first evidence it listened
 }
 
 // diagnostics are an ended microVM's error and console tail, cleaned.
@@ -198,7 +201,7 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 				changes = append(changes, change{runner: rn, idle: true})
 			}
 		case rn.VMGoneAt == nil:
-			c := change{runner: rn, reportedOver: true, state: m.State, exit: m.Exit, err: agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes)}
+			c := change{runner: rn, reportedOver: true, listening: m.Listening, state: m.State, exit: m.Exit, err: agentapi.Sanitize(m.Error, agentapi.MaxErrorBytes)}
 			refused = refused || (m.State == agentapi.VMRefused && rn.Phase == agentapi.PhaseStarting)
 			changes = append(changes, c)
 		}
@@ -306,19 +309,27 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 	}
 	var terminated map[string]bool
 	var ended []end
+	var booted []db.Runner
+	var observedAt int64
 	err := f.store.Tx(ctx, func(q *db.Queries) error {
 		terminated = map[string]bool{}
 		ended = ended[:0]
+		booted = booted[:0]
 		rev, err := q.NextRevision(ctx)
 		if err != nil {
 			return err
 		}
 		now := f.now().UnixMilli()
+		observedAt = now
 		for _, c := range changes {
 			name := c.runner.Name
 			if c.idle {
-				if _, err := q.MarkIdle(ctx, db.MarkIdleParams{Now: now, Revision: rev, Name: name}); err != nil {
+				n, err := q.MarkIdle(ctx, db.MarkIdleParams{Now: now, Revision: rev, Name: name})
+				if err != nil {
 					return err
+				}
+				if n > 0 && f.metricEvents != nil {
+					booted = append(booted, c.runner)
 				}
 				continue
 			}
@@ -340,6 +351,9 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 				}
 				if n > 0 {
 					ended = append(ended, end{cur, reason})
+					if f.metricEvents != nil && c.listening && cur.Phase == agentapi.PhaseStarting {
+						booted = append(booted, cur)
+					}
 				}
 			}
 			if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: name}); err != nil {
@@ -361,7 +375,11 @@ func (f *fleet) apply(ctx context.Context, changes []change) (map[string]bool, e
 	if f.afterCommit != nil {
 		f.afterCommit()
 	}
+	for _, rn := range booted {
+		f.metricEvents.runnerListening(rn, observedAt)
+	}
 	for _, e := range ended {
+		f.metricEvents.runnerEnded(e.runner.ScaleSet, e.reason)
 		f.logger.Info("a runner ended", "runner", e.runner.Name, "reason", e.reason)
 		if f.breakers != nil {
 			f.breakers.ended(e.runner, e.reason)

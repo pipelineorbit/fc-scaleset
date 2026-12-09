@@ -1,0 +1,23 @@
+.figure { margin: 0; }
+.heading { font-size: .86rem; margin: .2rem 0 .45rem; }
+.svg { display: block; width: 100%; }
+.svg text { fill: var(--muted); font-size: 11px; }
+.grid { stroke: var(--stroke); stroke-dasharray: 3 4; }
+.guide { stroke: var(--subtle); stroke-dasharray: 4 3; }
+.series0 { --series: var(--accent); }
+.series1 { --series: var(--chart-teal); }
+.series2 { --series: var(--chart-amber); }
+.series3 { --series: var(--chart-purple); }
+.series4 { --series: var(--chart-red); }
+.series5 { --series: var(--chart-slate); }
+.svg path { stroke: var(--series); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.svg .area { stroke: none; fill: var(--series); opacity: .1; }
+.svg circle { stroke: var(--surface); stroke-width: 1.5; fill: var(--series); }
+.caption { display: flex; flex-direction: column; gap: .85rem; margin: .85rem 0 0; }
+.legend { display: flex; flex-wrap: wrap; gap: .5rem 1rem; font-size: .78rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: .4rem; }
+.legend strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.legend i { width: .55rem; height: .55rem; border-radius: 50%; background: var(--series); flex: none; }
+.picker { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; font-size: .75rem; color: var(--muted); }
+.picker input { border: 0; padding: 0; background: transparent; width: clamp(4rem, 20%, 10rem); min-height: 1.5rem; accent-color: var(--accent); cursor: pointer; }
+.picker time { font-variant-numeric: tabular-nums; }

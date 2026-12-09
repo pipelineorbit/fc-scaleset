@@ -43,9 +43,13 @@ web:
 There's one password, stored as a bcrypt hash:
 
 ```sh
-fc-scaleset controller hash-password | sudo tee /etc/fc-scaleset/ui-password
+fc-scaleset controller hash-password
 sudo systemctl reload fc-scaleset-controller
 ```
+
+Write the printed hash to `passwordFile`, mode `0600`, owned by the
+controller's user. The command reads the password twice without echoing it.
+For setup, see [the operator guide](../guide/web-ui.md).
 
 - `POST /api/v1/session` with the password creates a session: 32 random bytes
   in an `HttpOnly`, `SameSite=Strict` cookie. The cookie is `Secure` whenever
@@ -73,7 +77,9 @@ sudo systemctl reload fc-scaleset-controller
 ## JSON API
 
 The UI uses it, and so can scripts with a session cookie. Lists are paged with
-`limit` and a `before` cursor.
+`limit` (1–200, default 50) and a `before` cursor. A list returns `items` and,
+when there is more, an opaque `before` to send with the same filters. API
+timestamps are Unix milliseconds and elapsed durations are seconds.
 
 | Request | Returns |
 |---|---|
@@ -92,7 +98,13 @@ The UI uses it, and so can scripts with a session cookie. Lists are paged with
 | `POST`, `DELETE /api/v1/session` | Sign in, sign out |
 
 The TypeScript types the app uses are generated from the Go response types
-(with [tygo](https://github.com/gzuidhof/tygo)), so the two can't drift apart.
+(with [tygo](https://github.com/gzuidhof/tygo)) by running
+`go generate ./internal/controller/webtypes`.
+
+Sample and statistics ranges are `1h`, `6h`, `24h`, `7d` and `30d`, limited
+by the data retained. The controller samples once a minute while the web
+listener is enabled. A chart keeps the latest point in each 10-minute
+bucket for `7d` and each 30-minute bucket for `30d`.
 
 ## The app
 
@@ -166,9 +178,16 @@ overall:
 | Busy share | Busy runners over all running ones, from the samples |
 | Fleet use | vCPUs and memory used over what servers offer, from the samples |
 
-Percentiles are computed in Go. The controller works the stats out at most
-once a minute for each scale set and range, and serves them from memory in
-between, so viewers don't add database work.
+Percentiles use nearest rank and are computed in Go. The controller works
+the stats out at most once a minute for each scale set and range, and serves
+them from memory in between, so viewers don't add database work. A request
+can return `503` when the statistics cache is full, two statistics
+calculations are already running, or a range has more than 250,000 timing
+observations of one kind. Try again or choose a shorter range.
+
+When a message has no runner request ID, the controller uses its job ID
+instead. Messages without either ID still drive runner state but don't enter
+the history. Missing timestamps don't contribute to duration percentiles.
 
 ## Prometheus
 
@@ -193,6 +212,8 @@ controller exports what they report too.
 | `fcs_config_reload_success`, `fcs_config_reload_timestamp_seconds` | |
 
 Plus the Go runtime and process metrics.
+Event counters and histograms start over on controller restart; they do
+not depend on retained job or runner history.
 
 Worth alerting on: a server not ready for 5 minutes (`fcs_server_ready`), a
 listener down for 10 minutes (`fcs_scale_set_listener_up`), a scale set held

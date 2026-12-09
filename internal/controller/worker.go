@@ -91,7 +91,8 @@ type worker struct {
 	wakeScheduler func()
 	// breakers, if set, count boot timeouts, and take back exits that
 	// turned out to be short jobs.
-	breakers *breakers
+	breakers     *breakers
+	metricEvents *webMetricEvents
 	// serverLost, if set, reports whether a server is lost, and
 	// lockServer takes its apply lock, so taking a lost server's microVMs
 	// as gone can't follow a report that shows them running.
@@ -188,6 +189,7 @@ type workerDeps struct {
 	serverLost    func(id string) bool
 	lockServer    func(id string) (unlock func())
 	breakers      *breakers
+	metricEvents  *webMetricEvents
 	version       string
 	owner         string
 }
@@ -200,7 +202,7 @@ func newWorker(cfg ScaleSetConfig, gh gitHubAPI, caCerts string, d workerDeps) *
 		name: cfg.Name, gh: gh, caCerts: caCerts, version: d.version, owner: d.owner,
 		store: d.store, jit: d.jit, notify: d.notify, logger: d.logger.With("scaleSet", cfg.Name), now: d.now,
 		wakeScheduler: d.wakeScheduler, serverLost: d.serverLost, lockServer: d.lockServer, breakers: d.breakers, wakeCh: make(chan struct{}, 1), resumed: make(chan struct{}, 1), lostChecked: map[string]time.Time{},
-		callTimeout: gitHubCallTimeout, passBudget: gitHubPassBudget,
+		callTimeout: gitHubCallTimeout, passBudget: gitHubPassBudget, metricEvents: d.metricEvents,
 	}
 	w.cfg.Store(&cfg)
 	return w
@@ -294,16 +296,21 @@ func (w *worker) endAbandoned(ctx context.Context, runners []db.Runner) error {
 	if len(abandoned) == 0 {
 		return nil
 	}
+	var ended int64
 	if err := w.tx(ctx, func(q *db.Queries, rev int64, now int64) error {
+		ended = 0
 		for _, name := range abandoned {
-			if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endInterrupted, Now: now, Revision: rev, Name: name}); err != nil {
+			n, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endInterrupted, Now: now, Revision: rev, Name: name})
+			if err != nil {
 				return err
 			}
+			ended += n
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
+	w.metricEvents.runnerEnds(w.name, endInterrupted, ended)
 	for _, rn := range runners {
 		if slices.Contains(abandoned, rn.Name) {
 			w.registeringEnded(1, rn, endInterrupted)
@@ -330,16 +337,21 @@ func (w *worker) dropUnregistered(ctx context.Context, runners []db.Runner) erro
 	if len(drop) == 0 {
 		return nil
 	}
+	var ended int64
 	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		ended = 0
 		for _, rn := range drop {
-			if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endInterrupted, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+			n, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endInterrupted, Now: now, Revision: rev, Name: rn.Name})
+			if err != nil {
 				return err
 			}
+			ended += n
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
+	w.metricEvents.runnerEnds(w.name, endInterrupted, ended)
 	for _, rn := range drop {
 		w.registeringEnded(1, rn, endInterrupted)
 	}
@@ -538,9 +550,13 @@ func (w *worker) listenOnce(ctx context.Context) error {
 	}
 	openCtx, cancel := context.WithTimeout(ctx, w.callTimeout)
 	sess, err := w.gh.openSession(openCtx, id, w.owner)
+	w.metricEvents.githubCall(w.name, "open_session", err)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("failed to open a message session: %w", err)
+	}
+	if w.metricEvents != nil {
+		sess = measuredWebSession{session: sess, metrics: w.metricEvents, scaleSet: w.name}
 	}
 	defer func() {
 		w.endSession()
@@ -591,6 +607,9 @@ func (w *worker) ensureScaleSet(ctx context.Context) (int, error) {
 	callCtx, cancel := context.WithTimeout(ctx, w.callTimeout)
 	defer cancel()
 	groupID, err := runnerGroupID(callCtx, w.gh, cfg.RunnerGroup)
+	if cfg.RunnerGroup != "" && cfg.RunnerGroup != scaleset.DefaultRunnerGroup {
+		w.metricEvents.githubCall(w.name, "get_runner_group", err)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -602,6 +621,7 @@ func (w *worker) ensureScaleSet(ctx context.Context) (int, error) {
 		labels = append(labels, scaleset.Label{Type: "System", Name: cfg.GitHubName()})
 	}
 	rs, err := w.gh.GetRunnerScaleSet(callCtx, groupID, cfg.GitHubName())
+	w.metricEvents.githubCall(w.name, "get_scale_set", err)
 	if err != nil {
 		return 0, fmt.Errorf("failed to look up the scale set: %w", err)
 	}
@@ -623,6 +643,7 @@ func (w *worker) ensureScaleSet(ctx context.Context) (int, error) {
 			Name: cfg.GitHubName(), RunnerGroupID: groupID, Labels: labels,
 			RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
 		})
+		w.metricEvents.githubCall(w.name, "create_scale_set", err)
 		if err != nil {
 			return 0, fmt.Errorf("failed to create the scale set: %w", err)
 		}
@@ -632,6 +653,7 @@ func (w *worker) ensureScaleSet(ctx context.Context) (int, error) {
 			Name: rs.Name, RunnerGroupID: rs.RunnerGroupID, Labels: rs.Labels,
 			RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
 		})
+		w.metricEvents.githubCall(w.name, "update_scale_set", err)
 		if err != nil {
 			return 0, fmt.Errorf("failed to turn off runner self-updates: %w", err)
 		}
@@ -680,8 +702,13 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	defer w.scaleMu.Unlock()
 	var servers []*string
 	var settled, started []db.Runner
+	type jobChange struct{ before, after db.Job }
+	var jobChanges []jobChange
+	var booted []db.Runner
+	var completed, observedAt int64
 	err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
 		settled, started = settled[:0], started[:0]
+		jobChanges, booted, completed, observedAt = jobChanges[:0], booted[:0], 0, now
 		if w.failRecord != nil {
 			if err := w.failRecord(); err != nil {
 				return err
@@ -689,7 +716,26 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 		}
 		servers = servers[:0]
 		record := func(base scaleset.JobMessageBase, runner, result string) error {
-			return q.UpsertJob(ctx, w.jobParams(base, runner, result, now))
+			p := w.jobParams(base, runner, result, now)
+			if p.RunnerRequestID == 0 && p.FallbackID == "" {
+				return nil // No stable identity for history; apply runner changes below.
+			}
+			if w.metricEvents == nil || (p.Result == "" && p.QueuedAt == nil && p.RunnerAssignedAt == nil && p.FinishedAt == nil) {
+				return q.UpsertJob(ctx, p)
+			}
+			key := db.GetJobParams{ScaleSet: p.ScaleSet, RunnerRequestID: p.RunnerRequestID, FallbackID: p.FallbackID}
+			before, err := q.GetJob(ctx, key)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err := q.UpsertJob(ctx, p); err != nil {
+				return err
+			}
+			after, err := q.GetJob(ctx, key)
+			if err == nil {
+				jobChanges = append(jobChanges, jobChange{before, after})
+			}
+			return err
 		}
 		for _, j := range msg.JobAvailableMessages {
 			if err := record(j.JobMessageBase, "", ""); err != nil {
@@ -724,6 +770,9 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 			if n > 0 {
 				w.jit.drop(j.RunnerName)
 				if rn, err := q.GetRunner(ctx, j.RunnerName); err == nil {
+					if w.metricEvents != nil && rn.IdleAt == nil {
+						booted = append(booted, rn)
+					}
 					servers = append(servers, rn.ServerID)
 					// It took a job, so it was listening.
 					started = append(started, rn)
@@ -742,8 +791,12 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 				return err
 			}
 			if n > 0 {
+				completed += n
 				w.jit.drop(j.RunnerName)
 				if rn, err := q.GetRunner(ctx, j.RunnerName); err == nil {
+					if w.metricEvents != nil && rn.IdleAt == nil && rn.BusyAt == nil {
+						booted = append(booted, rn)
+					}
 					servers = append(servers, rn.ServerID)
 					// It ran a job, so it was listening, even if no
 					// JobStarted moved it on first.
@@ -758,6 +811,16 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to record job messages: %w", err)
+	}
+	for _, change := range jobChanges {
+		w.metricEvents.jobChange(change.before, change.after)
+	}
+	for _, rn := range booted {
+		w.metricEvents.runnerListening(rn, observedAt)
+	}
+	w.metricEvents.runnerEnds(w.name, endCompleted, completed)
+	for _, rn := range settled {
+		w.metricEvents.runnerEnded(rn.ScaleSet, endCompleted)
 	}
 	if w.breakers != nil {
 		for _, rn := range started {
@@ -810,8 +873,12 @@ func (w *worker) jobParams(j scaleset.JobMessageBase, runner, result string, now
 	if j.OwnerName != "" && j.RepositoryName != "" {
 		repository = j.OwnerName + "/" + j.RepositoryName
 	}
+	var fallback string
+	if j.RunnerRequestID == 0 && webValidFilter(j.JobID) {
+		fallback = j.JobID
+	}
 	return db.UpsertJobParams{
-		ScaleSet: w.name, RunnerRequestID: j.RunnerRequestID, JobID: j.JobID, Repository: repository,
+		ScaleSet: w.name, RunnerRequestID: j.RunnerRequestID, FallbackID: fallback, JobID: j.JobID, Repository: repository,
 		WorkflowRef: j.JobWorkflowRef, JobDisplayName: j.JobDisplayName, EventName: j.EventName,
 		RunURL: runURL, RunnerName: runner, Result: result,
 		QueuedAt: ms(j.QueueTime), RunnerAssignedAt: ms(j.RunnerAssignTime), FinishedAt: ms(j.FinishTime), Now: now,
@@ -925,13 +992,17 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 	// busy one's job has had its time, and GitHub fails it when the runner
 	// goes; a completed one's has finished.
 	if len(overrun) > 0 {
+		var ended int64
 		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+			ended = 0
 			for _, rn := range overrun {
 				var err error
 				if rn.Phase == agentapi.PhaseStopping {
 					_, err = q.StopOverrunRunner(ctx, db.StopOverrunRunnerParams{Revision: rev, Name: rn.Name})
 				} else {
-					_, err = q.StopRunner(ctx, db.StopRunnerParams{EndReason: endLifetime, Now: now, Revision: rev, Name: rn.Name})
+					var n int64
+					n, err = q.StopRunner(ctx, db.StopRunnerParams{EndReason: endLifetime, Now: now, Revision: rev, Name: rn.Name})
+					ended += n
 				}
 				if err != nil {
 					return err
@@ -941,6 +1012,7 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 		}); err != nil {
 			return nil, nil, err
 		}
+		w.metricEvents.runnerEnds(w.name, endLifetime, ended)
 		for _, rn := range overrun {
 			w.changed(rn.ServerID)
 		}
@@ -958,11 +1030,16 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 	}
 
 	// Settle: exits no job message claimed in time are early exits.
+	var expired []db.ExpireExitsRow
 	if err := w.store.Tx(ctx, func(q *db.Queries) error {
-		_, err := q.ExpireExits(ctx, now.Add(-settleWindow).UnixMilli())
+		var err error
+		expired, err = q.ExpireExits(ctx, now.Add(-settleWindow).UnixMilli())
 		return err
 	}); err != nil {
 		return nil, nil, err
+	}
+	for _, rn := range expired {
+		w.metricEvents.runnerEnded(rn.ScaleSet, endEarlyExit)
 	}
 
 	// Runners being removed for a timeout: scale-down counts what they
@@ -1027,16 +1104,21 @@ func (w *worker) drain(ctx context.Context, runners []db.Runner, removals *[]rem
 	if len(unregistered) == 0 {
 		return nil
 	}
+	var ended int64
 	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		ended = 0
 		for _, rn := range unregistered {
-			if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endDrained, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+			n, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endDrained, Now: now, Revision: rev, Name: rn.Name})
+			if err != nil {
 				return err
 			}
+			ended += n
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
+	w.metricEvents.runnerEnds(w.name, endDrained, ended)
 	for _, rn := range unregistered {
 		w.registeringEnded(1, rn, endDrained)
 	}
@@ -1071,7 +1153,9 @@ func (w *worker) pauseRunners(ctx context.Context, runners []db.Runner, removals
 		}
 	}
 	var settled []db.Runner
+	var canceled int64
 	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		canceled = 0
 		for _, rn := range pending {
 			n, err := q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: reason, Now: now, Revision: rev, Name: rn.Name})
 			if err != nil {
@@ -1079,6 +1163,7 @@ func (w *worker) pauseRunners(ctx context.Context, runners []db.Runner, removals
 			}
 			if n > 0 {
 				w.passEnded[rn.Name] = true
+				canceled += n
 			}
 		}
 		var err error
@@ -1086,6 +1171,10 @@ func (w *worker) pauseRunners(ctx context.Context, runners []db.Runner, removals
 		return err
 	}); err != nil {
 		return err
+	}
+	w.metricEvents.runnerEnds(w.name, reason, canceled)
+	for _, rn := range settled {
+		w.metricEvents.runnerEnded(rn.ScaleSet, endCompleted)
 	}
 	if w.breakers != nil {
 		for _, rn := range settled {
@@ -1142,16 +1231,21 @@ func (w *worker) giveUpLost(ctx context.Context, runners []db.Runner, removals *
 	}
 	if len(registering) > 0 {
 		// Never given to the agent: nothing of them runs there.
+		var ended int64
 		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+			ended = 0
 			for _, rn := range registering {
-				if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endLost, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+				n, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endLost, Now: now, Revision: rev, Name: rn.Name})
+				if err != nil {
 					return err
 				}
+				ended += n
 			}
 			return nil
 		}); err != nil {
 			return err
 		}
+		w.metricEvents.runnerEnds(w.name, endLost, ended)
 		for _, rn := range registering {
 			w.jit.drop(rn.Name)
 			w.registeringEnded(1, rn, endLost)
@@ -1210,6 +1304,7 @@ func (w *worker) checkLostBusy(ctx, gh context.Context) error {
 		w.cursors.lost++
 		callCtx, cancel := context.WithTimeout(gh, w.callTimeout)
 		ref, err := w.gh.GetRunnerByName(callCtx, rn.Name)
+		w.metricEvents.githubCall(w.name, "get_runner", err)
 		cancel()
 		if err != nil && !gone(err) {
 			// Tried again in a minute, not every pass.
@@ -1221,11 +1316,13 @@ func (w *worker) checkLostBusy(ctx, gh context.Context) error {
 		if err == nil && ref != nil {
 			continue
 		}
+		var ended int64
 		err = w.markLostVMGone(ctx, rn, func(q *db.Queries, rev, now int64) error {
-			if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: endLost, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+			var err error
+			if ended, err = q.StopRunner(ctx, db.StopRunnerParams{EndReason: endLost, Now: now, Revision: rev, Name: rn.Name}); err != nil {
 				return err
 			}
-			_, err := q.MarkRegistrationRemoved(ctx, rn.Name)
+			_, err = q.MarkRegistrationRemoved(ctx, rn.Name)
 			return err
 		})
 		if errors.Is(err, errServerBack) {
@@ -1235,6 +1332,7 @@ func (w *worker) checkLostBusy(ctx, gh context.Context) error {
 			errs = append(errs, err)
 			continue
 		}
+		w.metricEvents.runnerEnds(w.name, endLost, ended)
 		w.logger.Info("a busy runner on a lost server is gone from GitHub", "runner", rn.Name, "server", rn.ServerName)
 		errs = append(errs, w.terminate(ctx, rn))
 	}
@@ -1311,6 +1409,7 @@ func (w *worker) scale(ctx context.Context, runners []db.Runner, leaving map[str
 			return nil, err
 		}
 		if cancelled > 0 {
+			w.metricEvents.runnerEnds(w.name, endScaledDown, int64(cancelled))
 			w.logger.Info("scaling down: cancelled pending runners", "cancelled", cancelled, "desired", desired)
 		}
 		excess -= cancelled
@@ -1415,6 +1514,7 @@ func (w *worker) registerOne(ctx, gh context.Context, rn db.Runner, scaleSetID i
 	}
 	callCtx, cancel := context.WithTimeout(gh, w.callTimeout)
 	jit, err := w.gh.GenerateJitRunnerConfig(callCtx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: rn.Name}, scaleSetID)
+	w.metricEvents.githubCall(w.name, "generate_jit_config", err)
 	cancel()
 	if err == nil && (jit == nil || jit.Runner == nil || jit.EncodedJITConfig == "") {
 		err = errors.New("GitHub returned an empty JIT config")
@@ -1446,6 +1546,7 @@ func (w *worker) registerOne(ctx, gh context.Context, rn db.Runner, scaleSetID i
 			return err
 		}
 		w.registeringEnded(n, rn, endRegistrationFailed)
+		w.metricEvents.runnerEnds(w.name, endRegistrationFailed, n)
 		return nil
 	}
 
@@ -1490,7 +1591,9 @@ func (w *worker) removeRegistration(gh context.Context, id int64) error {
 	}
 	callCtx, cancel := context.WithTimeout(gh, w.callTimeout)
 	defer cancel()
-	if err := w.gh.RemoveRunner(callCtx, id); err != nil && !gone(err) {
+	err := w.gh.RemoveRunner(callCtx, id)
+	w.metricEvents.githubCall(w.name, "remove_runner", err)
+	if err != nil && !gone(err) {
 		return err
 	}
 	return nil
@@ -1556,6 +1659,7 @@ func (w *worker) stopUnbusy(ctx context.Context, r removal) (int64, error) {
 	if w.afterStopUnbusy != nil {
 		w.afterStopUnbusy()
 	}
+	w.metricEvents.runnerEnds(w.name, r.reason, n)
 	if n > 0 && w.breakers != nil {
 		w.breakers.ended(r.runner, r.reason)
 	}
@@ -1627,6 +1731,7 @@ func (w *worker) cleanUp(ctx, gh context.Context, runners []db.Runner) error {
 func (w *worker) lookUp(ctx, gh context.Context, rn db.Runner) error {
 	callCtx, cancel := context.WithTimeout(gh, w.callTimeout)
 	ref, err := w.gh.GetRunnerByName(callCtx, rn.Name)
+	w.metricEvents.githubCall(w.name, "get_runner", err)
 	cancel()
 	if err != nil && !gone(err) {
 		return fmt.Errorf("failed to look up runner %s: %w", rn.Name, err)
@@ -1686,13 +1791,14 @@ func (w *worker) terminate(ctx context.Context, rn db.Runner) error {
 
 // workerStatus is the summary the UI shows.
 type workerStatus struct {
-	Listening  bool             `json:"listening"`
-	ScaleSetID int              `json:"scaleSetID,omitempty"`
-	Desired    int              `json:"desired"`
-	Assigned   int              `json:"assignedJobs"`
-	Phases     map[string]int64 `json:"phases"`
-	Listener   string           `json:"listenerError,omitempty"`
-	LastError  string           `json:"lastError,omitempty"`
+	Listening        bool                              `json:"listening"`
+	ScaleSetID       int                               `json:"scaleSetID,omitempty"`
+	Desired          int                               `json:"desired"`
+	Assigned         int                               `json:"assignedJobs"`
+	Phases           map[string]int64                  `json:"phases"`
+	Listener         string                            `json:"listenerError,omitempty"`
+	LastError        string                            `json:"lastError,omitempty"`
+	GitHubStatistics *scaleset.RunnerScaleSetStatistic `json:"githubStatistics,omitempty"`
 	// LabelsOnGitHub are set when they differ from the configuration's.
 	LabelsOnGitHub []string `json:"labelsOnGitHub,omitempty"`
 }
@@ -1708,6 +1814,8 @@ func (w *worker) saveStatus(ctx context.Context) {
 		Listener: w.listenErr, LastError: w.lastErr, LabelsOnGitHub: w.labelsOnGitHub,
 	}
 	if w.stats != nil {
+		stats := *w.stats
+		st.GitHubStatistics = &stats
 		st.Assigned = w.stats.TotalAssignedJobs
 		cfg := w.config()
 		st.Desired = min(cfg.MaxRunners, cfg.MinRunners+w.stats.TotalAssignedJobs)

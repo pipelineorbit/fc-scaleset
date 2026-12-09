@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/term"
 
 	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
 	"github.com/pipelineorbit/fc-scaleset/internal/controller"
@@ -86,7 +89,55 @@ func newControllerCommand(a actions) *cobra.Command {
 	cmd.Flags().StringVar(&cfg.ConfigFile, "config", "/etc/fc-scaleset/controller.yaml", "The controller's configuration file")
 	cmd.Flags().StringVar(&cfg.AdminSocket, "admin-socket", controller.DefaultAdminSocket, "Where ctl reaches the controller")
 	addLogFlags(cmd.Flags(), &cfg.LogConfig)
+	cmd.AddCommand(&cobra.Command{
+		Use:           "hash-password",
+		Short:         "Prompt for a web UI password and print its bcrypt hash",
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE:          hashControllerPassword,
+	})
 	return cmd
+}
+
+func hashControllerPassword(cmd *cobra.Command, _ []string) error {
+	in, ok := cmd.InOrStdin().(*os.File)
+	if !ok || !term.IsTerminal(int(in.Fd())) {
+		return errors.New("hash-password needs a terminal for hidden password input")
+	}
+	prompt := func(label string) ([]byte, error) {
+		_, _ = fmt.Fprint(cmd.ErrOrStderr(), label)
+		password, err := term.ReadPassword(int(in.Fd()))
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr())
+		if err != nil {
+			return nil, fmt.Errorf("failed to read the password: %w", err)
+		}
+		return password, nil
+	}
+	password, err := prompt("Web UI password: ")
+	if err != nil {
+		return err
+	}
+	defer clear(password)
+	if len(password) == 0 || len(password) > 72 {
+		return errors.New("the password must be 1 to 72 bytes")
+	}
+	again, err := prompt("Repeat password: ")
+	if err != nil {
+		return err
+	}
+	defer clear(again)
+	if !bytes.Equal(password, again) {
+		return errors.New("the passwords don't match")
+	}
+	hash, err := bcrypt.GenerateFromPassword(password, bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash the password: %w", err)
+	}
+	if _, err := fmt.Fprintln(cmd.OutOrStdout(), string(hash)); err != nil {
+		return fmt.Errorf("failed to write the password hash: %w", err)
+	}
+	return nil
 }
 
 func runController(ctx context.Context, c ControllerConfig) error {

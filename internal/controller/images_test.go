@@ -34,7 +34,9 @@ func (f *fakeRegistry) fetch(_ context.Context, _ string) (ocispec.Descriptor, *
 	if f.err != nil {
 		return desc, nil, f.err
 	}
-	return desc, &image.Manifest{ContractVersion: 1, Rootfs: image.Layer{Uncompressed: f.rootfs}, Annotations: map[string]string{ocispec.AnnotationVersion: "20261208.1"}}, nil
+	return desc, &image.Manifest{ContractVersion: 1, Rootfs: image.Layer{Uncompressed: f.rootfs},
+		Annotations: map[string]string{ocispec.AnnotationVersion: "20261208.1",
+			ocispec.AnnotationSource: "https://github.example/owner/images?token=fake-image-secret"}}, nil
 }
 
 type resolverHarness struct {
@@ -118,6 +120,11 @@ func TestANewDigestRollsOut(t *testing.T) {
 	row := h.row()
 	if row.ImageDigest != sha('a') || row.RecentDigests != fmt.Sprintf(`[%q]`, repo+"@"+sha('a')) {
 		t.Fatalf("digest %s, recent %s", row.ImageDigest, row.RecentDigests)
+	}
+	var metadata imageMetadata
+	if err := json.Unmarshal([]byte(row.ImageMetadata), &metadata); err != nil ||
+		metadata.Version != "20261208.1" || metadata.Source != "https://github.example/owner/images" {
+		t.Fatalf("image metadata: %+v, %v", metadata, err)
 	}
 	select {
 	case <-h.everyone:

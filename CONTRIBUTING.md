@@ -27,7 +27,8 @@ You need Go (the version in [go.mod](go.mod)),
 [actionlint](https://github.com/rhysd/actionlint), and
 [sqlc](https://sqlc.dev) (the version in [versions.env](versions.env)) to change
 the controller's database queries. Node.js 20 or newer is
-needed only to rebuild the diagrams. The unit tests run on Linux or macOS
+needed to build the docs and diagrams, or to build the dashboard with
+`cd web && npm ci && npm run build` before `go build -tags ui .`. The unit tests run on Linux or macOS
 without KVM, root or credentials: they use fakes for GitHub, Firecracker's
 API and the registry.
 

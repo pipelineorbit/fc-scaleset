@@ -22,6 +22,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
@@ -31,9 +36,20 @@ jobs:
           fi
       - run: go vet ./...
       - run: go test -race ./...
+      - name: Check generated dashboard API types
+        run: |
+          go generate ./internal/controller/webtypes
+          git diff --exit-code -- web/src/api/types.ts
+      - name: Build and test the dashboard
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - run: go test -race -tags ui ./...
       - name: Build
         run: |
-          CGO_ENABLED=0 go build -trimpath \
+          CGO_ENABLED=0 go build -trimpath -tags ui \
             -ldflags "-X main.version=${GITHUB_SHA::12} -X main.commitSHA=$GITHUB_SHA" \
             -o bin/fc-scaleset .
       - uses: actions/upload-artifact@v7

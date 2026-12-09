@@ -810,9 +810,12 @@ func TestStatus(t *testing.T) {
 
 	// A late or repeated report changes nothing.
 	for _, seq := range []int64{5, 4} {
-		if _, _, err := c.Status(ctx, agentapi.Status{Seq: seq, Host: hostJSON(t, 99), Images: images}); err != nil {
+		if _, _, err := c.Status(ctx, agentapi.Status{Seq: seq, AgentVersion: "stale", Host: hostJSON(t, 99), Images: images}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if got := h.srv.webTelemetry(a.id).agentVersion; got != "test" {
+		t.Fatalf("an old report changed the agent version to %q", got)
 	}
 	server, _ = h.st.Read.GetServer(ctx, a.id)
 	_ = json.Unmarshal([]byte(server.Facts), &facts)
@@ -820,8 +823,12 @@ func TestStatus(t *testing.T) {
 		t.Fatalf("an old report was applied: %d CPUs", facts.CPUs)
 	}
 	advance(factsEvery)
-	if _, _, err := c.Status(ctx, agentapi.Status{Seq: 6, Host: hostJSON(t, 16), Images: images}); err != nil {
+	if _, _, err := c.Status(ctx, agentapi.Status{Seq: 6, AgentVersion: "updated", AgentTime: h.srv.now().Add(6 * time.Second), Host: hostJSON(t, 16), Images: images}); err != nil {
 		t.Fatal(err)
+	}
+	telemetry := h.srv.webTelemetry(a.id)
+	if telemetry.agentVersion != "updated" || telemetry.clockSkew == nil || *telemetry.clockSkew != 6 {
+		t.Fatalf("the accepted report didn't publish version and clock skew: %+v", telemetry)
 	}
 	server, _ = h.st.Read.GetServer(ctx, a.id)
 	_ = json.Unmarshal([]byte(server.Facts), &facts)

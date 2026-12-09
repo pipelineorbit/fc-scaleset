@@ -45,6 +45,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.countRunnersByPhaseStmt, err = db.PrepareContext(ctx, countRunnersByPhase); err != nil {
 		return nil, fmt.Errorf("error preparing query CountRunnersByPhase: %w", err)
 	}
+	if q.countUnknownRegistrationsByScaleSetStmt, err = db.PrepareContext(ctx, countUnknownRegistrationsByScaleSet); err != nil {
+		return nil, fmt.Errorf("error preparing query CountUnknownRegistrationsByScaleSet: %w", err)
+	}
 	if q.currentRevisionStmt, err = db.PrepareContext(ctx, currentRevision); err != nil {
 		return nil, fmt.Errorf("error preparing query CurrentRevision: %w", err)
 	}
@@ -57,6 +60,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.deleteExpiredSessionsStmt, err = db.PrepareContext(ctx, deleteExpiredSessions); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteExpiredSessions: %w", err)
 	}
+	if q.deleteIdleSessionsStmt, err = db.PrepareContext(ctx, deleteIdleSessions); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteIdleSessions: %w", err)
+	}
 	if q.deleteJobsStmt, err = db.PrepareContext(ctx, deleteJobs); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteJobs: %w", err)
 	}
@@ -65,6 +71,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.deleteJoinTokensStmt, err = db.PrepareContext(ctx, deleteJoinTokens); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteJoinTokens: %w", err)
+	}
+	if q.deleteOtherPasswordSessionsStmt, err = db.PrepareContext(ctx, deleteOtherPasswordSessions); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteOtherPasswordSessions: %w", err)
 	}
 	if q.deleteScaleSetStmt, err = db.PrepareContext(ctx, deleteScaleSet); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteScaleSet: %w", err)
@@ -228,6 +237,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.setScaleSetImageStmt, err = db.PrepareContext(ctx, setScaleSetImage); err != nil {
 		return nil, fmt.Errorf("error preparing query SetScaleSetImage: %w", err)
 	}
+	if q.setScaleSetImageMetadataStmt, err = db.PrepareContext(ctx, setScaleSetImageMetadata); err != nil {
+		return nil, fmt.Errorf("error preparing query SetScaleSetImageMetadata: %w", err)
+	}
 	if q.setScaleSetPausedStmt, err = db.PrepareContext(ctx, setScaleSetPaused); err != nil {
 		return nil, fmt.Errorf("error preparing query SetScaleSetPaused: %w", err)
 	}
@@ -291,6 +303,63 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.useJoinTokenStmt, err = db.PrepareContext(ctx, useJoinToken); err != nil {
 		return nil, fmt.Errorf("error preparing query UseJoinToken: %w", err)
 	}
+	if q.webFleetSamplesStmt, err = db.PrepareContext(ctx, webFleetSamples); err != nil {
+		return nil, fmt.Errorf("error preparing query WebFleetSamples: %w", err)
+	}
+	if q.webInsertScaleSetSampleStmt, err = db.PrepareContext(ctx, webInsertScaleSetSample); err != nil {
+		return nil, fmt.Errorf("error preparing query WebInsertScaleSetSample: %w", err)
+	}
+	if q.webInsertServerSampleStmt, err = db.PrepareContext(ctx, webInsertServerSample); err != nil {
+		return nil, fmt.Errorf("error preparing query WebInsertServerSample: %w", err)
+	}
+	if q.webJobDurationsStmt, err = db.PrepareContext(ctx, webJobDurations); err != nil {
+		return nil, fmt.Errorf("error preparing query WebJobDurations: %w", err)
+	}
+	if q.webJobResultsStmt, err = db.PrepareContext(ctx, webJobResults); err != nil {
+		return nil, fmt.Errorf("error preparing query WebJobResults: %w", err)
+	}
+	if q.webLastImageRolloutStmt, err = db.PrepareContext(ctx, webLastImageRollout); err != nil {
+		return nil, fmt.Errorf("error preparing query WebLastImageRollout: %w", err)
+	}
+	if q.webLastReloadStmt, err = db.PrepareContext(ctx, webLastReload); err != nil {
+		return nil, fmt.Errorf("error preparing query WebLastReload: %w", err)
+	}
+	if q.webListEventsStmt, err = db.PrepareContext(ctx, webListEvents); err != nil {
+		return nil, fmt.Errorf("error preparing query WebListEvents: %w", err)
+	}
+	if q.webListJobsStmt, err = db.PrepareContext(ctx, webListJobs); err != nil {
+		return nil, fmt.Errorf("error preparing query WebListJobs: %w", err)
+	}
+	if q.webListRunnersStmt, err = db.PrepareContext(ctx, webListRunners); err != nil {
+		return nil, fmt.Errorf("error preparing query WebListRunners: %w", err)
+	}
+	if q.webOldPendingStmt, err = db.PrepareContext(ctx, webOldPending); err != nil {
+		return nil, fmt.Errorf("error preparing query WebOldPending: %w", err)
+	}
+	if q.webRunnerBootsStmt, err = db.PrepareContext(ctx, webRunnerBoots); err != nil {
+		return nil, fmt.Errorf("error preparing query WebRunnerBoots: %w", err)
+	}
+	if q.webRunnerEndsStmt, err = db.PrepareContext(ctx, webRunnerEnds); err != nil {
+		return nil, fmt.Errorf("error preparing query WebRunnerEnds: %w", err)
+	}
+	if q.webSampleBusyShareStmt, err = db.PrepareContext(ctx, webSampleBusyShare); err != nil {
+		return nil, fmt.Errorf("error preparing query WebSampleBusyShare: %w", err)
+	}
+	if q.webSampleFleetUseStmt, err = db.PrepareContext(ctx, webSampleFleetUse); err != nil {
+		return nil, fmt.Errorf("error preparing query WebSampleFleetUse: %w", err)
+	}
+	if q.webSampleScaleSetUseStmt, err = db.PrepareContext(ctx, webSampleScaleSetUse); err != nil {
+		return nil, fmt.Errorf("error preparing query WebSampleScaleSetUse: %w", err)
+	}
+	if q.webScaleSetAllocationsStmt, err = db.PrepareContext(ctx, webScaleSetAllocations); err != nil {
+		return nil, fmt.Errorf("error preparing query WebScaleSetAllocations: %w", err)
+	}
+	if q.webScaleSetSampleSeriesStmt, err = db.PrepareContext(ctx, webScaleSetSampleSeries); err != nil {
+		return nil, fmt.Errorf("error preparing query WebScaleSetSampleSeries: %w", err)
+	}
+	if q.webServerSampleSeriesStmt, err = db.PrepareContext(ctx, webServerSampleSeries); err != nil {
+		return nil, fmt.Errorf("error preparing query WebServerSampleSeries: %w", err)
+	}
 	return &q, nil
 }
 
@@ -331,6 +400,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing countRunnersByPhaseStmt: %w", cerr)
 		}
 	}
+	if q.countUnknownRegistrationsByScaleSetStmt != nil {
+		if cerr := q.countUnknownRegistrationsByScaleSetStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing countUnknownRegistrationsByScaleSetStmt: %w", cerr)
+		}
+	}
 	if q.currentRevisionStmt != nil {
 		if cerr := q.currentRevisionStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing currentRevisionStmt: %w", cerr)
@@ -351,6 +425,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing deleteExpiredSessionsStmt: %w", cerr)
 		}
 	}
+	if q.deleteIdleSessionsStmt != nil {
+		if cerr := q.deleteIdleSessionsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteIdleSessionsStmt: %w", cerr)
+		}
+	}
 	if q.deleteJobsStmt != nil {
 		if cerr := q.deleteJobsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing deleteJobsStmt: %w", cerr)
@@ -364,6 +443,11 @@ func (q *Queries) Close() error {
 	if q.deleteJoinTokensStmt != nil {
 		if cerr := q.deleteJoinTokensStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing deleteJoinTokensStmt: %w", cerr)
+		}
+	}
+	if q.deleteOtherPasswordSessionsStmt != nil {
+		if cerr := q.deleteOtherPasswordSessionsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteOtherPasswordSessionsStmt: %w", cerr)
 		}
 	}
 	if q.deleteScaleSetStmt != nil {
@@ -636,6 +720,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing setScaleSetImageStmt: %w", cerr)
 		}
 	}
+	if q.setScaleSetImageMetadataStmt != nil {
+		if cerr := q.setScaleSetImageMetadataStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setScaleSetImageMetadataStmt: %w", cerr)
+		}
+	}
 	if q.setScaleSetPausedStmt != nil {
 		if cerr := q.setScaleSetPausedStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing setScaleSetPausedStmt: %w", cerr)
@@ -741,6 +830,101 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing useJoinTokenStmt: %w", cerr)
 		}
 	}
+	if q.webFleetSamplesStmt != nil {
+		if cerr := q.webFleetSamplesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webFleetSamplesStmt: %w", cerr)
+		}
+	}
+	if q.webInsertScaleSetSampleStmt != nil {
+		if cerr := q.webInsertScaleSetSampleStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webInsertScaleSetSampleStmt: %w", cerr)
+		}
+	}
+	if q.webInsertServerSampleStmt != nil {
+		if cerr := q.webInsertServerSampleStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webInsertServerSampleStmt: %w", cerr)
+		}
+	}
+	if q.webJobDurationsStmt != nil {
+		if cerr := q.webJobDurationsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webJobDurationsStmt: %w", cerr)
+		}
+	}
+	if q.webJobResultsStmt != nil {
+		if cerr := q.webJobResultsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webJobResultsStmt: %w", cerr)
+		}
+	}
+	if q.webLastImageRolloutStmt != nil {
+		if cerr := q.webLastImageRolloutStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webLastImageRolloutStmt: %w", cerr)
+		}
+	}
+	if q.webLastReloadStmt != nil {
+		if cerr := q.webLastReloadStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webLastReloadStmt: %w", cerr)
+		}
+	}
+	if q.webListEventsStmt != nil {
+		if cerr := q.webListEventsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webListEventsStmt: %w", cerr)
+		}
+	}
+	if q.webListJobsStmt != nil {
+		if cerr := q.webListJobsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webListJobsStmt: %w", cerr)
+		}
+	}
+	if q.webListRunnersStmt != nil {
+		if cerr := q.webListRunnersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webListRunnersStmt: %w", cerr)
+		}
+	}
+	if q.webOldPendingStmt != nil {
+		if cerr := q.webOldPendingStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webOldPendingStmt: %w", cerr)
+		}
+	}
+	if q.webRunnerBootsStmt != nil {
+		if cerr := q.webRunnerBootsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webRunnerBootsStmt: %w", cerr)
+		}
+	}
+	if q.webRunnerEndsStmt != nil {
+		if cerr := q.webRunnerEndsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webRunnerEndsStmt: %w", cerr)
+		}
+	}
+	if q.webSampleBusyShareStmt != nil {
+		if cerr := q.webSampleBusyShareStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webSampleBusyShareStmt: %w", cerr)
+		}
+	}
+	if q.webSampleFleetUseStmt != nil {
+		if cerr := q.webSampleFleetUseStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webSampleFleetUseStmt: %w", cerr)
+		}
+	}
+	if q.webSampleScaleSetUseStmt != nil {
+		if cerr := q.webSampleScaleSetUseStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webSampleScaleSetUseStmt: %w", cerr)
+		}
+	}
+	if q.webScaleSetAllocationsStmt != nil {
+		if cerr := q.webScaleSetAllocationsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webScaleSetAllocationsStmt: %w", cerr)
+		}
+	}
+	if q.webScaleSetSampleSeriesStmt != nil {
+		if cerr := q.webScaleSetSampleSeriesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webScaleSetSampleSeriesStmt: %w", cerr)
+		}
+	}
+	if q.webServerSampleSeriesStmt != nil {
+		if cerr := q.webServerSampleSeriesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing webServerSampleSeriesStmt: %w", cerr)
+		}
+	}
 	return err
 }
 
@@ -778,191 +962,237 @@ func (q *Queries) queryRow(ctx context.Context, stmt *sql.Stmt, query string, ar
 }
 
 type Queries struct {
-	db                            DBTX
-	tx                            *sql.Tx
-	allAssignmentsStmt            *sql.Stmt
-	assignmentsSinceStmt          *sql.Stmt
-	cancelPendingRunnerStmt       *sql.Stmt
-	clearConsoleTailsStmt         *sql.Stmt
-	completeRunnerStmt            *sql.Stmt
-	connectServerStmt             *sql.Stmt
-	countRunnersByPhaseStmt       *sql.Stmt
-	currentRevisionStmt           *sql.Stmt
-	deleteEventsStmt              *sql.Stmt
-	deleteExpiredJoinTokensStmt   *sql.Stmt
-	deleteExpiredSessionsStmt     *sql.Stmt
-	deleteJobsStmt                *sql.Stmt
-	deleteJoinTokenStmt           *sql.Stmt
-	deleteJoinTokensStmt          *sql.Stmt
-	deleteScaleSetStmt            *sql.Stmt
-	deleteScaleSetSamplesStmt     *sql.Stmt
-	deleteServerStmt              *sql.Stmt
-	deleteServerSamplesStmt       *sql.Stmt
-	deleteSessionStmt             *sql.Stmt
-	deleteSessionsStmt            *sql.Stmt
-	deleteTerminatedRunnersStmt   *sql.Stmt
-	expireExitsStmt               *sql.Stmt
-	getCAStmt                     *sql.Stmt
-	getJobStmt                    *sql.Stmt
-	getJobByRunnerStmt            *sql.Stmt
-	getJoinTokenByHashStmt        *sql.Stmt
-	getRunnerStmt                 *sql.Stmt
-	getScaleSetStmt               *sql.Stmt
-	getServerStmt                 *sql.Stmt
-	getServerByNameStmt           *sql.Stmt
-	getServerByTokenHashStmt      *sql.Stmt
-	getSessionStmt                *sql.Stmt
-	insertCAStmt                  *sql.Stmt
-	insertEventStmt               *sql.Stmt
-	insertJoinTokenStmt           *sql.Stmt
-	insertRunnerStmt              *sql.Stmt
-	insertScaleSetSampleStmt      *sql.Stmt
-	insertServerStmt              *sql.Stmt
-	insertServerSampleStmt        *sql.Stmt
-	insertSessionStmt             *sql.Stmt
-	listAllRunnersStmt            *sql.Stmt
-	listEventsStmt                *sql.Stmt
-	listJobsStmt                  *sql.Stmt
-	listJoinTokensStmt            *sql.Stmt
-	listRunnersStmt               *sql.Stmt
-	listScaleSetsStmt             *sql.Stmt
-	listServerRunnersStmt         *sql.Stmt
-	listServersStmt               *sql.Stmt
-	lookupsDueStmt                *sql.Stmt
-	markBusyStmt                  *sql.Stmt
-	markIdleStmt                  *sql.Stmt
-	markRegisteringStmt           *sql.Stmt
-	markRegistrationRemovedStmt   *sql.Stmt
-	markRegistrationRequestedStmt *sql.Stmt
-	markScaleSetRemovedStmt       *sql.Stmt
-	markStartingStmt              *sql.Stmt
-	markVMGoneStmt                *sql.Stmt
-	nextRevisionStmt              *sql.Stmt
-	pendingRunnersStmt            *sql.Stmt
-	recordRegistrationStmt        *sql.Stmt
-	scaleSetSamplesStmt           *sql.Stmt
-	scheduleLookupStmt            *sql.Stmt
-	serverAllocationsStmt         *sql.Stmt
-	serverSamplesStmt             *sql.Stmt
-	setConsoleTailStmt            *sql.Stmt
-	setRunnerDiagnosticsStmt      *sql.Stmt
-	setScaleSetGitHubIDStmt       *sql.Stmt
-	setScaleSetImageStmt          *sql.Stmt
-	setScaleSetPausedStmt         *sql.Stmt
-	setScaleSetRejectedDigestStmt *sql.Stmt
-	setScaleSetStatusStmt         *sql.Stmt
-	setServerCordonedStmt         *sql.Stmt
-	setServerDrainingStmt         *sql.Stmt
-	setServerLabelsStmt           *sql.Stmt
-	setStopAtStmt                 *sql.Stmt
-	settleExitStmt                *sql.Stmt
-	settleExitsOfStmt             *sql.Stmt
-	stopOverrunRunnerStmt         *sql.Stmt
-	stopRegisteringRunnerStmt     *sql.Stmt
-	stopRunnerStmt                *sql.Stmt
-	stopUnbusyRunnerStmt          *sql.Stmt
-	terminateRunnerStmt           *sql.Stmt
-	touchServerStmt               *sql.Stmt
-	touchSessionStmt              *sql.Stmt
-	uncordonServerStmt            *sql.Stmt
-	updateServerReportStmt        *sql.Stmt
-	upsertJobStmt                 *sql.Stmt
-	upsertScaleSetStmt            *sql.Stmt
-	useJoinTokenStmt              *sql.Stmt
+	db                                      DBTX
+	tx                                      *sql.Tx
+	allAssignmentsStmt                      *sql.Stmt
+	assignmentsSinceStmt                    *sql.Stmt
+	cancelPendingRunnerStmt                 *sql.Stmt
+	clearConsoleTailsStmt                   *sql.Stmt
+	completeRunnerStmt                      *sql.Stmt
+	connectServerStmt                       *sql.Stmt
+	countRunnersByPhaseStmt                 *sql.Stmt
+	countUnknownRegistrationsByScaleSetStmt *sql.Stmt
+	currentRevisionStmt                     *sql.Stmt
+	deleteEventsStmt                        *sql.Stmt
+	deleteExpiredJoinTokensStmt             *sql.Stmt
+	deleteExpiredSessionsStmt               *sql.Stmt
+	deleteIdleSessionsStmt                  *sql.Stmt
+	deleteJobsStmt                          *sql.Stmt
+	deleteJoinTokenStmt                     *sql.Stmt
+	deleteJoinTokensStmt                    *sql.Stmt
+	deleteOtherPasswordSessionsStmt         *sql.Stmt
+	deleteScaleSetStmt                      *sql.Stmt
+	deleteScaleSetSamplesStmt               *sql.Stmt
+	deleteServerStmt                        *sql.Stmt
+	deleteServerSamplesStmt                 *sql.Stmt
+	deleteSessionStmt                       *sql.Stmt
+	deleteSessionsStmt                      *sql.Stmt
+	deleteTerminatedRunnersStmt             *sql.Stmt
+	expireExitsStmt                         *sql.Stmt
+	getCAStmt                               *sql.Stmt
+	getJobStmt                              *sql.Stmt
+	getJobByRunnerStmt                      *sql.Stmt
+	getJoinTokenByHashStmt                  *sql.Stmt
+	getRunnerStmt                           *sql.Stmt
+	getScaleSetStmt                         *sql.Stmt
+	getServerStmt                           *sql.Stmt
+	getServerByNameStmt                     *sql.Stmt
+	getServerByTokenHashStmt                *sql.Stmt
+	getSessionStmt                          *sql.Stmt
+	insertCAStmt                            *sql.Stmt
+	insertEventStmt                         *sql.Stmt
+	insertJoinTokenStmt                     *sql.Stmt
+	insertRunnerStmt                        *sql.Stmt
+	insertScaleSetSampleStmt                *sql.Stmt
+	insertServerStmt                        *sql.Stmt
+	insertServerSampleStmt                  *sql.Stmt
+	insertSessionStmt                       *sql.Stmt
+	listAllRunnersStmt                      *sql.Stmt
+	listEventsStmt                          *sql.Stmt
+	listJobsStmt                            *sql.Stmt
+	listJoinTokensStmt                      *sql.Stmt
+	listRunnersStmt                         *sql.Stmt
+	listScaleSetsStmt                       *sql.Stmt
+	listServerRunnersStmt                   *sql.Stmt
+	listServersStmt                         *sql.Stmt
+	lookupsDueStmt                          *sql.Stmt
+	markBusyStmt                            *sql.Stmt
+	markIdleStmt                            *sql.Stmt
+	markRegisteringStmt                     *sql.Stmt
+	markRegistrationRemovedStmt             *sql.Stmt
+	markRegistrationRequestedStmt           *sql.Stmt
+	markScaleSetRemovedStmt                 *sql.Stmt
+	markStartingStmt                        *sql.Stmt
+	markVMGoneStmt                          *sql.Stmt
+	nextRevisionStmt                        *sql.Stmt
+	pendingRunnersStmt                      *sql.Stmt
+	recordRegistrationStmt                  *sql.Stmt
+	scaleSetSamplesStmt                     *sql.Stmt
+	scheduleLookupStmt                      *sql.Stmt
+	serverAllocationsStmt                   *sql.Stmt
+	serverSamplesStmt                       *sql.Stmt
+	setConsoleTailStmt                      *sql.Stmt
+	setRunnerDiagnosticsStmt                *sql.Stmt
+	setScaleSetGitHubIDStmt                 *sql.Stmt
+	setScaleSetImageStmt                    *sql.Stmt
+	setScaleSetImageMetadataStmt            *sql.Stmt
+	setScaleSetPausedStmt                   *sql.Stmt
+	setScaleSetRejectedDigestStmt           *sql.Stmt
+	setScaleSetStatusStmt                   *sql.Stmt
+	setServerCordonedStmt                   *sql.Stmt
+	setServerDrainingStmt                   *sql.Stmt
+	setServerLabelsStmt                     *sql.Stmt
+	setStopAtStmt                           *sql.Stmt
+	settleExitStmt                          *sql.Stmt
+	settleExitsOfStmt                       *sql.Stmt
+	stopOverrunRunnerStmt                   *sql.Stmt
+	stopRegisteringRunnerStmt               *sql.Stmt
+	stopRunnerStmt                          *sql.Stmt
+	stopUnbusyRunnerStmt                    *sql.Stmt
+	terminateRunnerStmt                     *sql.Stmt
+	touchServerStmt                         *sql.Stmt
+	touchSessionStmt                        *sql.Stmt
+	uncordonServerStmt                      *sql.Stmt
+	updateServerReportStmt                  *sql.Stmt
+	upsertJobStmt                           *sql.Stmt
+	upsertScaleSetStmt                      *sql.Stmt
+	useJoinTokenStmt                        *sql.Stmt
+	webFleetSamplesStmt                     *sql.Stmt
+	webInsertScaleSetSampleStmt             *sql.Stmt
+	webInsertServerSampleStmt               *sql.Stmt
+	webJobDurationsStmt                     *sql.Stmt
+	webJobResultsStmt                       *sql.Stmt
+	webLastImageRolloutStmt                 *sql.Stmt
+	webLastReloadStmt                       *sql.Stmt
+	webListEventsStmt                       *sql.Stmt
+	webListJobsStmt                         *sql.Stmt
+	webListRunnersStmt                      *sql.Stmt
+	webOldPendingStmt                       *sql.Stmt
+	webRunnerBootsStmt                      *sql.Stmt
+	webRunnerEndsStmt                       *sql.Stmt
+	webSampleBusyShareStmt                  *sql.Stmt
+	webSampleFleetUseStmt                   *sql.Stmt
+	webSampleScaleSetUseStmt                *sql.Stmt
+	webScaleSetAllocationsStmt              *sql.Stmt
+	webScaleSetSampleSeriesStmt             *sql.Stmt
+	webServerSampleSeriesStmt               *sql.Stmt
 }
 
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	return &Queries{
-		db:                            tx,
-		tx:                            tx,
-		allAssignmentsStmt:            q.allAssignmentsStmt,
-		assignmentsSinceStmt:          q.assignmentsSinceStmt,
-		cancelPendingRunnerStmt:       q.cancelPendingRunnerStmt,
-		clearConsoleTailsStmt:         q.clearConsoleTailsStmt,
-		completeRunnerStmt:            q.completeRunnerStmt,
-		connectServerStmt:             q.connectServerStmt,
-		countRunnersByPhaseStmt:       q.countRunnersByPhaseStmt,
-		currentRevisionStmt:           q.currentRevisionStmt,
-		deleteEventsStmt:              q.deleteEventsStmt,
-		deleteExpiredJoinTokensStmt:   q.deleteExpiredJoinTokensStmt,
-		deleteExpiredSessionsStmt:     q.deleteExpiredSessionsStmt,
-		deleteJobsStmt:                q.deleteJobsStmt,
-		deleteJoinTokenStmt:           q.deleteJoinTokenStmt,
-		deleteJoinTokensStmt:          q.deleteJoinTokensStmt,
-		deleteScaleSetStmt:            q.deleteScaleSetStmt,
-		deleteScaleSetSamplesStmt:     q.deleteScaleSetSamplesStmt,
-		deleteServerStmt:              q.deleteServerStmt,
-		deleteServerSamplesStmt:       q.deleteServerSamplesStmt,
-		deleteSessionStmt:             q.deleteSessionStmt,
-		deleteSessionsStmt:            q.deleteSessionsStmt,
-		deleteTerminatedRunnersStmt:   q.deleteTerminatedRunnersStmt,
-		expireExitsStmt:               q.expireExitsStmt,
-		getCAStmt:                     q.getCAStmt,
-		getJobStmt:                    q.getJobStmt,
-		getJobByRunnerStmt:            q.getJobByRunnerStmt,
-		getJoinTokenByHashStmt:        q.getJoinTokenByHashStmt,
-		getRunnerStmt:                 q.getRunnerStmt,
-		getScaleSetStmt:               q.getScaleSetStmt,
-		getServerStmt:                 q.getServerStmt,
-		getServerByNameStmt:           q.getServerByNameStmt,
-		getServerByTokenHashStmt:      q.getServerByTokenHashStmt,
-		getSessionStmt:                q.getSessionStmt,
-		insertCAStmt:                  q.insertCAStmt,
-		insertEventStmt:               q.insertEventStmt,
-		insertJoinTokenStmt:           q.insertJoinTokenStmt,
-		insertRunnerStmt:              q.insertRunnerStmt,
-		insertScaleSetSampleStmt:      q.insertScaleSetSampleStmt,
-		insertServerStmt:              q.insertServerStmt,
-		insertServerSampleStmt:        q.insertServerSampleStmt,
-		insertSessionStmt:             q.insertSessionStmt,
-		listAllRunnersStmt:            q.listAllRunnersStmt,
-		listEventsStmt:                q.listEventsStmt,
-		listJobsStmt:                  q.listJobsStmt,
-		listJoinTokensStmt:            q.listJoinTokensStmt,
-		listRunnersStmt:               q.listRunnersStmt,
-		listScaleSetsStmt:             q.listScaleSetsStmt,
-		listServerRunnersStmt:         q.listServerRunnersStmt,
-		listServersStmt:               q.listServersStmt,
-		lookupsDueStmt:                q.lookupsDueStmt,
-		markBusyStmt:                  q.markBusyStmt,
-		markIdleStmt:                  q.markIdleStmt,
-		markRegisteringStmt:           q.markRegisteringStmt,
-		markRegistrationRemovedStmt:   q.markRegistrationRemovedStmt,
-		markRegistrationRequestedStmt: q.markRegistrationRequestedStmt,
-		markScaleSetRemovedStmt:       q.markScaleSetRemovedStmt,
-		markStartingStmt:              q.markStartingStmt,
-		markVMGoneStmt:                q.markVMGoneStmt,
-		nextRevisionStmt:              q.nextRevisionStmt,
-		pendingRunnersStmt:            q.pendingRunnersStmt,
-		recordRegistrationStmt:        q.recordRegistrationStmt,
-		scaleSetSamplesStmt:           q.scaleSetSamplesStmt,
-		scheduleLookupStmt:            q.scheduleLookupStmt,
-		serverAllocationsStmt:         q.serverAllocationsStmt,
-		serverSamplesStmt:             q.serverSamplesStmt,
-		setConsoleTailStmt:            q.setConsoleTailStmt,
-		setRunnerDiagnosticsStmt:      q.setRunnerDiagnosticsStmt,
-		setScaleSetGitHubIDStmt:       q.setScaleSetGitHubIDStmt,
-		setScaleSetImageStmt:          q.setScaleSetImageStmt,
-		setScaleSetPausedStmt:         q.setScaleSetPausedStmt,
-		setScaleSetRejectedDigestStmt: q.setScaleSetRejectedDigestStmt,
-		setScaleSetStatusStmt:         q.setScaleSetStatusStmt,
-		setServerCordonedStmt:         q.setServerCordonedStmt,
-		setServerDrainingStmt:         q.setServerDrainingStmt,
-		setServerLabelsStmt:           q.setServerLabelsStmt,
-		setStopAtStmt:                 q.setStopAtStmt,
-		settleExitStmt:                q.settleExitStmt,
-		settleExitsOfStmt:             q.settleExitsOfStmt,
-		stopOverrunRunnerStmt:         q.stopOverrunRunnerStmt,
-		stopRegisteringRunnerStmt:     q.stopRegisteringRunnerStmt,
-		stopRunnerStmt:                q.stopRunnerStmt,
-		stopUnbusyRunnerStmt:          q.stopUnbusyRunnerStmt,
-		terminateRunnerStmt:           q.terminateRunnerStmt,
-		touchServerStmt:               q.touchServerStmt,
-		touchSessionStmt:              q.touchSessionStmt,
-		uncordonServerStmt:            q.uncordonServerStmt,
-		updateServerReportStmt:        q.updateServerReportStmt,
-		upsertJobStmt:                 q.upsertJobStmt,
-		upsertScaleSetStmt:            q.upsertScaleSetStmt,
-		useJoinTokenStmt:              q.useJoinTokenStmt,
+		db:                                      tx,
+		tx:                                      tx,
+		allAssignmentsStmt:                      q.allAssignmentsStmt,
+		assignmentsSinceStmt:                    q.assignmentsSinceStmt,
+		cancelPendingRunnerStmt:                 q.cancelPendingRunnerStmt,
+		clearConsoleTailsStmt:                   q.clearConsoleTailsStmt,
+		completeRunnerStmt:                      q.completeRunnerStmt,
+		connectServerStmt:                       q.connectServerStmt,
+		countRunnersByPhaseStmt:                 q.countRunnersByPhaseStmt,
+		countUnknownRegistrationsByScaleSetStmt: q.countUnknownRegistrationsByScaleSetStmt,
+		currentRevisionStmt:                     q.currentRevisionStmt,
+		deleteEventsStmt:                        q.deleteEventsStmt,
+		deleteExpiredJoinTokensStmt:             q.deleteExpiredJoinTokensStmt,
+		deleteExpiredSessionsStmt:               q.deleteExpiredSessionsStmt,
+		deleteIdleSessionsStmt:                  q.deleteIdleSessionsStmt,
+		deleteJobsStmt:                          q.deleteJobsStmt,
+		deleteJoinTokenStmt:                     q.deleteJoinTokenStmt,
+		deleteJoinTokensStmt:                    q.deleteJoinTokensStmt,
+		deleteOtherPasswordSessionsStmt:         q.deleteOtherPasswordSessionsStmt,
+		deleteScaleSetStmt:                      q.deleteScaleSetStmt,
+		deleteScaleSetSamplesStmt:               q.deleteScaleSetSamplesStmt,
+		deleteServerStmt:                        q.deleteServerStmt,
+		deleteServerSamplesStmt:                 q.deleteServerSamplesStmt,
+		deleteSessionStmt:                       q.deleteSessionStmt,
+		deleteSessionsStmt:                      q.deleteSessionsStmt,
+		deleteTerminatedRunnersStmt:             q.deleteTerminatedRunnersStmt,
+		expireExitsStmt:                         q.expireExitsStmt,
+		getCAStmt:                               q.getCAStmt,
+		getJobStmt:                              q.getJobStmt,
+		getJobByRunnerStmt:                      q.getJobByRunnerStmt,
+		getJoinTokenByHashStmt:                  q.getJoinTokenByHashStmt,
+		getRunnerStmt:                           q.getRunnerStmt,
+		getScaleSetStmt:                         q.getScaleSetStmt,
+		getServerStmt:                           q.getServerStmt,
+		getServerByNameStmt:                     q.getServerByNameStmt,
+		getServerByTokenHashStmt:                q.getServerByTokenHashStmt,
+		getSessionStmt:                          q.getSessionStmt,
+		insertCAStmt:                            q.insertCAStmt,
+		insertEventStmt:                         q.insertEventStmt,
+		insertJoinTokenStmt:                     q.insertJoinTokenStmt,
+		insertRunnerStmt:                        q.insertRunnerStmt,
+		insertScaleSetSampleStmt:                q.insertScaleSetSampleStmt,
+		insertServerStmt:                        q.insertServerStmt,
+		insertServerSampleStmt:                  q.insertServerSampleStmt,
+		insertSessionStmt:                       q.insertSessionStmt,
+		listAllRunnersStmt:                      q.listAllRunnersStmt,
+		listEventsStmt:                          q.listEventsStmt,
+		listJobsStmt:                            q.listJobsStmt,
+		listJoinTokensStmt:                      q.listJoinTokensStmt,
+		listRunnersStmt:                         q.listRunnersStmt,
+		listScaleSetsStmt:                       q.listScaleSetsStmt,
+		listServerRunnersStmt:                   q.listServerRunnersStmt,
+		listServersStmt:                         q.listServersStmt,
+		lookupsDueStmt:                          q.lookupsDueStmt,
+		markBusyStmt:                            q.markBusyStmt,
+		markIdleStmt:                            q.markIdleStmt,
+		markRegisteringStmt:                     q.markRegisteringStmt,
+		markRegistrationRemovedStmt:             q.markRegistrationRemovedStmt,
+		markRegistrationRequestedStmt:           q.markRegistrationRequestedStmt,
+		markScaleSetRemovedStmt:                 q.markScaleSetRemovedStmt,
+		markStartingStmt:                        q.markStartingStmt,
+		markVMGoneStmt:                          q.markVMGoneStmt,
+		nextRevisionStmt:                        q.nextRevisionStmt,
+		pendingRunnersStmt:                      q.pendingRunnersStmt,
+		recordRegistrationStmt:                  q.recordRegistrationStmt,
+		scaleSetSamplesStmt:                     q.scaleSetSamplesStmt,
+		scheduleLookupStmt:                      q.scheduleLookupStmt,
+		serverAllocationsStmt:                   q.serverAllocationsStmt,
+		serverSamplesStmt:                       q.serverSamplesStmt,
+		setConsoleTailStmt:                      q.setConsoleTailStmt,
+		setRunnerDiagnosticsStmt:                q.setRunnerDiagnosticsStmt,
+		setScaleSetGitHubIDStmt:                 q.setScaleSetGitHubIDStmt,
+		setScaleSetImageStmt:                    q.setScaleSetImageStmt,
+		setScaleSetImageMetadataStmt:            q.setScaleSetImageMetadataStmt,
+		setScaleSetPausedStmt:                   q.setScaleSetPausedStmt,
+		setScaleSetRejectedDigestStmt:           q.setScaleSetRejectedDigestStmt,
+		setScaleSetStatusStmt:                   q.setScaleSetStatusStmt,
+		setServerCordonedStmt:                   q.setServerCordonedStmt,
+		setServerDrainingStmt:                   q.setServerDrainingStmt,
+		setServerLabelsStmt:                     q.setServerLabelsStmt,
+		setStopAtStmt:                           q.setStopAtStmt,
+		settleExitStmt:                          q.settleExitStmt,
+		settleExitsOfStmt:                       q.settleExitsOfStmt,
+		stopOverrunRunnerStmt:                   q.stopOverrunRunnerStmt,
+		stopRegisteringRunnerStmt:               q.stopRegisteringRunnerStmt,
+		stopRunnerStmt:                          q.stopRunnerStmt,
+		stopUnbusyRunnerStmt:                    q.stopUnbusyRunnerStmt,
+		terminateRunnerStmt:                     q.terminateRunnerStmt,
+		touchServerStmt:                         q.touchServerStmt,
+		touchSessionStmt:                        q.touchSessionStmt,
+		uncordonServerStmt:                      q.uncordonServerStmt,
+		updateServerReportStmt:                  q.updateServerReportStmt,
+		upsertJobStmt:                           q.upsertJobStmt,
+		upsertScaleSetStmt:                      q.upsertScaleSetStmt,
+		useJoinTokenStmt:                        q.useJoinTokenStmt,
+		webFleetSamplesStmt:                     q.webFleetSamplesStmt,
+		webInsertScaleSetSampleStmt:             q.webInsertScaleSetSampleStmt,
+		webInsertServerSampleStmt:               q.webInsertServerSampleStmt,
+		webJobDurationsStmt:                     q.webJobDurationsStmt,
+		webJobResultsStmt:                       q.webJobResultsStmt,
+		webLastImageRolloutStmt:                 q.webLastImageRolloutStmt,
+		webLastReloadStmt:                       q.webLastReloadStmt,
+		webListEventsStmt:                       q.webListEventsStmt,
+		webListJobsStmt:                         q.webListJobsStmt,
+		webListRunnersStmt:                      q.webListRunnersStmt,
+		webOldPendingStmt:                       q.webOldPendingStmt,
+		webRunnerBootsStmt:                      q.webRunnerBootsStmt,
+		webRunnerEndsStmt:                       q.webRunnerEndsStmt,
+		webSampleBusyShareStmt:                  q.webSampleBusyShareStmt,
+		webSampleFleetUseStmt:                   q.webSampleFleetUseStmt,
+		webSampleScaleSetUseStmt:                q.webSampleScaleSetUseStmt,
+		webScaleSetAllocationsStmt:              q.webScaleSetAllocationsStmt,
+		webScaleSetSampleSeriesStmt:             q.webScaleSetSampleSeriesStmt,
+		webServerSampleSeriesStmt:               q.webServerSampleSeriesStmt,
 	}
 }

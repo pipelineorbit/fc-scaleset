@@ -27,20 +27,22 @@ func (q *Queries) DeleteJobs(ctx context.Context, arg DeleteJobsParams) (int64, 
 }
 
 const getJob = `-- name: GetJob :one
-SELECT scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at FROM jobs WHERE scale_set = ? AND runner_request_id = ?
+SELECT scale_set, runner_request_id, fallback_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at FROM jobs WHERE scale_set = ? AND runner_request_id = ? AND fallback_id = ?
 `
 
 type GetJobParams struct {
 	ScaleSet        string
 	RunnerRequestID int64
+	FallbackID      string
 }
 
 func (q *Queries) GetJob(ctx context.Context, arg GetJobParams) (Job, error) {
-	row := q.queryRow(ctx, q.getJobStmt, getJob, arg.ScaleSet, arg.RunnerRequestID)
+	row := q.queryRow(ctx, q.getJobStmt, getJob, arg.ScaleSet, arg.RunnerRequestID, arg.FallbackID)
 	var i Job
 	err := row.Scan(
 		&i.ScaleSet,
 		&i.RunnerRequestID,
+		&i.FallbackID,
 		&i.JobID,
 		&i.Repository,
 		&i.WorkflowRef,
@@ -58,7 +60,7 @@ func (q *Queries) GetJob(ctx context.Context, arg GetJobParams) (Job, error) {
 }
 
 const getJobByRunner = `-- name: GetJobByRunner :one
-SELECT scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at FROM jobs WHERE runner_name = ? ORDER BY seen_at DESC LIMIT 1
+SELECT scale_set, runner_request_id, fallback_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at FROM jobs WHERE runner_name = ? ORDER BY seen_at DESC LIMIT 1
 `
 
 func (q *Queries) GetJobByRunner(ctx context.Context, runnerName string) (Job, error) {
@@ -67,6 +69,7 @@ func (q *Queries) GetJobByRunner(ctx context.Context, runnerName string) (Job, e
 	err := row.Scan(
 		&i.ScaleSet,
 		&i.RunnerRequestID,
+		&i.FallbackID,
 		&i.JobID,
 		&i.Repository,
 		&i.WorkflowRef,
@@ -84,26 +87,25 @@ func (q *Queries) GetJobByRunner(ctx context.Context, runnerName string) (Job, e
 }
 
 const listJobs = `-- name: ListJobs :many
-SELECT scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at FROM jobs
+SELECT scale_set, runner_request_id, fallback_id, job_id, repository, workflow_ref, job_display_name, event_name, run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at FROM jobs
 WHERE (CAST(?1 AS TEXT) = '' OR scale_set = ?1)
-  AND (seen_at < CAST(?2 AS INTEGER)
-       OR (seen_at = CAST(?2 AS INTEGER)
-           AND (scale_set < CAST(?3 AS TEXT)
-                OR (scale_set = CAST(?3 AS TEXT)
-                    AND runner_request_id < CAST(?4 AS INTEGER)))))
-ORDER BY seen_at DESC, scale_set DESC, runner_request_id DESC LIMIT ?5
+  AND (seen_at, scale_set, runner_request_id, fallback_id) <
+      (CAST(?2 AS INTEGER), CAST(?3 AS TEXT),
+       CAST(?4 AS INTEGER), CAST(?5 AS TEXT))
+ORDER BY seen_at DESC, scale_set DESC, runner_request_id DESC, fallback_id DESC LIMIT ?6
 `
 
 type ListJobsParams struct {
-	ScaleSet       string
-	AfterSeenAt    int64
-	AfterScaleSet  string
-	AfterRequestID int64
-	PageSize       int64
+	ScaleSet        string
+	AfterSeenAt     int64
+	AfterScaleSet   string
+	AfterRequestID  int64
+	AfterFallbackID string
+	PageSize        int64
 }
 
 // Newest first, a page at a time; an empty scale set means every one. The
-// cursor is the last row's (seen_at, scale_set, runner_request_id), which is
+// cursor is the last row's (seen_at, scale_set, runner_request_id, fallback_id), which is
 // unique, so a page that ends among jobs seen in the same millisecond loses
 // none of them. The first page starts after the largest values.
 func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, error) {
@@ -112,6 +114,7 @@ func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, erro
 		arg.AfterSeenAt,
 		arg.AfterScaleSet,
 		arg.AfterRequestID,
+		arg.AfterFallbackID,
 		arg.PageSize,
 	)
 	if err != nil {
@@ -124,6 +127,7 @@ func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, erro
 		if err := rows.Scan(
 			&i.ScaleSet,
 			&i.RunnerRequestID,
+			&i.FallbackID,
 			&i.JobID,
 			&i.Repository,
 			&i.WorkflowRef,
@@ -151,13 +155,13 @@ func (q *Queries) ListJobs(ctx context.Context, arg ListJobsParams) ([]Job, erro
 }
 
 const upsertJob = `-- name: UpsertJob :exec
-INSERT INTO jobs (scale_set, runner_request_id, job_id, repository, workflow_ref, job_display_name, event_name,
+INSERT INTO jobs (scale_set, runner_request_id, fallback_id, job_id, repository, workflow_ref, job_display_name, event_name,
                   run_url, runner_name, result, queued_at, runner_assigned_at, finished_at, seen_at)
-VALUES (?1, ?2, ?3, ?4,
-        ?5, ?6, ?7, ?8,
-        ?9, ?10, ?11, ?12,
-        ?13, ?14)
-ON CONFLICT (scale_set, runner_request_id) DO UPDATE SET
+VALUES (?1, ?2, ?3, ?4, ?5,
+        ?6, ?7, ?8, ?9,
+        ?10, ?11, ?12, ?13,
+        ?14, ?15)
+ON CONFLICT (scale_set, runner_request_id, fallback_id) DO UPDATE SET
   job_id             = CASE WHEN excluded.job_id != '' THEN excluded.job_id ELSE jobs.job_id END,
   repository         = CASE WHEN excluded.repository != '' THEN excluded.repository ELSE jobs.repository END,
   workflow_ref       = CASE WHEN excluded.workflow_ref != '' THEN excluded.workflow_ref ELSE jobs.workflow_ref END,
@@ -174,6 +178,7 @@ ON CONFLICT (scale_set, runner_request_id) DO UPDATE SET
 type UpsertJobParams struct {
 	ScaleSet         string
 	RunnerRequestID  int64
+	FallbackID       string
 	JobID            string
 	Repository       string
 	WorkflowRef      string
@@ -194,6 +199,7 @@ func (q *Queries) UpsertJob(ctx context.Context, arg UpsertJobParams) error {
 	_, err := q.exec(ctx, q.upsertJobStmt, upsertJob,
 		arg.ScaleSet,
 		arg.RunnerRequestID,
+		arg.FallbackID,
 		arg.JobID,
 		arg.Repository,
 		arg.WorkflowRef,

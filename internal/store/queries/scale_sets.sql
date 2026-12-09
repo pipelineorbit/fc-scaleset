@@ -16,7 +16,10 @@ UPDATE scale_sets SET github_id = ? WHERE name = ?;
 -- name: SetScaleSetImage :exec
 -- A new digest passed the image check: it rolls out, and the previous ones
 -- stay listed so each server can keep the newest it has ready.
-UPDATE scale_sets SET image_digest = ?, image_rootfs_bytes = ?, recent_digests = ?, rejected_digest = '{}' WHERE name = ?;
+UPDATE scale_sets SET image_digest = ?, image_rootfs_bytes = ?, recent_digests = ?, image_metadata = ?, rejected_digest = '{}' WHERE name = ?;
+
+-- name: SetScaleSetImageMetadata :exec
+UPDATE scale_sets SET image_metadata = ? WHERE name = ? AND image_digest = ?;
 
 -- name: SetScaleSetRejectedDigest :exec
 UPDATE scale_sets SET rejected_digest = ? WHERE name = ?;

@@ -29,6 +29,7 @@ type Event struct {
 type Job struct {
 	ScaleSet         string
 	RunnerRequestID  int64
+	FallbackID       string
 	JobID            string
 	Repository       string
 	WorkflowRef      string
@@ -97,17 +98,20 @@ type ScaleSet struct {
 	CreatedAt        int64
 	RemovedAt        *int64
 	ImageRootfsBytes int64
+	ImageMetadata    string
 }
 
 type ScaleSetSample struct {
-	ScaleSet     string
-	At           int64
-	Desired      int64
-	Pending      int64
-	Starting     int64
-	Idle         int64
-	Busy         int64
-	AssignedJobs int64
+	ScaleSet           string
+	At                 int64
+	Desired            int64
+	Pending            int64
+	Starting           int64
+	Idle               int64
+	Busy               int64
+	AssignedJobs       int64
+	AllocatedVcpus     *int64
+	AllocatedMemoryMib *int64
 }
 
 type Server struct {
@@ -130,13 +134,17 @@ type Server struct {
 }
 
 type ServerSample struct {
-	ServerID      string
-	At            int64
-	CpuPercent    float64
-	MemoryUsedMiB int64
-	DiskFreeGiB   int64
-	Load1         float64
-	MicroVMs      int64
+	ServerID             string
+	At                   int64
+	CpuPercent           float64
+	MemoryUsedMiB        int64
+	DiskFreeGiB          int64
+	Load1                float64
+	MicroVMs             int64
+	AllocatableVcpus     *int64
+	AllocatableMemoryMib *int64
+	AllocatedVcpus       *int64
+	AllocatedMemoryMib   *int64
 }
 
 type UiSession struct {

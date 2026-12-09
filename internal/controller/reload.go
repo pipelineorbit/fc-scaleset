@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,7 @@ type runtimeConfig struct {
 	config *Config
 	tls    *tls.Config
 	caDER  []byte
+	web    *webRuntime
 }
 
 type configReloader struct {
@@ -37,6 +39,9 @@ type configReloader struct {
 	newGitHub    func(GitHubConfig, string) (gitHubAPI, string, error)
 	logger       *slog.Logger
 	again        chan struct{}
+	// Session creation and password rotation serialize through publication.
+	webSessions sync.Mutex
+	webAddr     string
 }
 
 // credentialFingerprints detects file-content rotation without keeping or
@@ -79,7 +84,8 @@ func restartOnly(old, next *Config) error {
 		{"agents.listen", old.Agents.Listen == next.Agents.Listen},
 		{"agents.url", old.Agents.URL == next.Agents.URL},
 		{"stateDir", old.StateDir == next.StateDir},
-		{"web (not served by this build)", reflect.DeepEqual(old.Web, next.Web)},
+		{"adding or removing web", (old.Web == nil) == (next.Web == nil)},
+		{"web.listen", old.Web == nil || next.Web == nil || old.Web.Listen == next.Web.Listen},
 	} {
 		if !f.same {
 			changed = append(changed, f.name)
@@ -119,9 +125,17 @@ func (r *configReloader) apply(ctx context.Context, next *Config) error {
 	if next == nil {
 		return errors.New("the configuration loader returned no configuration")
 	}
-	old := r.current.Load().config
+	current := r.current.Load()
+	old := current.config
 	if err := restartOnly(old, next); err != nil {
 		return err
+	}
+	web, err := prepareWeb(next.Web)
+	if err != nil {
+		return err
+	}
+	if web != nil && web.tls == nil && !webLoopback(r.webAddr) {
+		return errors.New("web TLS is required on the listener's bound address")
 	}
 	rows, err := r.preview(ctx, next)
 	if err != nil {
@@ -206,9 +220,18 @@ func (r *configReloader) apply(ctx context.Context, next *Config) error {
 		w.passMu.Lock()
 		defer w.passMu.Unlock()
 	}
+	r.webSessions.Lock()
+	defer r.webSessions.Unlock()
+	ended := map[string]int64{}
 	err = r.agents.store.Tx(ctx, func(q *db.Queries) error {
-		if err := syncScaleSetsTx(ctx, q, next.ScaleSets, next.GitHub, r.agents.store.Now()); err != nil {
+		clear(ended)
+		if err := syncScaleSetsTx(ctx, q, next.ScaleSets, next.GitHub, r.agents.store.Now(), func(scaleSet string, n int64) { ended[scaleSet] += n }); err != nil {
 			return err
+		}
+		if web != nil && current.web.passwordID != web.passwordID {
+			if err := q.DeleteSessions(ctx); err != nil {
+				return fmt.Errorf("failed to revoke web sessions: %w", err)
+			}
 		}
 		return recordEvent(ctx, q, time.Now(), event{severity: "info", kind: "configuration-reloaded", object: "controller", message: "the whole configuration was reloaded"})
 	})
@@ -218,7 +241,10 @@ func (r *configReloader) apply(ctx context.Context, next *Config) error {
 	for name, cfg := range updates {
 		r.workers.get(name).updateConfig(cfg)
 	}
-	r.current.Store(&runtimeConfig{config: next, tls: tlsConf, caDER: caDER})
+	r.current.Store(&runtimeConfig{config: next, tls: tlsConf, caDER: caDER, web: web})
+	for scaleSet, n := range ended {
+		r.deps.metricEvents.runnerEnds(scaleSet, endReconfigured, n)
+	}
 	r.fingerprints, r.ops.githubs = fingerprints, githubs
 	for _, w := range replacements {
 		if w != nil {

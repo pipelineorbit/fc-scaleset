@@ -1,0 +1,3 @@
+packages:
+  - path: github.com/pipelineorbit/fc-scaleset/internal/controller/webtypes
+    output_path: ../../../web/src/api/types.ts

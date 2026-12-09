@@ -275,6 +275,7 @@ FCS-Run: 42.6f1c0e9a
   "observedController": "c41e7b...",
   "observedRevision": 1842,
   "agentTime": "2026-12-07T18:30:06.002Z",
+  "agentVersion": "0.6.0",
   "host": {
     "os": "Ubuntu 24.04.3 LTS", "kernel": "6.8.0-88-generic", "cpus": 16, "memoryMiB": 128512,
     "network": {"dns": ["185.12.64.1", "185.12.64.2"], "allow": []},

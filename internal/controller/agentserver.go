@@ -105,7 +105,9 @@ type serverState struct {
 	lastFacts               string
 	// joined is when the server joined, if it did since the controller
 	// started.
-	joined time.Time
+	joined       time.Time
+	agentVersion string
+	clashAt      time.Time
 	// poll is closed to end the server's waiting long poll when a new one
 	// arrives.
 	poll chan struct{}
@@ -128,8 +130,9 @@ type latestReport struct {
 	held   bool
 	// strays is how many microVMs the server runs that the controller
 	// gave up on, which its agent is stopping.
-	strays int
-	gen    uint64
+	strays    int
+	gen       uint64
+	clockSkew *float64
 }
 
 func newAgentServer(st *store.Store, logger *slog.Logger) *agentServer {
@@ -164,6 +167,7 @@ func ensureRevision(ctx context.Context, st *store.Store) error {
 
 func (s *agentServer) handler() http.Handler {
 	mux := http.NewServeMux()
+	healthRoutes(func(p string, h func(http.ResponseWriter, *http.Request)) { mux.HandleFunc("GET "+p, h) }, s.store)
 	mux.HandleFunc("POST "+agentapi.PathJoin, s.join)
 	mux.HandleFunc("POST "+agentapi.PathConnect, s.connect)
 	mux.HandleFunc("GET "+agentapi.PathAssignments, s.assignments)
@@ -353,6 +357,12 @@ func (s *agentServer) authenticate(w http.ResponseWriter, r *http.Request, conne
 		agentapi.WriteError(w, http.StatusBadRequest, agentapi.CodeBadRequest, err.Error(), 0)
 		return db.Server{}, agentapi.Run{}, false
 	}
+	if run.Number == server.RunNumber && run.ID != server.RunID {
+		st := s.state(server.ID)
+		s.mu.Lock()
+		st.clashAt = s.now()
+		s.mu.Unlock()
+	}
 	if !checkRun(w, server, run, connect) {
 		return db.Server{}, agentapi.Run{}, false
 	}
@@ -433,6 +443,7 @@ func (st *serverState) reset(run agentapi.Run, renewed time.Time) {
 	st.renewed, st.touched, st.wrote = renewed, time.Time{}, time.Time{}
 	st.lastFacts = ""
 	st.latest = nil
+	st.agentVersion = ""
 	st.gen++
 }
 
@@ -465,9 +476,11 @@ func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
 	if run.Compare(agentapi.Run{Number: server.RunNumber, ID: server.RunID}) > 0 {
 		// A new run: the agent killed every microVM when it started, so the
 		// runners placed there are gone. Then it lists its assignments.
-		var stopped []string
+		var stopped []db.Runner
+		var ended []db.Runner
 		if err := s.store.Tx(ctx, func(q *db.Queries) error {
 			stopped = stopped[:0]
+			ended = ended[:0]
 			rev, err := q.NextRevision(ctx)
 			if err != nil {
 				return err
@@ -501,10 +514,14 @@ func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
 				if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: rn.Name}); err != nil {
 					return err
 				}
-				if _, err := q.TerminateRunner(ctx, db.TerminateRunnerParams{Now: now, Revision: rev, Name: rn.Name}); err != nil {
+				n, err := q.TerminateRunner(ctx, db.TerminateRunnerParams{Now: now, Revision: rev, Name: rn.Name})
+				if err != nil {
 					return err
 				}
-				stopped = append(stopped, rn.Name)
+				if n != 0 {
+					ended = append(ended, rn)
+				}
+				stopped = append(stopped, rn)
 			}
 			return nil
 		}); err != nil {
@@ -514,11 +531,18 @@ func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
 		// Their JIT configs go at once, not when an answer next shows them
 		// past starting: the agent may never ask again. Their ends count
 		// against nobody, and a breaker's trial among them is freed.
-		for _, name := range stopped {
-			s.jit.drop(name)
+		for _, rn := range stopped {
+			s.jit.drop(rn.Name)
 			if s.fleet.breakers != nil {
-				s.fleet.breakers.forget(name)
+				s.fleet.breakers.forget(rn.Name)
 			}
+		}
+		for _, rn := range ended {
+			reason := rn.EndReason
+			if reason == "" {
+				reason = endAgentRestarted
+			}
+			s.fleet.metricEvents.runnerEnded(rn.ScaleSet, reason)
 		}
 		s.mu.Lock()
 		st.reset(run, s.now())
@@ -527,6 +551,9 @@ func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
 		s.notify.changed(server.ID)
 		s.logger.Info("a server connected", "server", server.Name, "run", run.String(), "agentVersion", req.AgentVersion)
 	}
+	s.mu.Lock()
+	st.agentVersion = req.AgentVersion
+	s.mu.Unlock()
 	writeJSON(w, agentapi.ConnectResponse{
 		Server: server.Name, ReportInterval: agentapi.Duration(reportInterval), LeaseDuration: agentapi.Duration(leaseDuration),
 	})
@@ -673,6 +700,10 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, agentapi.MaxStatusBytes, &report) {
 		return
 	}
+	if !validVersion(report.AgentVersion) {
+		agentapi.WriteError(w, http.StatusBadRequest, agentapi.CodeBadRequest, "agentVersion must be at most 64 printable ASCII characters", 0)
+		return
+	}
 	if len(report.Host) > agentapi.MaxHostBytes || len(report.Images) > agentapi.MaxImagesBytes {
 		agentapi.WriteError(w, http.StatusRequestEntityTooLarge, agentapi.CodeTooLarge, "host or images too large", 0)
 		return
@@ -766,9 +797,17 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Published once applied: the report's figures and its hold together.
+	var clockSkew *float64
+	if !report.AgentTime.IsZero() {
+		delta := report.AgentTime.Sub(now).Seconds()
+		clockSkew = &delta
+	}
 	s.mu.Lock()
 	st.gen++
-	st.latest = &latestReport{host: host, images: images, at: now, held: result.refused, strays: result.strays, gen: st.gen}
+	if report.AgentVersion != "" {
+		st.agentVersion = report.AgentVersion
+	}
+	st.latest = &latestReport{host: host, images: images, at: now, held: result.refused, strays: result.strays, gen: st.gen, clockSkew: clockSkew}
 	s.mu.Unlock()
 	if s.fleet.wake != nil {
 		for _, name := range result.woken {
@@ -780,6 +819,20 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := result.resp
 	writeJSON(w, resp)
+}
+
+func (s *agentServer) webTelemetry(id string) webServerTelemetry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.servers[id]
+	if !ok {
+		return webServerTelemetry{}
+	}
+	out := webServerTelemetry{agentVersion: st.agentVersion, identityClash: !st.clashAt.IsZero() && s.now().Sub(st.clashAt) < leaseDuration}
+	if st.latest != nil {
+		out.clockSkew = st.latest.clockSkew
+	}
+	return out
 }
 
 // leaseRenewed is when a server's lease was last renewed, if it has one.

@@ -21,6 +21,24 @@ func (q *Queries) DeleteExpiredSessions(ctx context.Context, expiresAt int64) (i
 	return result.RowsAffected()
 }
 
+const deleteIdleSessions = `-- name: DeleteIdleSessions :exec
+DELETE FROM ui_sessions WHERE last_used_at <= ?
+`
+
+func (q *Queries) DeleteIdleSessions(ctx context.Context, lastUsedAt int64) error {
+	_, err := q.exec(ctx, q.deleteIdleSessionsStmt, deleteIdleSessions, lastUsedAt)
+	return err
+}
+
+const deleteOtherPasswordSessions = `-- name: DeleteOtherPasswordSessions :exec
+DELETE FROM ui_sessions WHERE password_hash_id <> ?
+`
+
+func (q *Queries) DeleteOtherPasswordSessions(ctx context.Context, passwordHashID string) error {
+	_, err := q.exec(ctx, q.deleteOtherPasswordSessionsStmt, deleteOtherPasswordSessions, passwordHashID)
+	return err
+}
+
 const deleteSession = `-- name: DeleteSession :exec
 DELETE FROM ui_sessions WHERE id_hash = ?
 `
@@ -89,7 +107,8 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 }
 
 const touchSession = `-- name: TouchSession :exec
-UPDATE ui_sessions SET last_used_at = ? WHERE id_hash = ?
+UPDATE ui_sessions SET last_used_at = ?1
+WHERE id_hash = ?2 AND last_used_at < ?1
 `
 
 type TouchSessionParams struct {

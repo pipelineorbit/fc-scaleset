@@ -52,8 +52,10 @@ func (s *agentServer) deleteServer(ctx context.Context, name string, force bool)
 	unlock := s.lockServers([]string{server.ID})
 	defer unlock()
 	var runners []db.Runner
+	var ended []db.Runner
 	err = s.store.Tx(ctx, func(q *db.Queries) error {
 		var err error
+		ended = ended[:0]
 		if runners, err = q.ListServerRunners(ctx, &server.ID); err != nil {
 			return err
 		}
@@ -66,8 +68,12 @@ func (s *agentServer) deleteServer(ctx context.Context, name string, force bool)
 		}
 		now := s.now().UnixMilli()
 		for _, rn := range runners {
-			if _, err := stopRunnerTx(ctx, q, rn, now, rev, endStopped); err != nil {
+			n, err := stopRunnerTx(ctx, q, rn, now, rev, endStopped)
+			if err != nil {
 				return err
+			}
+			if n > 0 && rn.Phase != agentapi.PhaseStopping {
+				ended = append(ended, rn)
 			}
 			// Its agent stops its microVMs once it's refused.
 			if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: rn.Name}); err != nil {
@@ -88,6 +94,9 @@ func (s *agentServer) deleteServer(ctx context.Context, name string, force bool)
 	})
 	if err != nil {
 		return 0, err
+	}
+	for _, rn := range ended {
+		s.fleet.metricEvents.runnerEnded(rn.ScaleSet, endStopped)
 	}
 	for _, rn := range runners {
 		s.jit.drop(rn.Name)
@@ -188,6 +197,9 @@ func (s *agentServer) stopRunnerOn(ctx context.Context, name string, server *str
 	s.jit.drop(name)
 	// Its end is counted now: its exit report finds it stopping already.
 	// One whose job completed was counted then.
+	if rn.Phase != agentapi.PhaseStopping {
+		s.fleet.metricEvents.runnerEnded(rn.ScaleSet, endStopped)
+	}
 	if rn.Phase != agentapi.PhaseStopping && s.fleet.breakers != nil {
 		s.fleet.breakers.ended(rn, endStopped)
 	}
@@ -366,14 +378,20 @@ func (s *scaleSetOps) remove(ctx context.Context, name string, forget bool) erro
 		}
 		callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
 		group, err := runnerGroupID(callCtx, gh, cfg.RunnerGroup)
+		metrics := s.agents.fleet.metricEvents
+		if cfg.RunnerGroup != "" && cfg.RunnerGroup != scaleset.DefaultRunnerGroup {
+			metrics.githubCall(name, "get_runner_group", err)
+		}
 		if errors.Is(err, errRemoteAbsent) {
 			// Its group is gone, so the scale set is too.
 			err = nil
 		} else if err == nil {
 			var remote *scaleset.RunnerScaleSet
 			remote, err = gh.GetRunnerScaleSet(callCtx, group, cfg.GitHubName())
+			metrics.githubCall(name, "get_scale_set", err)
 			if err == nil && remote != nil {
 				err = gh.DeleteRunnerScaleSet(callCtx, remote.ID)
+				metrics.githubCall(name, "delete_scale_set", err)
 			}
 		}
 		cancel()
@@ -393,9 +411,11 @@ func (s *scaleSetOps) remove(ctx context.Context, name string, forget bool) erro
 	if forget {
 		kind, message = "scale-set-forgotten", "by an operator; remaining registrations are left to GitHub"
 	}
+	var ended int64
 	err = st.Tx(ctx, func(q *db.Queries) error {
 		// Reports may have advanced the runners while the worker stopped.
 		var err error
+		ended = 0
 		runners, err = q.ListRunners(ctx, name)
 		if err != nil {
 			return err
@@ -409,8 +429,12 @@ func (s *scaleSetOps) remove(ctx context.Context, name string, forget bool) erro
 			return err
 		}
 		for _, rn := range runners {
-			if _, err := stopRunnerTx(ctx, q, rn, now.UnixMilli(), rev, endForgotten); err != nil {
+			n, err := stopRunnerTx(ctx, q, rn, now.UnixMilli(), rev, endForgotten)
+			if err != nil {
 				return err
+			}
+			if rn.Phase != agentapi.PhaseStopping {
+				ended += n
 			}
 			if _, err := q.MarkRegistrationRemoved(ctx, rn.Name); err != nil {
 				return err
@@ -432,6 +456,7 @@ func (s *scaleSetOps) remove(ctx context.Context, name string, forget bool) erro
 		return err
 	}
 	succeeded = true
+	s.agents.fleet.metricEvents.runnerEnds(name, endForgotten, ended)
 	for _, rn := range runners {
 		s.agents.jit.drop(rn.Name)
 		if bs := s.agents.fleet.breakers; bs != nil {

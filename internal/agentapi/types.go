@@ -154,6 +154,7 @@ type Status struct {
 	ObservedController string    `json:"observedController"`
 	ObservedRevision   int64     `json:"observedRevision"`
 	AgentTime          time.Time `json:"agentTime"`
+	AgentVersion       string    `json:"agentVersion,omitempty"`
 	// Host and Images are kept raw so the controller can check their sizes
 	// before it parses them.
 	Host     json.RawMessage `json:"host"`

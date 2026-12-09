@@ -156,9 +156,8 @@ What a reload changes:
 | `agents.listen`, `agents.url`, `web.listen`, adding or removing `web`, `stateDir` | Need a restart; the reload says so. |
 
 The [controller preview](/guide/controller#configuration) implements reload
-for workers, scheduling, images, GitHub credentials and agent TLS. Web
-settings are not served yet, and any change to `web` needs a restart in
-this build; web password, token and proxy reload belong to the web UI step.
+for workers, scheduling, images, GitHub credentials and the web settings
+listed above.
 Operator TLS files take effect only after a successful whole-file reload,
 not on an individual handshake. The controller's own CA-signed serving
 certificate still renews automatically.

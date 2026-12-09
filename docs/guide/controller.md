@@ -2,10 +2,10 @@
 
 ::: warning Preview
 The controller is being built ([status](/guide/roadmap)). It runs scale sets,
-places runners, handles failures, supports configuration reload and answers
-agents, but there's no installer or web UI yet. Today's single service,
-in the [README](https://github.com/pipelineorbit/fc-scaleset#readme), is what
-runs runners now.
+places runners, handles failures, supports configuration reload, answers
+agents, and can serve a [web dashboard](web-ui.md). Installers aren't
+available yet. The [README](https://github.com/pipelineorbit/fc-scaleset#readme)
+describes the original single service.
 :::
 
 The controller runs once, on any machine the agents can reach. It runs a
@@ -62,8 +62,8 @@ The controller reads the file when it starts and on `SIGHUP`:
 sudo systemctl reload fc-scaleset-controller
 ```
 
-Reload validates the whole file, the credential files, the agent API's TLS
-certificate pair and the stored scale set identities before applying any
+Reload validates the whole file, the credential files, both listeners' TLS
+certificate pairs and the stored scale set identities before applying any
 change. A rejected reload keeps the old configuration, clients and TLS
 certificate. The log explains why, and `ctl status` lists the failure among
 recent problems. `systemctl reload` only sends the signal; check the log or
@@ -86,9 +86,9 @@ their sessions. New registrations carry the new GitHub CA certificates.
 Agent TLS files are read again, even at unchanged paths, and published only
 after a successful reload. Paused sets stay paused throughout.
 
-`agents.listen`, `agents.url` and `stateDir` need a restart. Web settings
-aren't served by this preview; changing `web` is also rejected on reload
-until the web UI is implemented.
+`agents.listen`, `agents.url`, `stateDir` and `web.listen` need a restart,
+as does adding or removing `web`. The rest of the
+[web settings](web-ui.md#turning-it-on) reload.
 
 A start or reload refuses a change to `url`, `github`, `runnerGroup` or `scaleSetName`
 while the scale set has runners, because cleaning them up needs the old

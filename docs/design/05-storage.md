@@ -112,12 +112,12 @@ query, so a broken query fails the build even when no other test calls it.
 | `ca` | The controller's own CA, when it has one: one row | `certificate`, `private_key` |
 | `servers` | One row per joined server | `id`, `name` (unique), `token_hash`, `join_token_id`, `run_number`, `run_id`, `labels`, `dedicated` (both set by the controller), `cordoned`, `draining`, `facts`, `capacity`, `checks`, `images`, `joined_at`, `last_seen_at` |
 | `join_tokens` | Unexpired join tokens | `id`, `secret_hash`, `labels`, `dedicated`, `expires_at`, `uses_left` |
-| `scale_sets` | Runtime state of each scale set, configured or still draining | `name`, `github_id`, `config` (as loaded, without secrets: enough to rebuild its GitHub client), `image_digest`, `image_rootfs_bytes` (its root file system's size, so a smaller `diskGiB` makes the scale set unschedulable), `recent_digests` (the last five, newest first, each as the full reference it was accepted under, since the configured repository can change, so each server can keep the newest it has ready), `rejected_digest` (the newest digest that failed the image check, and why), `paused`, `removed_at`, `status` |
+| `scale_sets` | Runtime state of each scale set, configured or still draining | `name`, `github_id`, `config` (as loaded, without secrets: enough to rebuild its GitHub client), `image_digest`, `image_rootfs_bytes` (its root file system's size, so a smaller `diskGiB` makes the scale set unschedulable), `image_metadata` (version and source of that digest), `recent_digests` (the last five, newest first, each as the full reference it was accepted under, since the configured repository can change, so each server can keep the newest it has ready), `rejected_digest` (the newest digest that failed the image check, and why), `paused`, `removed_at`, `status` |
 | `runners` | Every runner, from `pending` until its row is deleted | `name`, `scale_set`, `server_id`, `phase`, `registration`, `github_runner_id`, `image`, `vcpus`, `memory_mib`, `disk_gib`, `desired`, `stop_at`, `assigned_revision`, `vm_gone_at`, `end_reason`, `error`, `console_tail`, `next_lookup_at`, a timestamp per phase, `revision` |
-| `jobs` | Every job message, one row per runner request | `scale_set` and `runner_request_id` (together the key), `job_id`, `repository`, `workflow_ref`, `job_display_name`, `event_name`, `run_url` (the workflow run on the GitHub the job ran on, built when it's recorded, so it stays right if the scale set's name is later used on another GitHub), `runner_name`, `result`, `queued_at`, `runner_assigned_at`, `finished_at`, and `seen_at` (when the controller first heard of the job, which lists and retention go by, since GitHub's times can be missing) |
+| `jobs` | Job messages, one row per runner request or fallback job ID | `scale_set`, `runner_request_id` and `fallback_id` (together the key), `job_id`, `repository`, `workflow_ref`, `job_display_name`, `event_name`, `run_url` (the workflow run on the GitHub the job ran on, built when it's recorded, so it stays right if the scale set's name is later used on another GitHub), `runner_name`, `result`, `queued_at`, `runner_assigned_at`, `finished_at`, and `seen_at` (when the controller first heard of the job, which lists and retention go by, since GitHub's times can be missing) |
 | `events` | What happened, for the UI | `id` (a ULID, so IDs sort by time), `at`, `severity`, `kind`, `object`, `reason`, `message` |
-| `server_samples` | One row per server per minute | `server_id`, `at`, `cpu_percent`, `memory_used_mib`, `disk_free_gib`, `load1`, `microvms` |
-| `scale_set_samples` | One row per scale set per minute | `scale_set`, `at`, `desired`, `pending`, `starting`, `idle`, `busy`, `assigned_jobs` |
+| `server_samples` | One row per reporting server per minute | `server_id`, `at`, `cpu_percent`, `memory_used_mib`, `disk_free_gib`, `load1`, `microvms`, allocated and allocatable vCPUs and memory |
+| `scale_set_samples` | One row per scale set per minute | `scale_set`, `at`, `desired`, `pending`, `starting`, `idle`, `busy`, `assigned_jobs`, allocated vCPUs and memory |
 | `ui_sessions` | Web UI logins | `id_hash`, `password_hash_id`, `created_at`, `expires_at`, `last_used_at` |
 
 The columns the scheduler adds up or filters on (`phase`, `server_id`,
@@ -136,8 +136,10 @@ Indexes:
 | `runners (server_id, revision)` | Agents' watches |
 | `runners (scale_set, phase)` | Workers |
 | `runners (phase, created_at)` | The scheduler |
+| `runners (created_at, name)`, `runners (idle_at)`, `runners (busy_at)` | Runner lists and boot statistics |
 | `runners (terminated_at)`, `events (at)`, `*_samples (at)` | The garbage collector |
 | `jobs (seen_at)`, `jobs (scale_set, seen_at)`, `jobs (repository, seen_at)`, `jobs (runner_name)` | The UI's job lists and stats, and retention |
+| `jobs (runner_assigned_at)`, `jobs (finished_at)` | Job wait and run statistics |
 | `server_samples (server_id, at)`, `scale_set_samples (scale_set, at)` | Charts |
 
 ## Revisions and conditional updates

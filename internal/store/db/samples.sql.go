@@ -104,7 +104,7 @@ func (q *Queries) InsertServerSample(ctx context.Context, arg InsertServerSample
 }
 
 const scaleSetSamples = `-- name: ScaleSetSamples :many
-SELECT scale_set, at, desired, pending, starting, idle, busy, assigned_jobs FROM scale_set_samples WHERE scale_set = ? AND at >= ? AND at < ? ORDER BY at
+SELECT scale_set, at, desired, pending, starting, idle, busy, assigned_jobs, allocated_vcpus, allocated_memory_mib FROM scale_set_samples WHERE scale_set = ? AND at >= ? AND at < ? ORDER BY at
 `
 
 type ScaleSetSamplesParams struct {
@@ -131,6 +131,8 @@ func (q *Queries) ScaleSetSamples(ctx context.Context, arg ScaleSetSamplesParams
 			&i.Idle,
 			&i.Busy,
 			&i.AssignedJobs,
+			&i.AllocatedVcpus,
+			&i.AllocatedMemoryMib,
 		); err != nil {
 			return nil, err
 		}
@@ -146,7 +148,7 @@ func (q *Queries) ScaleSetSamples(ctx context.Context, arg ScaleSetSamplesParams
 }
 
 const serverSamples = `-- name: ServerSamples :many
-SELECT server_id, at, cpu_percent, memory_used_mib, disk_free_gib, load1, microvms FROM server_samples WHERE server_id = ? AND at >= ? AND at < ? ORDER BY at
+SELECT server_id, at, cpu_percent, memory_used_mib, disk_free_gib, load1, microvms, allocatable_vcpus, allocatable_memory_mib, allocated_vcpus, allocated_memory_mib FROM server_samples WHERE server_id = ? AND at >= ? AND at < ? ORDER BY at
 `
 
 type ServerSamplesParams struct {
@@ -172,6 +174,10 @@ func (q *Queries) ServerSamples(ctx context.Context, arg ServerSamplesParams) ([
 			&i.DiskFreeGiB,
 			&i.Load1,
 			&i.MicroVMs,
+			&i.AllocatableVcpus,
+			&i.AllocatableMemoryMib,
+			&i.AllocatedVcpus,
+			&i.AllocatedMemoryMib,
 		); err != nil {
 			return nil, err
 		}

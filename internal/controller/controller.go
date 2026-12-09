@@ -49,6 +49,7 @@ type Options struct {
 	newGitHub        func(g GitHubConfig, url string) (gitHubAPI, string, error)
 	fetch            fetchManifest
 	listening        func(agentAPI string)
+	webListening     func(address string)
 	beforeAdminServe func(*workerSupervisor)
 }
 
@@ -71,6 +72,10 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	if opts.fetch == nil {
 		opts.fetch = remoteManifest
 	}
+	web, err := prepareWeb(cfg.Web)
+	if err != nil {
+		return err
+	}
 
 	st, err := store.Open(ctx, cfg.StateDir, store.Options{Logger: logger})
 	if err != nil {
@@ -89,6 +94,11 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	}
 
 	srv := newAgentServer(st, logger.With("component", "agents"))
+	var webEvents *webMetricEvents
+	if web != nil {
+		webEvents = newWebMetricEvents()
+		srv.fleet.metricEvents = webEvents
+	}
 	sched := newScheduler(srv, cfg.Scheduling.Strategy)
 	sched.logger = logger.With("component", "scheduler")
 	brk := newBreakers(logger.With("component", "breakers"), time.Now)
@@ -101,7 +111,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	owner, _ := os.Hostname()
 	reloads := &configReloader{workers: workers, agents: srv, scheduler: sched, resolver: resolver,
 		newGitHub: opts.newGitHub, logger: logger, again: make(chan struct{}, 1)}
-	reloads.current.Store(&runtimeConfig{config: cfg, tls: tlsConf, caDER: caDER})
+	reloads.current.Store(&runtimeConfig{config: cfg, tls: tlsConf, caDER: caDER, web: web})
 	reloads.fingerprints, err = credentialFingerprints(cfg.GitHub)
 	if err != nil {
 		return err
@@ -112,6 +122,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		store: st, jit: srv.jit, notify: srv.notify, logger: logger.With("component", "worker"),
 		wakeScheduler: sched.wake, serverLost: serverLost,
 		lockServer: func(id string) func() { return srv.lockServers([]string{id}) }, breakers: brk, version: opts.Version, owner: "fc-scaleset@" + owner,
+		metricEvents: webEvents,
 	}
 	githubs := map[string]GitHubConfig{}
 	for _, g := range cfg.GitHub {
@@ -187,6 +198,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("failed to listen for agents: %w", err)
 	}
+	defer agentLn.Close()
 	agentHTTP := &http.Server{
 		Handler:           srv.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -198,8 +210,34 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	}
 	adminLn, err := listenAdmin(opts.AdminSocket)
 	if err != nil {
-		agentLn.Close()
 		return err
+	}
+	defer adminLn.Close()
+	var webLn net.Listener
+	var webHTTP *http.Server
+	var webData webDataDeps
+	if web != nil {
+		webLn, err = net.Listen("tcp", cfg.Web.Listen)
+		if err != nil {
+			return fmt.Errorf("failed to listen for the web UI: %w", err)
+		}
+		defer webLn.Close()
+		reloads.webAddr = webLn.Addr().String()
+		if web.tls == nil && !webLoopback(reloads.webAddr) {
+			return errors.New("web TLS is required on the listener's bound address")
+		}
+		if err := st.Tx(ctx, func(q *db.Queries) error { return q.DeleteOtherPasswordSessions(ctx, web.passwordID) }); err != nil {
+			return fmt.Errorf("failed to revoke web sessions made with a previous password: %w", err)
+		}
+		webData = webDataDeps{
+			store: st, logger: logger, health: func(id string) string { return srv.health(id, lostAfter()) },
+			breakers: brk.list, expiries: func() map[string]time.Time { return webExpiries(reloads.current.Load()) },
+			metricEvents: webEvents, latest: srv.latest, serverViews: sched.serverViews, serverTelemetry: srv.webTelemetry,
+			pendingReason: sched.reason, sampleRetention: func() time.Duration {
+				return time.Duration(reloads.current.Load().config.Retention.Samples)
+			},
+		}
+		webHTTP = newWebServer(reloads, webData)
 	}
 	ops := &scaleSetOps{workers: workers, agents: srv, githubs: githubs, newGitHub: opts.newGitHub}
 	reloads.ops = ops
@@ -226,7 +264,22 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	// prepared and published.
 	workers.startInitial(initial)
 	var wg sync.WaitGroup
-	errs := make(chan error, 2)
+	errs := make(chan error, 3)
+	if webHTTP != nil {
+		wg.Go(func() {
+			if err := webHTTP.Serve(webListener{Listener: webLn, reloads: reloads}); !errors.Is(err, http.ErrServerClosed) {
+				errs <- fmt.Errorf("the web listener stopped: %w", err)
+			}
+		})
+		wg.Go(func() {
+			pruneWebSessions(runCtx, st, func(err error) { logger.Error("failed to prune expired web sessions", "error", err) })
+		})
+		wg.Go(func() { runWebSamples(runCtx, webData) })
+		logger.Info("the web listener is running", "address", reloads.webAddr)
+		if opts.webListening != nil {
+			opts.webListening(reloads.webAddr)
+		}
+	}
 	wg.Go(func() {
 		dynamicTLS := &tls.Config{MinVersion: tls.VersionTLS13, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
 			return reloads.current.Load().tls, nil
@@ -296,6 +349,11 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	if err := adminHTTP.Shutdown(shutdownCtx); err != nil {
 		_ = adminHTTP.Close()
 	}
+	if webHTTP != nil {
+		if err := webHTTP.Shutdown(shutdownCtx); err != nil {
+			_ = webHTTP.Close()
+		}
+	}
 	stop()
 	// The admin listener removed its socket when it closed: removing the
 	// path again could take a newer controller's.
@@ -312,7 +370,7 @@ func syncScaleSets(ctx context.Context, st *store.Store, scaleSets []ScaleSetCon
 	})
 }
 
-func syncScaleSetsTx(ctx context.Context, q *db.Queries, scaleSets []ScaleSetConfig, githubs []GitHubConfig, now int64) error {
+func syncScaleSetsTx(ctx context.Context, q *db.Queries, scaleSets []ScaleSetConfig, githubs []GitHubConfig, now int64, canceled ...func(string, int64)) error {
 	rows, err := q.ListScaleSets(ctx)
 	if err != nil {
 		return err
@@ -399,8 +457,12 @@ func syncScaleSetsTx(ctx context.Context, q *db.Queries, scaleSets []ScaleSetCon
 			if err != nil {
 				return err
 			}
-			if _, err := q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endReconfigured, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+			n, err := q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endReconfigured, Now: now, Revision: rev, Name: rn.Name})
+			if err != nil {
 				return err
+			}
+			for _, record := range canceled {
+				record(rn.ScaleSet, n)
 			}
 		}
 	}
