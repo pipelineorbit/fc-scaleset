@@ -198,8 +198,10 @@ sudo fc-scaleset ctl scaleset delete linux
 looks it up on GitHub by its stored URL, runner group and name, rather than
 trusting a cached ID, and deletes it there before deleting the local row.
 If another local scale set shares that remote identity, deletion is
-refused: forget the removed row instead. If GitHub can't be reached, the
-row stays so the command can be retried. Runner history stays.
+refused: forget the removed row instead. A missing remote set or runner
+group counts as already deleted. Authentication failures, including a
+token endpoint's 404, keep the local row, as do other GitHub failures, so
+the command can be retried. Runner history stays.
 
 For cleanup that can't finish, such as revoked credentials, use
 `ctl scaleset forget linux`. It requires the scale set to be out of the

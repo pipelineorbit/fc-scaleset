@@ -366,7 +366,7 @@ func (s *scaleSetOps) remove(ctx context.Context, name string, forget bool) erro
 		}
 		callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
 		group, err := runnerGroupID(callCtx, gh, cfg.RunnerGroup)
-		if gone(err) {
+		if errors.Is(err, errRemoteAbsent) {
 			// Its group is gone, so the scale set is too.
 			err = nil
 		} else if err == nil {
@@ -377,7 +377,7 @@ func (s *scaleSetOps) remove(ctx context.Context, name string, forget bool) erro
 			}
 		}
 		cancel()
-		if err != nil && !gone(err) {
+		if err != nil && !errors.Is(err, errRemoteAbsent) {
 			return fmt.Errorf("failed to delete scale set %s from GitHub: %w", name, err)
 		}
 	}

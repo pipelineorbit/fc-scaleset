@@ -575,7 +575,7 @@ fails to start instead of taking it over.
 | `ctl join-token list`, `ctl join-token delete <id>` | |
 | `ctl servers`, `ctl server cordon/uncordon/drain/label/delete` | See [Servers](#servers). |
 | `ctl scalesets`, `ctl scaleset pause/resume <name>` | |
-| `ctl scaleset delete <name>` | Delete a scale set from GitHub. It must be out of the config file and drained. Resolve its stored URL, runner group and name on GitHub rather than trusting a cached ID. Refuse when another local row shares that remote identity; forget the removed row instead. |
+| `ctl scaleset delete <name>` | Delete a scale set from GitHub. It must be out of the config file and drained. Resolve its stored URL, runner group and name on GitHub rather than trusting a cached ID. Refuse when another local row shares that remote identity; forget the removed row instead. A missing remote set or group counts as already deleted; authentication failures (including token endpoint 404s) and other API failures keep the local row. |
 | `ctl scaleset forget <name>` | For a removed scale set whose cleanup can't finish, because its credentials were revoked or its organization is gone: stop its runners, busy ones too, and drop its scale set row and breakers without contacting GitHub. Runner history stays, and microVMs hold their room until their agents report them gone. The scale set and remaining registrations stay on GitHub; clean them up there. |
 | `ctl runners [--scale-set x] [--server y]` | |
 | `ctl runner stop <name>` | Stop a runner at once, busy or not. |

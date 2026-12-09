@@ -86,7 +86,7 @@ func TestDeletingAScaleSet(t *testing.T) {
 	_, err = h.st.Read.GetScaleSet(ctx, "linux")
 	require.NoError(t, err, "a failed deletion must keep the row")
 
-	h.gh.deleteErr = scaleset.NotFoundError // deleted there already
+	h.gh.deleteErr = errRemoteAbsent // deleted there already
 	require.NoError(t, admin.DeleteScaleSet(ctx, "linux"))
 	_, err = h.st.Read.GetScaleSet(ctx, "linux")
 	require.ErrorIs(t, err, sql.ErrNoRows)
@@ -285,6 +285,10 @@ func TestScaleSetDeletionPreservesRowsWhenLookupFails(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, h.gh.deletedSets)
 	h.gh.scaleSetLookupErr = scaleset.NotFoundError
+	require.ErrorContains(t, admin.DeleteScaleSet(ctx, "linux"), "503", "an unclassified 404 may be an authentication failure")
+	_, err = h.st.Read.GetScaleSet(ctx, "linux")
+	require.NoError(t, err)
+	h.gh.scaleSetLookupErr = errRemoteAbsent
 	require.NoError(t, admin.DeleteScaleSet(ctx, "linux"))
 }
 

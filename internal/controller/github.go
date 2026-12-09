@@ -119,7 +119,7 @@ func newGitHubClient(g GitHubConfig, url, version string, logger *slog.Logger) (
 }
 
 func newScalesetClient(g GitHubConfig, url, version string, logger *slog.Logger, httpCfg scaleset.HTTPClientConfig) (*scaleset.Client, error) {
-	opts := []scaleset.HTTPOption{scaleset.WithLogger(logger), scaleset.WithHTTPClient(scaleset.NewHTTPClient(httpCfg))}
+	opts := []scaleset.HTTPOption{scaleset.WithLogger(logger), scaleset.WithHTTPClient(observedHTTPClient{scaleset.NewHTTPClient(httpCfg)})}
 	info := systemInfo(version, 0)
 	if g.App != nil {
 		key, err := os.ReadFile(g.App.PrivateKeyFile)
