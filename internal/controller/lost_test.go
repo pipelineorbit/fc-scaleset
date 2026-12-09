@@ -352,3 +352,37 @@ func TestARunnerOnALostAndDrainingServerEndsAsLost(t *testing.T) {
 	h.reconcile()
 	require.Equal(t, endLost, h.runner("fc-registering").EndReason)
 }
+
+func TestAServerRelabeledWhileARunnerIsPlacedGetsNoRunner(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	a, _ := h.server("fsn1-01", roomy(), "sha256:1")
+	h.s.beforeCommit = func() {
+		h.tx(func(q *db.Queries, _ int64) error {
+			_, err := q.SetServerLabels(context.Background(), db.SetServerLabelsParams{Labels: `{"zone":"fsn1"}`, Dedicated: `["zone"]`, Name: a.name})
+			return err
+		})
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	server, why := h.placedOn("fc-1")
+	require.Empty(t, server)
+	require.Contains(t, why, "labels changed")
+}
+
+func TestADeletedServerGetsNoRunner(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.scaleSet("linux", nil, "sha256:1")
+	a, _ := h.server("fsn1-01", roomy(), "sha256:1")
+	h.s.beforeCommit = func() {
+		h.tx(func(q *db.Queries, _ int64) error {
+			_, err := q.DeleteServer(context.Background(), a.id)
+			return err
+		})
+	}
+	h.pending("linux", "fc-1", 4096)
+	require.NoError(t, h.s.pass(context.Background()))
+	server, why := h.placedOn("fc-1")
+	require.Empty(t, server)
+	require.Contains(t, why, "deleted")
+}

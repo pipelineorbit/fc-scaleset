@@ -22,6 +22,10 @@ var (
 	errConflict = errors.New("conflict")
 )
 
+// errMoved is a runner placed on a server after the caller read it, so
+// the caller holds the wrong server's lock.
+var errMoved = errors.New("the runner moved to a server")
+
 // deleteServer forgets a server and revokes its token
 // (docs/design/02-controller.md#servers): its agent's next request gets
 // identity_revoked, so it stops its microVMs and exits. A server with
@@ -36,23 +40,26 @@ func (s *agentServer) deleteServer(ctx context.Context, name string, force bool)
 	if err != nil {
 		return 0, err
 	}
+	// Under its lock no runner is placed on it. Its runners are read in
+	// the transaction, so a worker publishing one meanwhile is seen.
 	unlock := s.lockServers([]string{server.ID})
 	defer unlock()
-	runners, err := s.store.Read.ListServerRunners(ctx, &server.ID)
-	if err != nil {
-		return 0, err
-	}
-	if len(runners) > 0 && !force {
-		return 0, fmt.Errorf("%w: %s has %d runners: drain it first, or use --force to stop them", errConflict, name, len(runners))
-	}
+	var runners []db.Runner
 	err = s.store.Tx(ctx, func(q *db.Queries) error {
+		var err error
+		if runners, err = q.ListServerRunners(ctx, &server.ID); err != nil {
+			return err
+		}
+		if len(runners) > 0 && !force {
+			return fmt.Errorf("%w: %s has %d runners: drain it first, or use --force to stop them", errConflict, name, len(runners))
+		}
 		rev, err := q.NextRevision(ctx)
 		if err != nil {
 			return err
 		}
 		now := s.now().UnixMilli()
 		for _, rn := range runners {
-			if err := stopRunnerTx(ctx, q, rn, now, rev); err != nil {
+			if _, err := stopRunnerTx(ctx, q, rn, now, rev); err != nil {
 				return err
 			}
 			// Its agent stops its microVMs once it's refused.
@@ -63,7 +70,10 @@ func (s *agentServer) deleteServer(ctx context.Context, name string, force bool)
 				return err
 			}
 		}
-		if _, err := q.DeleteServer(ctx, server.ID); err != nil {
+		if n, err := q.DeleteServer(ctx, server.ID); err != nil || n == 0 {
+			if err == nil {
+				err = fmt.Errorf("%w: no server %s", errNotFound, name)
+			}
 			return err
 		}
 		return recordEvent(ctx, q, s.now(), event{severity: "info", kind: "server-deleted", object: "server/" + name,
@@ -90,58 +100,88 @@ func (s *agentServer) deleteServer(ctx context.Context, name string, force bool)
 	return len(runners), nil
 }
 
-// stopRunnerTx ends a runner however far it got, as an operator's stop.
-// A runner whose job completed is told to stop now; one that's ended
-// already is left alone.
-func stopRunnerTx(ctx context.Context, q *db.Queries, rn db.Runner, now, rev int64) error {
-	var err error
+// stopRunnerTx ends a runner however far it got, as an operator's stop,
+// and returns the rows changed: none if it had ended already. A runner
+// whose job completed is told to stop now. rn must have been read in the
+// same transaction.
+func stopRunnerTx(ctx context.Context, q *db.Queries, rn db.Runner, now, rev int64) (int64, error) {
 	switch rn.Phase {
 	case "pending":
-		_, err = q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endStopped, Now: now, Revision: rev, Name: rn.Name})
+		return q.CancelPendingRunner(ctx, db.CancelPendingRunnerParams{EndReason: endStopped, Now: now, Revision: rev, Name: rn.Name})
 	case "registering":
-		_, err = q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endStopped, Now: now, Revision: rev, Name: rn.Name})
+		return q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endStopped, Now: now, Revision: rev, Name: rn.Name})
 	case agentapi.PhaseStarting, agentapi.PhaseIdle, agentapi.PhaseBusy:
-		_, err = q.StopRunner(ctx, db.StopRunnerParams{EndReason: endStopped, Now: now, Revision: rev, Name: rn.Name})
+		return q.StopRunner(ctx, db.StopRunnerParams{EndReason: endStopped, Now: now, Revision: rev, Name: rn.Name})
 	case agentapi.PhaseStopping:
-		_, err = q.StopOverrunRunner(ctx, db.StopOverrunRunnerParams{Revision: rev, Name: rn.Name})
+		return q.StopOverrunRunner(ctx, db.StopOverrunRunnerParams{Revision: rev, Name: rn.Name})
 	}
-	return err
+	return 0, nil
 }
 
 // stopRunner stops a runner at once, busy or not: its agent stops its
 // microVM, and its worker removes its registration.
 func (s *agentServer) stopRunner(ctx context.Context, name string) (db.Runner, error) {
-	rn, err := s.store.Read.GetRunner(ctx, name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return db.Runner{}, fmt.Errorf("%w: no runner %s", errNotFound, name)
-	}
-	if err != nil {
-		return db.Runner{}, err
-	}
-	if rn.ServerID != nil {
-		defer s.lockServers([]string{*rn.ServerID})()
-		// Read again under the lock: a report may have moved it on.
-		if rn, err = s.store.Read.GetRunner(ctx, name); err != nil {
+	// A pending runner can be placed between reading it and stopping it:
+	// then it's stopped again under its new server's lock.
+	for range 3 {
+		rn, err := s.store.Read.GetRunner(ctx, name)
+		if errors.Is(err, sql.ErrNoRows) {
+			return db.Runner{}, fmt.Errorf("%w: no runner %s", errNotFound, name)
+		}
+		if err != nil {
 			return db.Runner{}, err
 		}
+		rn, err = s.stopRunnerOn(ctx, name, rn.ServerID)
+		if !errors.Is(err, errMoved) {
+			return rn, err
+		}
 	}
-	if rn.Phase == "terminated" || (rn.Phase == agentapi.PhaseStopping && rn.Desired == agentapi.DesiredStopped) {
-		return rn, fmt.Errorf("%w: runner %s is already %s", errConflict, name, map[bool]string{true: "ended", false: "stopping"}[rn.Phase == "terminated"])
+	return db.Runner{}, fmt.Errorf("%w: runner %s kept moving: try again", errConflict, name)
+}
+
+// stopRunnerOn stops a runner expected on server (nil for none), holding
+// that server's lock so no report or exit is applied to it meanwhile.
+func (s *agentServer) stopRunnerOn(ctx context.Context, name string, server *string) (db.Runner, error) {
+	if server != nil {
+		defer s.lockServers([]string{*server})()
 	}
-	if err := s.store.Tx(ctx, func(q *db.Queries) error {
+	var rn db.Runner
+	err := s.store.Tx(ctx, func(q *db.Queries) error {
+		var err error
+		rn, err = q.GetRunner(ctx, name)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: no runner %s", errNotFound, name)
+		}
+		if err != nil {
+			return err
+		}
+		if (rn.ServerID == nil) != (server == nil) || (server != nil && *rn.ServerID != *server) {
+			return errMoved
+		}
 		rev, err := q.NextRevision(ctx)
 		if err != nil {
 			return err
 		}
-		if err := stopRunnerTx(ctx, q, rn, s.now().UnixMilli(), rev); err != nil {
+		n, err := stopRunnerTx(ctx, q, rn, s.now().UnixMilli(), rev)
+		if err != nil {
 			return err
 		}
+		if n == 0 {
+			state := "stopping"
+			if rn.Phase == "terminated" {
+				state = "ended"
+			}
+			return fmt.Errorf("%w: runner %s is already %s", errConflict, name, state)
+		}
 		return recordEvent(ctx, q, s.now(), event{severity: "info", kind: "runner-stopped", object: "runner/" + name, message: "by an operator"})
-	}); err != nil {
+	})
+	if err != nil {
 		return rn, err
 	}
 	s.jit.drop(name)
-	if rn.Phase == "registering" && s.fleet.breakers != nil {
+	// Its end is counted now: its exit report finds it stopping already.
+	// One whose job completed was counted then.
+	if rn.Phase != agentapi.PhaseStopping && s.fleet.breakers != nil {
 		s.fleet.breakers.ended(rn, endStopped)
 	}
 	if rn.ServerID != nil {

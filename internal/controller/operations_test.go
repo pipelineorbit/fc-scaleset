@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -131,4 +132,40 @@ func TestLabelingAServer(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "{}", s.Labels)
 	require.Equal(t, "[]", s.Dedicated)
+}
+
+func TestStoppingARunnerPlacedMeanwhile(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	h.placeOnly(a, "fc-1", nil, false)
+	// Read while it was pending, with no server to lock.
+	_, err := h.srv.stopRunnerOn(ctx, "fc-1", nil)
+	require.ErrorIs(t, err, errMoved)
+	require.Equal(t, "registering", h.runner("fc-1").Phase, "left alone")
+
+	_, err = h.srv.stopRunner(ctx, "fc-1")
+	require.NoError(t, err)
+	require.Equal(t, endStopped, h.runner("fc-1").EndReason)
+}
+
+func TestStoppingAStartingTrialFreesItsBreaker(t *testing.T) {
+	h := newHarness(t)
+	brk := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.srv.now() })
+	h.srv.fleet.breakers = brk
+	advance := h.fakeClock()
+	a := h.join("fsn1-01")
+	for _, name := range []string{"x", "y", "z"} {
+		brk.ended(db.Runner{Name: name, ScaleSet: "linux", ServerID: &a.id, ServerName: a.name}, endBootFailed)
+	}
+	advance(breakerFirstWait)
+	h.place(a, "fc-trial", nil)
+	brk.placed("linux", a.id, "fc-trial")
+	ok, _, _ := brk.allows("linux", a.id, false)
+	require.False(t, ok)
+
+	_, err := h.srv.stopRunner(context.Background(), "fc-trial")
+	require.NoError(t, err)
+	ok, tr, _ := brk.allows("linux", a.id, false)
+	require.True(t, ok && tr.server, "the next runner goes through")
 }

@@ -3,7 +3,9 @@ package controller
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -487,10 +489,12 @@ func (s *scheduler) pass(ctx context.Context) error {
 			}
 			return false
 		})
-		var done, out []placement
+		var done []placement
+		out := map[string]string{}
 		err := s.store.Tx(ctx, func(q *db.Queries) error {
 			clear(placedSets)
-			done, out = done[:0], out[:0]
+			clear(out)
+			done = done[:0]
 			if len(placements) == 0 {
 				return nil
 			}
@@ -501,15 +505,26 @@ func (s *scheduler) pass(ctx context.Context) error {
 			now := s.now().UnixMilli()
 			for _, p := range placements {
 				id := p.server.ID
-				// Cordoned or drained since it was read: in this
-				// transaction, so a drain that committed first is seen,
-				// and one that commits later sees the runner.
+				// Deleted, cordoned, drained or relabeled since it was
+				// read: in this transaction, so a change that committed
+				// first is seen, and one that commits later sees the
+				// runner.
 				srv, err := q.GetServer(ctx, id)
+				if errors.Is(err, sql.ErrNoRows) {
+					out[p.runner.Name] = "its server was deleted while it was being placed"
+					continue
+				}
 				if err != nil {
 					return err
 				}
 				if srv.Cordoned != 0 || srv.Draining != 0 {
-					out = append(out, p)
+					out[p.runner.Name] = "its server was cordoned while it was being placed"
+					continue
+				}
+				cur := &serverView{labels: labelsOf(srv.Labels)}
+				_ = json.Unmarshal([]byte(srv.Dedicated), &cur.dedicated)
+				if !cur.fits(byName[p.runner.ScaleSet].config) {
+					out[p.runner.Name] = "its server's labels changed while it was being placed"
 					continue
 				}
 				n, err := q.MarkRegistering(ctx, db.MarkRegisteringParams{
@@ -538,8 +553,8 @@ func (s *scheduler) pass(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("failed to place runners: %w", err)
 		}
-		for _, p := range out {
-			reasons[p.runner.Name] = "its server was cordoned while it was being placed"
+		for name, why := range out {
+			reasons[name] = why
 			stale = true
 		}
 		for _, p := range done {
