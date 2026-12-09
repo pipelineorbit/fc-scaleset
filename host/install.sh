@@ -113,6 +113,10 @@ if [[ $role != agent ]]; then
   if [[ ! -e /var/lib/fc-scaleset-controller ]]; then
     install -d -m 0700 -o fc-scaleset -g fc-scaleset /var/lib/fc-scaleset-controller
   fi
+  # Manual backups go here before any migration or timer has made it.
+  if [[ ! -e /var/lib/fc-scaleset-controller/backups ]]; then
+    install -d -m 0700 -o fc-scaleset -g fc-scaleset /var/lib/fc-scaleset-controller/backups
+  fi
   if [[ ! -e /etc/fc-scaleset/controller.yaml ]]; then
     listen=:8443
     [[ $role != one-server ]] || listen=127.0.0.1:8443

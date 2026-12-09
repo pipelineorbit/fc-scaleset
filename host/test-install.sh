@@ -45,7 +45,11 @@ for ((i=0; i<60; i++)); do
 done
 fc-scaleset ctl status
 [[ $(stat -c '%U:%a' /var/lib/fc-scaleset-controller/state.db) == fc-scaleset:600 ]] || fail "database ownership/mode"
-runuser -u fc-scaleset -- mkdir -p /var/lib/fc-scaleset-controller/backups
+[[ $(stat -c '%U:%a' /var/lib/fc-scaleset-controller/backups) == fc-scaleset:700 ]] || fail "backups ownership/mode"
+# The host guide's manual backup works on a fresh install.
+runuser -u fc-scaleset -- fc-scaleset controller backup \
+  --state-dir /var/lib/fc-scaleset-controller /var/lib/fc-scaleset-controller/backups/manual.db
+[[ $(stat -c '%U:%a' /var/lib/fc-scaleset-controller/backups/manual.db) == fc-scaleset:600 ]] || fail "manual backup ownership/mode"
 runuser -u fc-scaleset -- touch /var/lib/fc-scaleset-controller/backups/manual-kept.db \
   /var/lib/fc-scaleset-controller/backups/before-migration-kept.db
 for ((i=0; i<9; i++)); do

@@ -41,7 +41,9 @@ jobs:
           cp host/install.sh host/backup host/fc-scaleset-{controller,agent,backup}.service \
             host/fc-scaleset-backup.timer host/*.yaml.example host/README.md package/host/
           archive=fc-scaleset-linux-amd64.tar.gz
-          tar -czf "$archive" -C package .
+          # Root-owned entries: extracting as root must not give the
+          # installer and binary to whichever local user has the runner's UID.
+          tar --owner=0 --group=0 --numeric-owner -czf "$archive" -C package .
           sha256sum "$archive" >SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
