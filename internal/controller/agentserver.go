@@ -71,6 +71,8 @@ type agentServer struct {
 	// beforeLock, if set, runs before a request takes a server's apply
 	// lock: tests use it to change things in between.
 	beforeLock func(serverID string)
+	// timeout is each request's handling time, besides a long poll's wait.
+	timeout time.Duration
 
 	mu      sync.Mutex
 	servers map[string]*serverState
@@ -124,7 +126,7 @@ func newAgentServer(st *store.Store, logger *slog.Logger) *agentServer {
 	rand.Read(id)
 	s := &agentServer{
 		store: st, notify: newNotifier(), jit: newJITCache(), logger: logger,
-		instance: hex.EncodeToString(id), now: time.Now,
+		instance: hex.EncodeToString(id), now: time.Now, timeout: requestTimeout,
 		firecracker: func() string { return "" },
 		images:      func(context.Context, db.Server) ([]agentapi.ImageSpec, error) { return []agentapi.ImageSpec{}, nil },
 		servers:     map[string]*serverState{},
@@ -156,9 +158,10 @@ func (s *agentServer) handler() http.Handler {
 	mux.HandleFunc("GET "+agentapi.PathAssignments, s.assignments)
 	mux.HandleFunc("PUT "+agentapi.PathStatus, s.status)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Set outside the timeout, so its 503 carries them too.
 		w.Header().Set(agentapi.HeaderController, s.instance)
 		w.Header().Set("Cache-Control", "no-store")
-		mux.ServeHTTP(w, r)
+		withRequestTimeout(mux, s.timeout).ServeHTTP(w, r)
 	})
 }
 

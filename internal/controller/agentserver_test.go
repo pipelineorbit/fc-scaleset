@@ -1010,3 +1010,21 @@ func TestEveryAnswerNamesTheController(t *testing.T) {
 		t.Fatalf("status %d, controller %q", resp.StatusCode, resp.Header.Get(agentapi.HeaderController))
 	}
 }
+
+func TestATimedOutAnswerNamesTheController(t *testing.T) {
+	h := newHarness(t)
+	h.srv.timeout = 100 * time.Millisecond
+	a := h.join("s1")
+	c := h.connect(a, run1)
+	release := make(chan struct{})
+	defer close(release)
+	// Held up before it takes the apply lock, past its handling time.
+	h.between(func() { <-release })
+	_, controller, err := c.Status(context.Background(), agentapi.Status{Seq: 1, Host: hostJSON(t, 8), Images: json.RawMessage(`[]`)})
+	if !agentapi.HasCode(err, agentapi.CodeUnavailable) {
+		t.Fatalf("got %v", err)
+	}
+	if controller != h.srv.instance {
+		t.Fatalf("controller %q, want %q", controller, h.srv.instance)
+	}
+}

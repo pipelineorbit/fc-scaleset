@@ -125,7 +125,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		return fmt.Errorf("failed to listen for agents: %w", err)
 	}
 	agentHTTP := &http.Server{
-		Handler:           withRequestTimeout(srv.handler(), requestTimeout),
+		Handler:           srv.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       requestTimeout,
 		// Long enough for a long poll's whole wait.

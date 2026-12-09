@@ -49,8 +49,12 @@ at once. Among other things, it refuses:
 - a `caFile` with anything but PEM certificates;
 - a Firecracker version this build doesn't have the SHA-256 of.
 
-Its errors name the setting, never the value, so a token pasted into the
-wrong place doesn't end up in the logs.
+Its errors never show what's in a credential file, YAML syntax errors don't
+quote the values they're about, and URLs are shown without their user,
+query or fragment, where a token pasted into the wrong place would be.
+Other errors do quote the value they're about, such as a name, a label or a
+listen address, so keep secrets in the credential files, never in the
+configuration itself.
 
 The controller reads the file when it starts; it doesn't reload it yet. A
 start refuses two changes while a scale set still has runners, because
