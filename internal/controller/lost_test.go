@@ -28,11 +28,17 @@ func TestAServerIsLostOnceItsLeaseRanOutLongEnough(t *testing.T) {
 	advance(time.Second)
 	require.True(t, h.srv.lost(a.id, 5*time.Minute))
 
+	require.Equal(t, healthLost, h.srv.health(a.id, 5*time.Minute))
+
 	// A report renews the lease.
 	r.send()
 	require.False(t, h.srv.lost(a.id, 5*time.Minute))
-	advance(leaseDuration + 5*time.Minute)
+	require.Equal(t, healthReady, h.srv.health(a.id, 5*time.Minute))
+	advance(leaseDuration)
+	require.Equal(t, healthNotReady, h.srv.health(a.id, 5*time.Minute))
+	advance(5 * time.Minute)
 	require.True(t, h.srv.lost(a.id, 5*time.Minute))
+	require.Equal(t, healthLost, h.srv.health(a.id, 5*time.Minute))
 }
 
 func TestTheRunnersOfALostServer(t *testing.T) {

@@ -100,7 +100,9 @@ off them that doesn't ask for `pool` in its `serverLabels`.
 sudo fc-scaleset ctl servers
 ```
 
-lists the servers that joined, when each last reported, and their labels.
+lists the servers that joined, when each last reported, their labels, and
+their state: `ready`, `not ready` (no report in the last 40 seconds) or
+`lost`, and whether they're cordoned or draining.
 
 ## What happens to a job
 

@@ -1089,6 +1089,7 @@ func (w *worker) remove(ctx, gh context.Context, removals []removal) error {
 			continue
 		}
 		if n > 0 {
+			w.logger.Info("removed a runner", "runner", r.runner.Name, "server", r.runner.ServerName, "reason", r.reason)
 			w.jit.drop(r.runner.Name)
 			w.changed(r.runner.ServerID)
 		}

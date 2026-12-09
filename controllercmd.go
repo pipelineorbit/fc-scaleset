@@ -160,12 +160,12 @@ func ctlServers(ctx context.Context, c CtlConfig) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tLAST SEEN\tLABELS\tSTATE")
 	for _, s := range servers {
-		state := "active"
+		state := s.Health
 		switch {
 		case s.Draining:
-			state = "draining"
+			state += ", draining"
 		case s.Cordoned:
-			state = "cordoned"
+			state += ", cordoned"
 		}
 		seen := "never"
 		if s.LastSeenAt.UnixMilli() > 0 {

@@ -140,7 +140,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		agentLn.Close()
 		return err
 	}
-	adminHTTP := &http.Server{Handler: adminHandler(st, caDER, logger), ReadHeaderTimeout: 10 * time.Second}
+	adminHTTP := &http.Server{Handler: adminHandler(st, caDER, func(id string) string { return srv.health(id, lostAfter) }, logger), ReadHeaderTimeout: 10 * time.Second}
 
 	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()

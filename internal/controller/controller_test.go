@@ -244,7 +244,7 @@ func TestTheControllerRunsAJobEndToEnd(t *testing.T) {
 
 	servers, err := c.admin.Servers(context.Background())
 	require.NoError(t, err)
-	if len(servers) != 1 || servers[0].Name != "fsn1-01" || servers[0].Labels["zone"] != "test" {
+	if len(servers) != 1 || servers[0].Name != "fsn1-01" || servers[0].Labels["zone"] != "test" || servers[0].Health != healthReady {
 		t.Fatalf("servers %+v", servers)
 	}
 	c.stop()

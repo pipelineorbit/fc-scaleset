@@ -147,9 +147,11 @@ type ServerInfo struct {
 	ID         string            `json:"id"`
 	Labels     map[string]string `json:"labels"`
 	LastSeenAt time.Time         `json:"lastSeenAt"`
-	Cordoned   bool              `json:"cordoned"`
-	Draining   bool              `json:"draining"`
-	Facts      json.RawMessage   `json:"facts"`
+	// Health is ready, not ready (no report within its lease) or lost.
+	Health   string          `json:"health"`
+	Cordoned bool            `json:"cordoned"`
+	Draining bool            `json:"draining"`
+	Facts    json.RawMessage `json:"facts"`
 }
 
 const (
@@ -182,7 +184,8 @@ func (r JoinTokenRequest) check() (time.Duration, error) {
 	return ttl, nil
 }
 
-func adminHandler(st *store.Store, caDER []byte, logger *slog.Logger) http.Handler {
+// adminHandler answers ctl. health says how a server's lease stands.
+func adminHandler(st *store.Store, caDER []byte, health func(serverID string) string, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /join-tokens", func(w http.ResponseWriter, r *http.Request) {
 		var req JoinTokenRequest
@@ -226,7 +229,7 @@ func adminHandler(st *store.Store, caDER []byte, logger *slog.Logger) http.Handl
 		for _, s := range servers {
 			out = append(out, ServerInfo{
 				Name: s.Name, ID: s.ID, Labels: labelsOf(s.Labels), LastSeenAt: time.UnixMilli(s.LastSeenAt),
-				Cordoned: s.Cordoned != 0, Draining: s.Draining != 0, Facts: json.RawMessage(s.Facts),
+				Health: health(s.ID), Cordoned: s.Cordoned != 0, Draining: s.Draining != 0, Facts: json.RawMessage(s.Facts),
 			})
 		}
 		writeJSON(w, out)

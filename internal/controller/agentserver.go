@@ -793,6 +793,31 @@ func (s *agentServer) lost(serverID string, after time.Duration) bool {
 	return s.now().Sub(since) >= leaseDuration+after
 }
 
+// Server health, from its lease.
+const (
+	healthReady    = "ready"
+	healthNotReady = "not ready"
+	healthLost     = "lost"
+)
+
+// health says whether a server's lease is current (ready), ran out
+// (not ready), or ran out at least lostAfter ago (lost).
+func (s *agentServer) health(serverID string, lostAfter time.Duration) string {
+	s.mu.Lock()
+	var renewed time.Time
+	if st, ok := s.servers[serverID]; ok {
+		renewed = st.renewed
+	}
+	s.mu.Unlock()
+	switch {
+	case s.lost(serverID, lostAfter):
+		return healthLost
+	case !renewed.IsZero() && s.now().Sub(renewed) < leaseDuration:
+		return healthReady
+	}
+	return healthNotReady
+}
+
 // latest returns the last report applied from a server's current run.
 func (s *agentServer) latest(serverID string) (latestReport, bool) {
 	s.mu.Lock()
