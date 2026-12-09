@@ -58,7 +58,7 @@ export default defineConfig({
     logo: '/logo.svg',
     nav: [
       { text: 'Quickstart', link: '/guide/quickstart' },
-      { text: 'Guide', link: '/guide/introduction', activeMatch: '/guide/' },
+      { text: 'Guide', link: '/guide/introduction', activeMatch: '/guide/(?!quickstart)' },
       { text: 'Design', link: '/design/', activeMatch: '/design/' },
       { text: 'Contributing', link: `${repo}/blob/main/CONTRIBUTING.md` },
     ],
