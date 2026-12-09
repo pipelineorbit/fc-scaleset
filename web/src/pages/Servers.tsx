@@ -45,10 +45,10 @@ function ServerSamples({ path }: { path: string }) {
     action={<Select label="Chart range" options={sampleRanges} {...range} />}>
     <Load query={query}>{data => !data.items?.length ? <Chart title="Host activity" values={data.items} series={[]} /> : <div className={styles.two}>
       <Chart showTitle title="CPU usage" values={data.items} series={[{ label: 'CPU used', value: row => row.cpuPercent }]} format={value => `${decimal(value)}%`} minimumMax={100} />
-      <Chart showTitle title="Memory usage" values={data.items} series={[{ label: 'Memory used', value: row => row.memoryUsedMiB }]} format={mebibytes} />
-      <Chart showTitle title="Free disk" values={data.items} series={[{ label: 'Disk free', value: row => row.diskFreeGiB }]} format={gibibytes} />
-      <Chart showTitle title="Running microVMs" values={data.items} series={[{ label: 'MicroVMs', value: row => row.microVMs }]} />
-      <Chart showTitle title="Load average" values={data.items} series={[{ label: 'Load (1m)', value: row => row.load1 }]} />
+      <Chart showTitle color={1} title="Memory usage" values={data.items} series={[{ label: 'Memory used', value: row => row.memoryUsedMiB }]} format={mebibytes} />
+      <Chart showTitle color={4} title="Free disk" values={data.items} series={[{ label: 'Disk free', value: row => row.diskFreeGiB }]} format={gibibytes} />
+      <Chart showTitle color={2} title="Running microVMs" values={data.items} series={[{ label: 'MicroVMs', value: row => row.microVMs }]} />
+      <Chart showTitle color={5} title="Load average" values={data.items} series={[{ label: 'Load (1m)', value: row => row.load1 }]} />
     </div>}</Load>
   </Panel>
 }

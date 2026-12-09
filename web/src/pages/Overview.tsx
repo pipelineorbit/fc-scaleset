@@ -41,11 +41,11 @@ export function Overview() {
         <div className={styles.tiles}>
           <Tile label="Servers ready" icon={<Server size={18} />} to="/servers"
             value={`${number(data.serversReady)} / ${number(data.serversTotal)}`} note="Ready to host runners" />
-          <Tile label="Busy runners" icon={<Workflow size={18} />} to="/runners"
+          <Tile label="Busy runners" color="teal" icon={<Workflow size={18} />} to="/runners"
             value={number(data.runners?.busy ?? 0)} note={`${number(data.runners?.idle ?? 0)} idle · ${number(data.runners?.pending ?? 0)} pending`} />
-          <Tile label="Running jobs" icon={<ClipboardList size={18} />} to="/jobs"
+          <Tile label="Running jobs" color="violet" icon={<ClipboardList size={18} />} to="/jobs"
             value={number(data.jobsRunning)} note={`${number(data.jobsWaiting)} waiting for a runner`} />
-          <Tile label="Scale sets listening" icon={<Boxes size={18} />} to="/scalesets"
+          <Tile label="Scale sets listening" color="sky" icon={<Boxes size={18} />} to="/scalesets"
             value={number(data.scaleSetsListening)} note={`${number(data.scaleSetsTotal)} configured scale sets`} />
         </div>
         <div className={styles.wideNarrow}>

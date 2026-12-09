@@ -149,8 +149,10 @@ export function Time({ value }: { value?: number | null }) {
   return value == null || value <= 0 ? <>—</> : <time dateTime={new Date(value).toISOString()}>{date(value, true)}</time>
 }
 
-export function Tile({ icon, label, value, note, to }: { icon: ReactNode, label: string, value: ReactNode, note: ReactNode, to: string }) {
-  return <Link to={to} className={styles.tile}>
+export function Tile({ icon, label, value, note, to, color }: {
+  icon: ReactNode, label: string, value: ReactNode, note: ReactNode, to: string, color?: 'teal' | 'violet' | 'sky',
+}) {
+  return <Link to={to} className={`${styles.tile} ${color ? styles[color] : ''}`}>
     <span className={styles.tileHead}><span className={styles.tileIcon} aria-hidden="true">{icon}</span><ArrowDownRight size={16} className={styles.tileArrow} aria-hidden="true" /></span>
     <span className={styles.tileLabel}>{label}</span><strong>{value}</strong><small>{note}</small>
   </Link>

@@ -12,10 +12,13 @@ export interface Series<T> {
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
 const { left, right, top, bottom } = { left: 72, right: 665, top: 14, bottom: 164 }
 
-export function Chart<T extends { at: number }>({ title, values, series, format = decimal, minimumMax = 1, showTitle }: {
+export function Chart<T extends { at: number }>({ title, values, series, format = decimal, minimumMax = 1, showTitle, color = 0 }: {
   title: string, values?: T[] | null, series: Series<T>[], format?: (value: number) => string, minimumMax?: number, showTitle?: boolean,
+  // color picks the palette entry of the first series.
+  color?: number,
 }) {
   const id = useId()
+  const gradient = `fill${id.replace(/[^\w-]/g, '')}`
   const [selectedAt, selectAt] = useState<number>()
   const plot = useMemo(() => {
     const points = [...values ?? []].sort((a, b) => a.at - b.at)
@@ -35,7 +38,7 @@ export function Chart<T extends { at: number }>({ title, values, series, format 
         return { x: x(point.at), y: value == null ? null : y(value) }
       })
       const path = drawPath(data, right - left)
-      const area = index === 0 && first.at !== last.at && data.every(point => point.y != null)
+      const area = index < 2 && first.at !== last.at && data.every(point => point.y != null)
         ? `${path} L${x(last.at)},${bottom} L${x(first.at)},${bottom} Z` : undefined
       return { path, area }
     })
@@ -79,8 +82,15 @@ export function Chart<T extends { at: number }>({ title, values, series, format 
       {series.map((item, index) => {
         const value = item.value(selected)
         const { path, area } = lines[index]
-        return <g className={styles[`series${index % 6}`]} key={item.label}>
-          {area && <path d={area} className={styles.area} />}
+        const fill = `${gradient}-${index}`
+        return <g className={styles[`series${(index + color) % 6}`]} key={item.label}>
+          {area && <>
+            <defs><linearGradient id={fill} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="currentColor" stopOpacity={index === 0 ? 0.32 : 0.16} />
+              <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+            </linearGradient></defs>
+            <path d={area} className={styles.area} fill={`url(#${fill})`} />
+          </>}
           <path d={path} fill="none" vectorEffect="non-scaling-stroke" />
           {value != null && <circle cx={x(selected.at)} cy={y(value)} r="3.8" />}
         </g>
@@ -89,7 +99,7 @@ export function Chart<T extends { at: number }>({ title, values, series, format 
     <figcaption className={styles.caption}>
       <div className={styles.legend}>{series.map((item, index) => {
         const value = item.value(selected)
-        return <span key={item.label}><i className={styles[`series${index % 6}`]} aria-hidden="true" />{item.label}<strong>{value == null ? '—' : format(value)}</strong></span>
+        return <span key={item.label}><i className={styles[`series${(index + color) % 6}`]} aria-hidden="true" />{item.label}<strong>{value == null ? '—' : format(value)}</strong></span>
       })}</div>
       {points.length > 1 ? <label className={styles.picker}>
         <span>Sample time</span>
