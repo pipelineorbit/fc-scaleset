@@ -273,7 +273,9 @@ Ubuntu 24.04 image. The `network` job runs
 `host/network-up`'s guest isolation, forged source addresses included, in
 network namespaces, and then the rules of the coming agent
 ([design](docs/design/03-agent.md#network-rules)) the same way; it needs root
-but leaves the machine's own network alone.
+but leaves the machine's own network alone. The `e2e` job runs a job from a
+test repository through the coming controller and agent
+([host/test-e2e.sh](host/test-e2e.sh)).
 
 | Path | Contains |
 |------|----------|

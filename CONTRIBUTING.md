@@ -70,8 +70,15 @@ export FCS_TEST_IMAGE=ghcr.io/...@sha256:... \
   FCS_TEST_FIRECRACKER_SHA256=<FIRECRACKER_SHA256 from versions.env>
 sudo --preserve-env=FCS_TEST_JITCONFIG,FCS_TEST_IMAGE,FCS_TEST_FIRECRACKER_SHA256 \
   ./agent.test -test.run TestServeOnARealServer -test.v
-``` CI also boots the published guest
-image in a microVM (the `smoke` job).
+```
+
+CI also boots the published guest image in a microVM (the `smoke` job), and
+runs a real job end to end (the `e2e` job, with
+[host/test-e2e.sh](host/test-e2e.sh)): a controller and an agent on one
+GitHub-hosted runner, under their systemd units, take a job from a test
+repository on a scale set of their own in a test organization, and stop
+leaving nothing behind. Its credentials are in the `e2e` environment, so it
+doesn't run on pull requests from forks; a maintainer's run covers those.
 
 ## Making a change
 

@@ -149,8 +149,13 @@ agent reads, `fc-runner: listening`.
   put straight into the template past validation, still opens neither. In fc-runner-images, `fc-runner-test.sh`
   checks that `caCerts` lands in the system store and in the runner's
   `NODE_EXTRA_CA_CERTS`.
-- **CI on a KVM runner**: today's smoke job grows into a controller and an
-  agent on one machine, with a fake GitHub, booting the published image.
+- **CI on a KVM runner**: besides today's smoke job, a controller and an
+  agent on one GitHub-hosted runner, under their systemd units, run a job
+  from a test repository on a scale set of their own in a test
+  organization, booting the published image, and stop leaving no microVM,
+  tap device or jail behind ([host/test-e2e.sh](../../host/test-e2e.sh)).
+  The credentials are in the `e2e` environment, which forks' pull requests
+  don't get.
 - **By hand**: a real scale set on a test repository, as during the first
   implementation.
 

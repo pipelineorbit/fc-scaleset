@@ -69,6 +69,63 @@ jobs:
         if: failure()
         run: sudo sh -c 'tail -n 300 /mnt/fc-scaleset/logs/*.log' || true
 
+  e2e:
+    name: End to end with GitHub
+    # A controller and an agent on one GitHub-hosted runner with KVM, under
+    # their systemd units, run a job from a test repository on a scale set
+    # of their own in a test organization. The credentials are in the e2e
+    # environment, which pull requests from forks don't get.
+    needs: go
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    environment: e2e
+    timeout-minutes: 40
+    env:
+      IMAGE: ghcr.io/pipelineorbit/fc-runner-images/ubuntu-24.04:latest
+      SCALE_SET: fc-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      E2E_ORG: ${{ vars.E2E_ORG }}
+      E2E_REPO: ${{ vars.E2E_REPO }}
+      E2E_APP_CLIENT_ID: ${{ vars.E2E_APP_CLIENT_ID }}
+      E2E_APP_INSTALLATION_ID: ${{ vars.E2E_APP_INSTALLATION_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: fc-scaleset-linux-amd64
+          path: bin
+      - name: Install fc-scaleset
+        run: sudo install -m 0755 bin/fc-scaleset /usr/local/bin/fc-scaleset
+      - name: Start a controller and an agent
+        env:
+          E2E_APP_PRIVATE_KEY: ${{ secrets.E2E_APP_PRIVATE_KEY }}
+        run: sudo -E host/test-e2e.sh up
+      - name: The test repository's name
+        id: repo
+        run: echo "name=${E2E_REPO#*/}" >>"$GITHUB_OUTPUT"
+      - name: A token to dispatch the job
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.E2E_APP_CLIENT_ID }}
+          private-key: ${{ secrets.E2E_APP_PRIVATE_KEY }}
+          owner: ${{ vars.E2E_ORG }}
+          repositories: ${{ steps.repo.outputs.name }}
+          permission-actions: write
+      - name: Run a job in a microVM
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: sudo -E host/test-e2e.sh run
+      - name: Stop, check nothing's left, delete the scale set
+        if: always()
+        env:
+          E2E_APP_PRIVATE_KEY: ${{ secrets.E2E_APP_PRIVATE_KEY }}
+        run: sudo -E host/test-e2e.sh down
+      - name: Logs
+        if: always()
+        run: |
+          sudo journalctl -u fc-scaleset-controller --no-pager -o cat | grep -v 'Getting next message' | tail -n 150 || true
+          sudo journalctl -u fc-scaleset-agent --no-pager -o cat | tail -n 150 || true
+
   network:
     name: Network rules
     # The guests' isolation, in network namespaces: host/network-up's rules
