@@ -149,7 +149,7 @@ What a reload changes:
 | `image`, `vcpus`, `memoryMiB`, `diskGiB`, `bootArgs`, `serverLabels` | For new runners. Running ones finish as they are. Pending ones of another shape are cancelled (`reconfigured`) and made again, since none has started, and no server may prepare the image at their old disk size. |
 | `labels` | GitHub keeps the labels a scale set was created with. As today, a warning lists both sets; delete and recreate the scale set to change them. |
 | `url`, `github`, `runnerGroup`, `scaleSetName` | Rejected while the scale set has runners, because cleaning them up needs the old identity. Remove it, wait for it to drain (`ctl scalesets` shows when), then add it back, or add the new one under another name. |
-| A `github` entry removed | Rejected while a configured scale set uses it, or a removed one still has runners to drain. Keep the entry until those runners are gone, or use `ctl scaleset forget` before removing it when the credentials no longer work anyway. |
+| A `github` entry removed | Rejected while a configured scale set uses it, or a removed one still has runners to drain. Keep the entry until those runners are gone, or use `ctl scaleset forget` before removing it when the credentials no longer work anyway. Retained identities, even drained ones, keep an entry bound to one GitHub host; use a different entry for a different host until those rows are deleted or forgotten. |
 | A `github` entry's credentials or `caFile`, or their files' contents | The workers that use it restart. Runners booted from then on get the new certificates. |
 | `web.passwordFile`, `web.metricsTokenFile`, `web.trustedProxies`, and the certificate and key files of both listeners | At once. The files are read again, so a renewed certificate, a new password or a new token takes effect without a restart. A new password ends every UI session. |
 | `firecracker.version` | Agents install it and use it for new microVMs. |
@@ -575,7 +575,7 @@ fails to start instead of taking it over.
 | `ctl join-token list`, `ctl join-token delete <id>` | |
 | `ctl servers`, `ctl server cordon/uncordon/drain/label/delete` | See [Servers](#servers). |
 | `ctl scalesets`, `ctl scaleset pause/resume <name>` | |
-| `ctl scaleset delete <name>` | Delete a scale set from GitHub. It must be out of the config file and drained. |
+| `ctl scaleset delete <name>` | Delete a scale set from GitHub. It must be out of the config file and drained. Resolve its stored URL, runner group and name on GitHub rather than trusting a cached ID. Refuse when another local row shares that remote identity; forget the removed row instead. |
 | `ctl scaleset forget <name>` | For a removed scale set whose cleanup can't finish, because its credentials were revoked or its organization is gone: stop its runners, busy ones too, and drop its scale set row and breakers without contacting GitHub. Runner history stays, and microVMs hold their room until their agents report them gone. The scale set and remaining registrations stay on GitHub; clean them up there. |
 | `ctl runners [--scale-set x] [--server y]` | |
 | `ctl runner stop <name>` | Stop a runner at once, busy or not. |

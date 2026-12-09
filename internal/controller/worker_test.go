@@ -49,9 +49,11 @@ type fakeGitHub struct {
 	openErr error
 	// onJIT, if set, runs during each JIT config request, and onOpen
 	// while a session opens.
-	onJIT, onOpen func()
-	deleteErr     error
-	deletedSets   []int
+	onJIT, onOpen                 func()
+	deleteErr                     error
+	deletedSets                   []int
+	groupErr, scaleSetLookupErr   error
+	groupLookups, scaleSetLookups []string
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -59,12 +61,22 @@ func newFakeGitHub() *fakeGitHub {
 }
 
 func (g *fakeGitHub) GetRunnerGroupByName(_ context.Context, name string) (*scaleset.RunnerGroup, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.groupLookups = append(g.groupLookups, name)
+	if g.groupErr != nil {
+		return nil, g.groupErr
+	}
 	return &scaleset.RunnerGroup{ID: 7, Name: name}, nil
 }
 
 func (g *fakeGitHub) GetRunnerScaleSet(_ context.Context, groupID int, name string) (*scaleset.RunnerScaleSet, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.scaleSetLookups = append(g.scaleSetLookups, name)
+	if g.scaleSetLookupErr != nil {
+		return nil, g.scaleSetLookupErr
+	}
 	return g.scaleSets[name], nil
 }
 

@@ -25,6 +25,14 @@ func newWorkerSupervisor(ctx context.Context) *workerSupervisor {
 	return &workerSupervisor{ctx: ctx, workers: map[string]*supervisedWorker{}}
 }
 
+func (s *workerSupervisor) startInitial(workers []*worker) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	for _, w := range workers {
+		s.start(w)
+	}
+}
+
 // start is called under changeMu, before publishing a replacement.
 func (s *workerSupervisor) start(w *worker) {
 	ctx, cancel := context.WithCancel(s.ctx)

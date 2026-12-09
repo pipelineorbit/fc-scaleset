@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -38,7 +40,7 @@ func startController(t *testing.T) *e2eController {
 	return startControllerWith(t, nil)
 }
 
-func startControllerWith(t *testing.T, prepare func(*Config)) *e2eController {
+func startControllerWith(t *testing.T, prepare func(*Config), configure ...func(*Options)) *e2eController {
 	t.Helper()
 	dir := t.TempDir()
 	token := filepath.Join(dir, "token")
@@ -78,15 +80,19 @@ scaleSets:
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancel = cancel
 	socket := filepath.Join(sockDir, "c.sock")
+	opts := Options{
+		Logger: slog.New(slog.DiscardHandler), Version: "test", AdminSocket: socket,
+		newGitHub: func(GitHubConfig, string) (gitHubAPI, string, error) { return c.gh, "", nil },
+		fetch: func(context.Context, string) (ocispec.Descriptor, *image.Manifest, error) {
+			return ocispec.Descriptor{Digest: digest.Digest(sha('a'))}, &image.Manifest{ContractVersion: 1, Rootfs: image.Layer{Uncompressed: 1 << 30}}, nil
+		},
+		listening: func(addr string) { listening <- addr },
+	}
+	for _, change := range configure {
+		change(&opts)
+	}
 	go func() {
-		c.done <- Run(ctx, cfg, Options{
-			Logger: slog.New(slog.DiscardHandler), Version: "test", AdminSocket: socket,
-			newGitHub: func(GitHubConfig, string) (gitHubAPI, string, error) { return c.gh, "", nil },
-			fetch: func(context.Context, string) (ocispec.Descriptor, *image.Manifest, error) {
-				return ocispec.Descriptor{Digest: digest.Digest(sha('a'))}, &image.Manifest{ContractVersion: 1, Rootfs: image.Layer{Uncompressed: 1 << 30}}, nil
-			},
-			listening: func(addr string) { listening <- addr },
-		})
+		c.done <- Run(ctx, cfg, opts)
 	}()
 	select {
 	case c.agentAt = <-listening:
@@ -407,6 +413,7 @@ func TestPendingRunnersTakeANewShape(t *testing.T) {
 
 func TestTheControllerDrainsARemovedScaleSetAtStart(t *testing.T) {
 	ctx := context.Background()
+	ready := make(chan bool, 1)
 	c := startControllerWith(t, func(cfg *Config) {
 		st, err := store.Open(ctx, cfg.StateDir, store.Options{})
 		require.NoError(t, err)
@@ -422,7 +429,12 @@ func TestTheControllerDrainsARemovedScaleSetAtStart(t *testing.T) {
 			}
 			return q.InsertRunner(ctx, db.InsertRunnerParams{Name: "fc-pending", ScaleSet: removed.Name, VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1})
 		}))
+	}, func(opts *Options) {
+		opts.beforeAdminServe = func(s *workerSupervisor) {
+			ready <- s.get("removed") != nil && s.get("linux") != nil
+		}
 	})
+	require.True(t, <-ready, "initial workers must be published before the admin API serves removals")
 	require.Eventually(t, func() bool {
 		runners, err := c.admin.Runners(ctx, "removed", "")
 		require.NoError(t, err)
@@ -447,4 +459,86 @@ func TestTheControllerDrainsARemovedScaleSetAtStart(t *testing.T) {
 	c.gh.mu.Unlock()
 	require.False(t, created, "a draining worker must never find or create its scale set on GitHub")
 	require.NoError(t, c.admin.DeleteScaleSet(ctx, "removed"))
+}
+
+func TestRetainedScaleSetsBindCredentialsToTheirHost(t *testing.T) {
+	for _, runners := range []bool{false, true} {
+		t.Run(fmt.Sprintf("runners=%t", runners), func(t *testing.T) {
+			ctx := context.Background()
+			st := openStore(t)
+			old := ScaleSetConfig{Name: "old", URL: "https://ghes-a.example/acme", GitHub: "shared"}
+			entries := []GitHubConfig{{Name: "shared"}}
+			require.NoError(t, syncScaleSets(ctx, st, []ScaleSetConfig{old}, entries))
+			if runners {
+				require.NoError(t, st.Tx(ctx, func(q *db.Queries) error {
+					return q.InsertRunner(ctx, db.InsertRunnerParams{Name: "fc-pending", ScaleSet: "old", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1})
+				}))
+			}
+			cur := ScaleSetConfig{Name: "new", URL: "https://ghes-b.example/acme", GitHub: "shared"}
+			require.ErrorContains(t, syncScaleSets(ctx, st, []ScaleSetConfig{cur}, entries), "use separate entries")
+			row, err := st.Read.GetScaleSet(ctx, "old")
+			require.NoError(t, err)
+			require.Nil(t, row.RemovedAt, "a rejected configuration must be atomic")
+			cur.GitHub = "separate"
+			require.NoError(t, syncScaleSets(ctx, st, []ScaleSetConfig{cur}, append(entries, GitHubConfig{Name: "separate"})))
+		})
+	}
+}
+
+func TestRemovedClientFailureLeavesForgetAvailable(t *testing.T) {
+	ctx := context.Background()
+	c := startControllerWith(t, func(cfg *Config) {
+		token := filepath.Join(t.TempDir(), "empty-token")
+		require.NoError(t, os.WriteFile(token, nil, 0o600))
+		cfg.GitHub = append(cfg.GitHub, GitHubConfig{Name: "broken", TokenFile: token})
+		st, err := store.Open(ctx, cfg.StateDir, store.Options{})
+		require.NoError(t, err)
+		defer st.Close()
+		removed := cfg.ScaleSets[0]
+		removed.Name, removed.GitHub = "removed", "broken"
+		require.NoError(t, syncScaleSets(ctx, st, []ScaleSetConfig{removed}, cfg.GitHub))
+		require.NoError(t, st.Tx(ctx, func(q *db.Queries) error {
+			return q.InsertRunner(ctx, db.InsertRunnerParams{Name: "fc-pending", ScaleSet: "removed", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1})
+		}))
+	}, func(opts *Options) {
+		fake := opts.newGitHub
+		opts.newGitHub = func(g GitHubConfig, url string) (gitHubAPI, string, error) {
+			if g.Name == "broken" {
+				return newGitHubClient(g, url, "test", slog.New(slog.DiscardHandler))
+			}
+			return fake(g, url)
+		}
+	})
+	sets, err := c.admin.ScaleSets(ctx)
+	require.NoError(t, err)
+	found := false
+	for _, ss := range sets {
+		if ss.Name == "removed" {
+			found = true
+			require.Contains(t, ss.LastError, "tokenFile is empty")
+			require.False(t, ss.Listening)
+		}
+	}
+	require.True(t, found)
+	events, err := c.admin.Events(ctx, 10, "")
+	require.NoError(t, err)
+	require.Equal(t, "scale-set-cleanup-blocked", events[0].Kind)
+	require.NoError(t, c.admin.ForgetScaleSet(ctx, "removed"))
+	require.Eventually(t, func() bool {
+		sets, err := c.admin.ScaleSets(ctx)
+		require.NoError(t, err)
+		return len(sets) == 1 && sets[0].Name == "linux" && sets[0].Listening
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestConfiguredClientFailureStillRefusesStart(t *testing.T) {
+	cfg := &Config{
+		StateDir: t.TempDir(), Agents: AgentsConfig{URL: "https://127.0.0.1:8443"},
+		ScaleSets: []ScaleSetConfig{{Name: "linux", URL: "https://github.com/acme", GitHub: "fake"}},
+		GitHub:    []GitHubConfig{{Name: "fake"}},
+	}
+	err := Run(context.Background(), cfg, Options{newGitHub: func(GitHubConfig, string) (gitHubAPI, string, error) {
+		return nil, "", errors.New("credentials unavailable")
+	}})
+	require.ErrorContains(t, err, "scale set linux: credentials unavailable")
 }

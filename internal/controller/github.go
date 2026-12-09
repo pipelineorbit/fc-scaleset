@@ -158,3 +158,14 @@ func newScalesetClient(g GitHubConfig, url, version string, logger *slog.Logger,
 func gone(err error) bool {
 	return errors.Is(err, scaleset.NotFoundError) || errors.Is(err, scaleset.RunnerNotFoundError)
 }
+
+func runnerGroupID(ctx context.Context, gh gitHubAPI, name string) (int, error) {
+	if name == "" || name == scaleset.DefaultRunnerGroup {
+		return 1, nil
+	}
+	group, err := gh.GetRunnerGroupByName(ctx, name)
+	if err != nil {
+		return 0, fmt.Errorf("failed to find runner group %s: %w", name, err)
+	}
+	return group.ID, nil
+}

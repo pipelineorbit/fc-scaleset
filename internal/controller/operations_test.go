@@ -3,7 +3,9 @@ package controller
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -231,6 +233,115 @@ func TestFailedScaleSetDeletionRestartsItsWorker(t *testing.T) {
 	ops.githubs = nil
 	require.ErrorContains(t, admin.DeleteScaleSet(ctx, "linux"), "add github entry")
 	require.NoError(t, admin.ForgetScaleSet(ctx, "linux"), "forget works without the credentials")
+}
+
+func TestScaleSetDeletionResolvesItsRemoteIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, group string
+		cached      int64
+		exists      bool
+	}{
+		{name: "stale-id", cached: 99, exists: true},
+		{name: "uncommitted-id", cached: 0, exists: true},
+		{name: "absent", cached: 99},
+		{name: "custom-group", group: "custom", cached: 99, exists: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWorkerHarness(t, func(cfg *ScaleSetConfig) { cfg.RunnerGroup, cfg.ScaleSetName = tc.group, "remote" })
+			_, admin := scaleSetOperations(t, h)
+			ctx := context.Background()
+			h.gh.scaleSets["unrelated"] = &scaleset.RunnerScaleSet{ID: 99, Name: "unrelated"}
+			if tc.exists {
+				h.gh.scaleSets["remote"] = &scaleset.RunnerScaleSet{ID: 77, Name: "remote"}
+			}
+			h.tx(func(q *db.Queries, _ int64) error {
+				return q.SetScaleSetGitHubID(ctx, db.SetScaleSetGitHubIDParams{Name: "linux", GitHubID: tc.cached})
+			})
+			markRemoved(t, h)
+			require.NoError(t, admin.DeleteScaleSet(ctx, "linux"))
+			require.Contains(t, h.gh.scaleSets, "unrelated", "never delete the set at a stale cached ID")
+			require.NotContains(t, h.gh.scaleSets, "remote")
+			require.Equal(t, []string{"remote"}, h.gh.scaleSetLookups)
+			if tc.exists {
+				require.Equal(t, []int{77}, h.gh.deletedSets)
+			} else {
+				require.Empty(t, h.gh.deletedSets)
+			}
+			if tc.group != "" {
+				require.Equal(t, []string{tc.group}, h.gh.groupLookups)
+			}
+		})
+	}
+}
+
+func TestScaleSetDeletionPreservesRowsWhenLookupFails(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	_, admin := scaleSetOperations(t, h)
+	ctx := context.Background()
+	markRemoved(t, h)
+	h.gh.scaleSetLookupErr = errors.New("unavailable")
+	require.ErrorContains(t, admin.DeleteScaleSet(ctx, "linux"), "503")
+	_, err := h.st.Read.GetScaleSet(ctx, "linux")
+	require.NoError(t, err)
+	require.Empty(t, h.gh.deletedSets)
+	h.gh.scaleSetLookupErr = scaleset.NotFoundError
+	require.NoError(t, admin.DeleteScaleSet(ctx, "linux"))
+}
+
+func TestScaleSetDeletionRefusesSharedRemoteIdentity(t *testing.T) {
+	for _, otherRemoved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("otherRemoved=%t", otherRemoved), func(t *testing.T) {
+			h := newWorkerHarness(t, nil)
+			ops, admin := scaleSetOperations(t, h)
+			ctx := context.Background()
+			other := h.w.cfg
+			other.Name, other.ScaleSetName = "alias", "linux"
+			other.GitHub = "different-credentials"
+			other.RunnerGroup = scaleset.DefaultRunnerGroup
+			other.URL = "https://GITHUB.COM:443/acme/"
+			raw, err := json.Marshal(other)
+			require.NoError(t, err)
+			h.tx(func(q *db.Queries, _ int64) error {
+				if err := q.UpsertScaleSet(ctx, db.UpsertScaleSetParams{Name: other.Name, Config: string(raw), Now: 1}); err != nil {
+					return err
+				}
+				if otherRemoved {
+					_, err := q.MarkScaleSetRemoved(ctx, db.MarkScaleSetRemovedParams{Name: other.Name, Now: 1})
+					return err
+				}
+				return nil
+			})
+			markRemoved(t, h)
+			ops.newGitHub = func(GitHubConfig, string) (gitHubAPI, string, error) {
+				t.Fatal("shared-identity deletion must not contact GitHub")
+				return nil, "", nil
+			}
+			require.ErrorContains(t, admin.DeleteScaleSet(ctx, "linux"), "shares its GitHub identity with alias")
+			require.NoError(t, admin.ForgetScaleSet(ctx, "linux"))
+			_, err = h.st.Read.GetScaleSet(ctx, "alias")
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestScaleSetDeletionChecksRetainedCredentialHosts(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	ops, admin := scaleSetOperations(t, h)
+	ctx := context.Background()
+	other := h.w.cfg
+	other.Name, other.URL = "other", "https://ghes.example/acme"
+	raw, err := json.Marshal(other)
+	require.NoError(t, err)
+	h.tx(func(q *db.Queries, _ int64) error {
+		return q.UpsertScaleSet(ctx, db.UpsertScaleSetParams{Name: other.Name, Config: string(raw), Now: 1})
+	})
+	markRemoved(t, h)
+	ops.newGitHub = func(GitHubConfig, string) (gitHubAPI, string, error) {
+		t.Fatal("host mismatch must be refused before constructing a credentialed client")
+		return nil, "", nil
+	}
+	require.ErrorContains(t, admin.DeleteScaleSet(ctx, "linux"), "use separate entries")
+	require.NoError(t, admin.ForgetScaleSet(ctx, "linux"))
 }
 
 func TestDeletingAServer(t *testing.T) {

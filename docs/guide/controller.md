@@ -68,6 +68,9 @@ A removed scale set drains with its stored configuration. Keep its
 entry while it still needs it. If the credentials no longer work, keep
 the entry long enough to start the controller and use
 [`ctl scaleset forget`](#removing-a-scale-set).
+An entry also stays bound to the host of its retained scale sets, even
+drained ones: don't reuse it for another GitHub host until those rows have
+been deleted or forgotten.
 
 ## Running it
 
@@ -192,9 +195,11 @@ sudo fc-scaleset ctl scaleset delete linux
 ```
 
 `delete` requires the scale set to be out of the config and drained. It
-deletes it on GitHub, then deletes its local scale set row. If GitHub
-can't be reached, the row stays so the command can be retried. Runner
-history stays.
+looks it up on GitHub by its stored URL, runner group and name, rather than
+trusting a cached ID, and deletes it there before deleting the local row.
+If another local scale set shares that remote identity, deletion is
+refused: forget the removed row instead. If GitHub can't be reached, the
+row stays so the command can be retried. Runner history stays.
 
 For cleanup that can't finish, such as revoked credentials, use
 `ctl scaleset forget linux`. It requires the scale set to be out of the
@@ -203,6 +208,12 @@ too**, and drops the scale set row and its breakers. MicroVMs keep holding
 their room until the agents report them gone. The scale set and remaining
 registrations stay on GitHub; clean them up there. Both commands record
 an event.
+
+If a removed set's GitHub client can't start, such as with an empty token
+file, its cleanup is blocked, but the admin API and unrelated sets stay
+up. `ctl scalesets --json` shows the error, and an event records it. Fix
+the credential file and restart to resume cleanup, or forget the set.
+A configured set's client failure still refuses the start.
 
 ## What happens to a job
 

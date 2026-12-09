@@ -554,13 +554,9 @@ func (w *worker) endSession() {
 func (w *worker) ensureScaleSet(ctx context.Context) (int, error) {
 	callCtx, cancel := context.WithTimeout(ctx, w.callTimeout)
 	defer cancel()
-	groupID := 1
-	if g := w.cfg.RunnerGroup; g != "" && g != scaleset.DefaultRunnerGroup {
-		group, err := w.gh.GetRunnerGroupByName(callCtx, g)
-		if err != nil {
-			return 0, fmt.Errorf("failed to find runner group %s: %w", g, err)
-		}
-		groupID = group.ID
+	groupID, err := runnerGroupID(callCtx, w.gh, w.cfg.RunnerGroup)
+	if err != nil {
+		return 0, err
 	}
 	labels := make([]scaleset.Label, 0, len(w.cfg.Labels))
 	for _, l := range w.cfg.Labels {

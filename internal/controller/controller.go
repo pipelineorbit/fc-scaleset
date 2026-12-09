@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,9 +42,10 @@ type Options struct {
 	// Tests replace these: how a scale set's GitHub client is made, how
 	// image manifests are fetched, and a hook told the agent API's
 	// address once it's listening.
-	newGitHub func(g GitHubConfig, url string) (gitHubAPI, string, error)
-	fetch     fetchManifest
-	listening func(agentAPI string)
+	newGitHub        func(g GitHubConfig, url string) (gitHubAPI, string, error)
+	fetch            fetchManifest
+	listening        func(agentAPI string)
+	beforeAdminServe func(*workerSupervisor)
 }
 
 // Run runs the controller until ctx ends: the agent API, the fleet and
@@ -120,7 +122,31 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		}
 		gh, caCerts, err := opts.newGitHub(githubs[ss.GitHub], ss.URL)
 		if err != nil {
-			return fmt.Errorf("scale set %s: %w", ss.Name, err)
+			if row.RemovedAt == nil {
+				return fmt.Errorf("scale set %s: %w", ss.Name, err)
+			}
+			// A broken credential file mustn't close the only way to
+			// forget a removed scale set. No cleanup runs until a restart.
+			logger.Error("a removed scale set's cleanup is blocked", "scaleSet", ss.Name, "error", err)
+			clientErr := err
+			if err := st.Tx(ctx, func(q *db.Queries) error {
+				runners, err := q.ListRunners(ctx, ss.Name)
+				if err != nil {
+					return err
+				}
+				status := workerStatus{LastError: clientErr.Error(), Phases: map[string]int64{}}
+				for _, rn := range runners {
+					status.Phases[rn.Phase]++
+				}
+				raw, _ := json.Marshal(status)
+				if err := q.SetScaleSetStatus(ctx, db.SetScaleSetStatusParams{Name: ss.Name, Status: string(raw)}); err != nil {
+					return err
+				}
+				return recordEvent(ctx, q, time.Now(), event{severity: "error", kind: "scale-set-cleanup-blocked", object: "scaleset/" + ss.Name, message: clientErr.Error()})
+			}); err != nil {
+				return err
+			}
+			continue
 		}
 		w := newWorker(ss, gh, caCerts, workerDeps{
 			store: st, jit: srv.jit, notify: srv.notify, logger: logger.With("component", "worker"),
@@ -181,6 +207,9 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		},
 	}), ReadHeaderTimeout: 10 * time.Second}
 
+	// No admin request may remove a set between its initial worker being
+	// prepared and published.
+	workers.startInitial(initial)
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	wg.Go(func() {
@@ -189,6 +218,9 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		}
 	})
 	wg.Go(func() {
+		if opts.beforeAdminServe != nil {
+			opts.beforeAdminServe(workers)
+		}
 		if err := adminHTTP.Serve(adminLn); !errors.Is(err, http.ErrServerClosed) {
 			errs <- fmt.Errorf("the admin socket stopped: %w", err)
 		}
@@ -199,9 +231,6 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	wg.Go(func() {
 		resolver.run(runCtx, func() []ScaleSetConfig { return cfg.ScaleSets }, nil)
 	})
-	for _, w := range initial {
-		workers.start(w)
-	}
 	logger.Info("the controller is running", "agentAPI", agentLn.Addr().String(), "scaleSets", len(workers.snapshot()), "adminSocket", opts.AdminSocket)
 	if opts.listening != nil {
 		opts.listening(agentLn.Addr().String())
@@ -240,6 +269,9 @@ func syncScaleSets(ctx context.Context, st *store.Store, scaleSets []ScaleSetCon
 	return st.Tx(ctx, func(q *db.Queries) error {
 		rows, err := q.ListScaleSets(ctx)
 		if err != nil {
+			return err
+		}
+		if err := checkRetainedHosts(rows, scaleSets); err != nil {
 			return err
 		}
 		counts, err := q.CountRunnersByPhase(ctx)
@@ -333,6 +365,47 @@ func syncScaleSets(ctx context.Context, st *store.Store, scaleSets []ScaleSetCon
 
 // drainAdvice is how to empty a scale set: maxRunners can't be 0.
 const drainAdvice = "start it with the previous configuration, stop sending it jobs, set minRunners to 0 and idleTimeout above 0, and wait for its runners to finish"
+
+// checkRetainedHosts extends the config's one-host-per-credential rule to
+// retained identities, including drained sets that can still be deleted.
+func checkRetainedHosts(rows []db.ScaleSet, configured []ScaleSetConfig) error {
+	sets := map[string]ScaleSetConfig{}
+	for _, row := range rows {
+		var ss ScaleSetConfig
+		if err := json.Unmarshal([]byte(row.Config), &ss); err != nil {
+			return fmt.Errorf("failed to read scale set %s's stored configuration: %w", row.Name, err)
+		}
+		sets[row.Name] = ss
+	}
+	for _, ss := range configured {
+		sets[ss.Name] = ss
+	}
+	hosts := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(sets)) {
+		ss := sets[name]
+		u, err := normalizeGitHubURL(ss.URL)
+		if err != nil {
+			return fmt.Errorf("scale set %s: url %w", ss.Name, err)
+		}
+		if other, ok := hosts[ss.GitHub]; ok && other != u.Host {
+			return fmt.Errorf("github entry %s serves retained scale sets on %s and %s: use separate entries, or forget removed sets before reusing the entry on another host", ss.GitHub, other, u.Host)
+		}
+		hosts[ss.GitHub] = u.Host
+	}
+	return nil
+}
+
+func remoteScaleSetKey(ss ScaleSetConfig) (string, error) {
+	u, err := normalizeGitHubURL(ss.URL)
+	if err != nil {
+		return "", err
+	}
+	group := ss.RunnerGroup
+	if group == "" {
+		group = scaleset.DefaultRunnerGroup
+	}
+	return strings.ToLower(u.String() + "|" + group + "|" + ss.GitHubName()), nil
+}
 
 // sameShape reports whether a pending runner is what the scale set would
 // make now.

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/actions/scaleset"
+
 	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
 	"github.com/pipelineorbit/fc-scaleset/internal/store"
 	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
@@ -322,10 +324,37 @@ func (s *scaleSetOps) remove(ctx context.Context, name string, forget bool) erro
 			s.workers.start(w)
 		}
 	}()
-	if !forget && row.GitHubID != 0 {
+	if !forget {
 		var cfg ScaleSetConfig
 		if err := json.Unmarshal([]byte(row.Config), &cfg); err != nil {
 			return fmt.Errorf("failed to read the stored configuration: %w", err)
+		}
+		rows, err := st.Read.ListScaleSets(ctx)
+		if err != nil {
+			return err
+		}
+		if err := checkRetainedHosts(rows, nil); err != nil {
+			return fmt.Errorf("%w: %w", errConflict, err)
+		}
+		key, err := remoteScaleSetKey(cfg)
+		if err != nil {
+			return err
+		}
+		for _, other := range rows {
+			if other.Name == name {
+				continue
+			}
+			var otherCfg ScaleSetConfig
+			if err := json.Unmarshal([]byte(other.Config), &otherCfg); err != nil {
+				return err
+			}
+			otherKey, err := remoteScaleSetKey(otherCfg)
+			if err != nil {
+				return err
+			}
+			if key == otherKey {
+				return fmt.Errorf("%w: scale set %s shares its GitHub identity with %s: forget the removed row instead", errConflict, name, other.Name)
+			}
 		}
 		g, ok := s.githubs[cfg.GitHub]
 		if !ok {
@@ -336,7 +365,17 @@ func (s *scaleSetOps) remove(ctx context.Context, name string, forget bool) erro
 			return err
 		}
 		callCtx, cancel := context.WithTimeout(ctx, gitHubCallTimeout)
-		err = gh.DeleteRunnerScaleSet(callCtx, int(row.GitHubID))
+		group, err := runnerGroupID(callCtx, gh, cfg.RunnerGroup)
+		if gone(err) {
+			// Its group is gone, so the scale set is too.
+			err = nil
+		} else if err == nil {
+			var remote *scaleset.RunnerScaleSet
+			remote, err = gh.GetRunnerScaleSet(callCtx, group, cfg.GitHubName())
+			if err == nil && remote != nil {
+				err = gh.DeleteRunnerScaleSet(callCtx, remote.ID)
+			}
+		}
 		cancel()
 		if err != nil && !gone(err) {
 			return fmt.Errorf("failed to delete scale set %s from GitHub: %w", name, err)
