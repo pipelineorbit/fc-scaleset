@@ -121,6 +121,11 @@ type applied struct {
 	// woken are the scale sets whose runners stopped or freed room, to wake
 	// once the report is published.
 	woken []string
+	// strays is how many running microVMs the server has that the
+	// controller gave up on: not its runners, or ones taken as gone when
+	// it was lost. Its agent stops them; until it has, they take room
+	// placement doesn't see.
+	strays int
 }
 
 // report applies one accepted report from a server. Reports from a server
@@ -138,7 +143,7 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 	}
 
 	resp := agentapi.StatusResponse{Done: []string{}}
-	refused := false
+	refused, strays := false, 0
 	var changes []change
 	var diags []diagnostics
 	// over are the ended microVMs: done once nothing is left to wait for,
@@ -170,6 +175,10 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 			// Running here, but not expected here: the agent's next full
 			// list leaves it out, so it stops it.
 			resp.Resync = true
+			strays++
+		case rn.VMGoneAt != nil && !ended:
+			// Taken as gone when its server was lost: its agent stops it.
+			strays++
 		case !ended:
 			if rn.Phase == agentapi.PhaseStarting && m.State == agentapi.VMRunning && m.Listening {
 				changes = append(changes, change{runner: rn, idle: true})
@@ -216,7 +225,7 @@ func (f *fleet) report(ctx context.Context, server db.Server, st agentapi.Status
 			resp.Done = append(resp.Done, m.Name)
 		}
 	}
-	out := applied{resp: resp, refused: refused}
+	out := applied{resp: resp, refused: refused, strays: strays}
 	if len(changes) == 0 {
 		return out, nil
 	}

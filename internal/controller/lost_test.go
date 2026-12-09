@@ -1,0 +1,169 @@
+package controller
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/actions/scaleset"
+	"github.com/stretchr/testify/require"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/agentapi"
+	"github.com/pipelineorbit/fc-scaleset/internal/store/db"
+)
+
+func TestAServerIsLostOnceItsLeaseRanOutLongEnough(t *testing.T) {
+	h := newHarness(t)
+	advance := h.fakeClock()
+	h.srv.started = h.srv.now()
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+
+	// A restart gives every server its full lease, then the time to lose.
+	require.False(t, h.srv.lost(a.id, 5*time.Minute))
+	advance(leaseDuration + 5*time.Minute - time.Second)
+	require.False(t, h.srv.lost(a.id, 5*time.Minute))
+	advance(time.Second)
+	require.True(t, h.srv.lost(a.id, 5*time.Minute))
+
+	// A report renews the lease.
+	r.send()
+	require.False(t, h.srv.lost(a.id, 5*time.Minute))
+	advance(leaseDuration + 5*time.Minute)
+	require.True(t, h.srv.lost(a.id, 5*time.Minute))
+}
+
+func TestTheRunnersOfALostServer(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	ctx := context.Background()
+	a := h.join("fsn1-01")
+	for _, name := range []string{"fc-idle", "fc-taken", "fc-busy", "fc-done", "fc-starting"} {
+		h.registering(a, name)
+	}
+	h.live(5)
+	h.reconcile() // registers them all
+	h.tx(func(q *db.Queries, rev int64) error {
+		for _, name := range []string{"fc-idle", "fc-taken"} {
+			if _, err := q.MarkIdle(ctx, db.MarkIdleParams{Now: h.now.UnixMilli(), Revision: rev, Name: name}); err != nil {
+				return err
+			}
+		}
+		for _, name := range []string{"fc-busy", "fc-done"} {
+			if _, err := q.MarkBusy(ctx, db.MarkBusyParams{Now: h.now.UnixMilli(), Revision: rev, Name: name}); err != nil {
+				return err
+			}
+		}
+		_, err := q.CompleteRunner(ctx, db.CompleteRunnerParams{StopAt: h.now.Add(completedGrace).UnixMilli(), Now: h.now.UnixMilli(), Revision: rev, Name: "fc-done"})
+		return err
+	})
+	// Placed, not registered yet, when the server was lost.
+	h.registering(a, "fc-registering")
+	// fc-taken took a job meanwhile: GitHub refuses to remove it.
+	h.gh.removeErr[h.gh.runners["fc-taken"]] = scaleset.JobStillRunningError
+
+	lost := true
+	h.w.serverLost = func(id string) bool { return id == a.id && lost }
+	for range 3 {
+		h.reconcile()
+	}
+	for name, want := range map[string]string{"fc-idle": endLost, "fc-starting": endLost, "fc-registering": endLost, "fc-done": endCompleted} {
+		rn := h.runner(name)
+		require.Equal(t, "terminated", rn.Phase, name)
+		require.Equal(t, want, rn.EndReason, name)
+		require.NotNil(t, rn.VMGoneAt, name)
+		require.Contains(t, []string{"none", "removed"}, rn.Registration, name)
+	}
+	require.Equal(t, agentapi.PhaseIdle, h.runner("fc-taken").Phase, "GitHub refused: it stays and takes its job")
+	require.Equal(t, agentapi.PhaseBusy, h.runner("fc-busy").Phase, "a busy runner is left to its job")
+	require.NotZero(t, h.phases()["pending"], "replacements are added")
+
+	// A busy runner is looked up every 15 minutes, and ends once GitHub
+	// no longer has it.
+	h.gh.lookups = nil
+	h.now = h.now.Add(lostBusyCheckEvery)
+	h.reconcile()
+	require.Contains(t, h.gh.lookups, "fc-busy")
+	require.Equal(t, agentapi.PhaseBusy, h.runner("fc-busy").Phase)
+	h.gh.lookups = nil
+	h.reconcile()
+	require.NotContains(t, h.gh.lookups, "fc-busy", "not again until 15 minutes later")
+
+	h.gh.mu.Lock()
+	delete(h.gh.runners, "fc-busy")
+	h.gh.mu.Unlock()
+	h.now = h.now.Add(lostBusyCheckEvery)
+	h.reconcile()
+	rn := h.runner("fc-busy")
+	require.Equal(t, "terminated", rn.Phase)
+	require.Equal(t, endLost, rn.EndReason)
+
+	// Once the server is back, nothing more is given up.
+	lost = false
+	h.reconcile()
+	require.Equal(t, agentapi.PhaseIdle, h.runner("fc-taken").Phase)
+}
+
+func TestAServerBackWithMicroVMsTheControllerGaveUpOnIsHeld(t *testing.T) {
+	h := newHarness(t)
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	h.place(a, "fc-kept", nil)
+	h.place(a, "fc-given-up", nil)
+	// Taken as gone while the server was lost, and one the controller
+	// never had.
+	h.tx(func(q *db.Queries, rev int64) error {
+		_, err := q.MarkVMGone(context.Background(), db.MarkVMGoneParams{Now: 1, Name: "fc-given-up"})
+		return err
+	})
+	running := func(name string) agentapi.MicroVM {
+		return agentapi.MicroVM{Name: name, State: agentapi.VMRunning, Since: time.Now()}
+	}
+	r.send(running("fc-kept"), running("fc-given-up"), running("fc-unknown"))
+	latest, ok := h.srv.latest(a.id)
+	require.True(t, ok)
+	require.Equal(t, 2, latest.strays)
+
+	s := newScheduler(h.srv, "spread")
+	views, err := s.serverViews(context.Background())
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	require.Equal(t, "stopping 2 microVMs the controller gave up on", views[0].excluded)
+
+	// Once its agent stopped them, it's used again.
+	r.send(running("fc-kept"))
+	views, err = s.serverViews(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, views[0].excluded)
+}
+
+func TestLostServersAreRecordedAndWakeTheWorkers(t *testing.T) {
+	h := newHarness(t)
+	advance := h.fakeClock()
+	h.srv.started = h.srv.now()
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	wakes := 0
+	l := &leaseWatch{store: h.st, srv: h.srv, after: 5 * time.Minute, logger: slog.New(slog.DiscardHandler), wake: func() { wakes++ }}
+	ctx := context.Background()
+
+	require.NoError(t, l.check(ctx))
+	require.Zero(t, wakes)
+	advance(leaseDuration + 5*time.Minute)
+	require.NoError(t, l.check(ctx))
+	require.NoError(t, l.check(ctx))
+	require.Equal(t, 1, wakes, "once, when it's lost")
+	advance(time.Second)
+	r.send()
+	require.NoError(t, l.check(ctx))
+	require.Equal(t, 1, wakes)
+
+	events, err := h.st.Read.ListEvents(ctx, db.ListEventsParams{Before: strings.Repeat("Z", 26), Object: "server/fsn1-01", PageSize: 10})
+	require.NoError(t, err)
+	var kinds []string
+	for _, e := range events {
+		kinds = append(kinds, e.Kind)
+	}
+	require.Equal(t, []string{"server-back", "server-lost"}, kinds)
+}

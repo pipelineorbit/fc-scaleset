@@ -289,6 +289,8 @@ func (s *scheduler) serverViews(ctx context.Context) ([]*serverView, error) {
 		switch {
 		case srv.Draining != 0:
 			sv.excluded = "draining"
+		case ok && latest.strays > 0:
+			sv.excluded = fmt.Sprintf("stopping %d microVMs the controller gave up on", latest.strays)
 		case ok && latest.host.Usage.DiskFreeGiB < lowDiskGiB:
 			sv.excluded = fmt.Sprintf("low on disk (%d GiB free)", latest.host.Usage.DiskFreeGiB)
 		case srv.Cordoned != 0:

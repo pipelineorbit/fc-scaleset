@@ -88,6 +88,8 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	resolver := &imageResolver{store: st, fetch: opts.fetch, notify: srv.notify, logger: logger.With("component", "images"), now: time.Now}
 	workers := map[string]*worker{}
 	owner, _ := os.Hostname()
+	lostAfter := time.Duration(cfg.ServerLostAfter)
+	serverLost := func(id string) bool { return srv.lost(id, lostAfter) }
 	githubs := map[string]GitHubConfig{}
 	for _, g := range cfg.GitHub {
 		githubs[g.Name] = g
@@ -99,7 +101,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		}
 		workers[ss.Name] = newWorker(ss, gh, caCerts, workerDeps{
 			store: st, jit: srv.jit, notify: srv.notify, logger: logger.With("component", "worker"),
-			wakeScheduler: sched.wake, version: opts.Version, owner: "fc-scaleset@" + owner,
+			wakeScheduler: sched.wake, serverLost: serverLost, version: opts.Version, owner: "fc-scaleset@" + owner,
 		})
 	}
 
@@ -155,6 +157,12 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		}
 	})
 	wg.Go(func() { sched.run(runCtx) })
+	leases := &leaseWatch{store: st, srv: srv, after: lostAfter, logger: logger.With("component", "agents"), wake: func() {
+		for _, w := range workers {
+			w.wake()
+		}
+	}}
+	wg.Go(func() { leases.run(runCtx, 5*time.Second) })
 	wg.Go(func() {
 		resolver.run(runCtx, func() []ScaleSetConfig { return cfg.ScaleSets }, nil)
 	})

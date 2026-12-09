@@ -55,7 +55,13 @@ const (
 	endRegistrationFailed = "registration-failed"
 	endLifetime           = "lifetime"
 	endReconfigured       = "reconfigured"
+	endLost               = "lost"
 )
+
+// lostBusyCheckEvery is how often the worker asks GitHub whether a busy
+// runner on a lost server still exists: if the server is really gone,
+// GitHub fails its job and removes it.
+const lostBusyCheckEvery = 15 * time.Minute
 
 // worker runs one scale set: its listener, which records GitHub's job
 // messages, and a reconcile loop, which adds and removes runners and talks
@@ -75,6 +81,8 @@ type worker struct {
 	now    func() time.Time
 	// wakeScheduler, if set, is called when runners are added.
 	wakeScheduler func()
+	// serverLost, if set, reports whether a server is lost.
+	serverLost func(id string) bool
 
 	wakeCh chan struct{}
 	// callTimeout and passBudget are gitHubCallTimeout and
@@ -82,6 +90,10 @@ type worker struct {
 	callTimeout, passBudget time.Duration
 	passes                  int
 	cursors                 cursors
+	// lostBusy are this pass's busy runners on lost servers, and
+	// lostChecked when each was last looked up, or first seen there.
+	lostBusy    []db.Runner
+	lostChecked map[string]time.Time
 	// failPublish, if set, makes publishing a registered runner fail: for
 	// tests.
 	failPublish func() error
@@ -138,6 +150,7 @@ type workerDeps struct {
 	logger        *slog.Logger
 	now           func() time.Time
 	wakeScheduler func()
+	serverLost    func(id string) bool
 	version       string
 	owner         string
 }
@@ -149,7 +162,7 @@ func newWorker(cfg ScaleSetConfig, gh gitHubAPI, caCerts string, d workerDeps) *
 	return &worker{
 		name: cfg.Name, cfg: cfg, gh: gh, caCerts: caCerts, version: d.version, owner: d.owner,
 		store: d.store, jit: d.jit, notify: d.notify, logger: d.logger.With("scaleSet", cfg.Name), now: d.now,
-		wakeScheduler: d.wakeScheduler, wakeCh: make(chan struct{}, 1),
+		wakeScheduler: d.wakeScheduler, serverLost: d.serverLost, wakeCh: make(chan struct{}, 1), lostChecked: map[string]time.Time{},
 		callTimeout: gitHubCallTimeout, passBudget: gitHubPassBudget,
 	}
 }
@@ -544,7 +557,7 @@ func turn[T any](items []T, cursor int) []T {
 // cursors are where each queue of GitHub work starts next pass, moved on
 // by the work each pass tried. Only the reconcile loop uses them.
 type cursors struct {
-	register, remove, lookUp, cleanUp int
+	register, remove, lookUp, cleanUp, lost int
 }
 
 // removal is a runner to end through GitHub first.
@@ -569,6 +582,7 @@ func (w *worker) reconcile(ctx context.Context) error {
 		func(gh context.Context) error { return w.remove(ctx, gh, removals) },
 		func(gh context.Context) error { return w.lookUpDue(ctx, gh) },
 		func(gh context.Context) error { return w.cleanUp(ctx, gh, runners) },
+		func(gh context.Context) error { return w.checkLostBusy(ctx, gh) },
 	}
 	w.passes++
 	// Wall time: the budget is how long GitHub calls may take.
@@ -646,6 +660,10 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 		}
 	}
 
+	if err := w.giveUpLost(ctx, runners, &removals); err != nil {
+		return nil, nil, err
+	}
+
 	// Settle: exits no job message claimed in time are early exits.
 	if err := w.store.Tx(ctx, func(q *db.Queries) error {
 		_, err := q.ExpireExits(ctx, now.Add(-settleWindow).UnixMilli())
@@ -674,6 +692,118 @@ func (w *worker) decide(ctx context.Context) ([]db.Runner, []removal, error) {
 	}
 
 	return runners, removals, nil
+}
+
+// giveUpLost acts on the runners of lost servers
+// (docs/design/07-failures.md#a-server-goes-away): registering ones are
+// dropped, starting and idle ones are removed through GitHub and end as
+// lost, and stopping ones are taken as gone, so their registrations can be
+// cleaned up and they end. Busy ones are left to their jobs, and looked up
+// every lostBusyCheckEvery.
+func (w *worker) giveUpLost(ctx context.Context, runners []db.Runner, removals *[]removal) error {
+	if w.serverLost == nil {
+		return nil
+	}
+	var registering, stopping []db.Runner
+	busy := w.lostBusy[:0]
+	seen := map[string]bool{}
+	for _, rn := range runners {
+		if rn.ServerID == nil || !w.serverLost(*rn.ServerID) {
+			continue
+		}
+		switch rn.Phase {
+		case "registering":
+			registering = append(registering, rn)
+		case agentapi.PhaseStarting, agentapi.PhaseIdle:
+			if !slices.ContainsFunc(*removals, func(r removal) bool { return r.runner.Name == rn.Name }) {
+				*removals = append(*removals, removal{rn, endLost})
+			}
+		case agentapi.PhaseStopping:
+			if rn.VMGoneAt == nil {
+				stopping = append(stopping, rn)
+			}
+		case agentapi.PhaseBusy:
+			busy = append(busy, rn)
+			seen[rn.Name] = true
+			if _, ok := w.lostChecked[rn.Name]; !ok {
+				w.lostChecked[rn.Name] = w.now()
+			}
+		}
+	}
+	w.lostBusy = busy
+	for name := range w.lostChecked {
+		if !seen[name] {
+			delete(w.lostChecked, name)
+		}
+	}
+	if len(registering) == 0 && len(stopping) == 0 {
+		return nil
+	}
+	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		for _, rn := range registering {
+			if _, err := q.StopRegisteringRunner(ctx, db.StopRegisteringRunnerParams{EndReason: endLost, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+				return err
+			}
+		}
+		for _, rn := range stopping {
+			if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: rn.Name}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, rn := range registering {
+		w.jit.drop(rn.Name)
+	}
+	return nil
+}
+
+// checkLostBusy looks up busy runners on lost servers, each every
+// lostBusyCheckEvery: one GitHub no longer has, its job is over, and it
+// ends as lost.
+func (w *worker) checkLostBusy(ctx, gh context.Context) error {
+	var due []db.Runner
+	for _, rn := range w.lostBusy {
+		if w.now().Sub(w.lostChecked[rn.Name]) >= lostBusyCheckEvery {
+			due = append(due, rn)
+		}
+	}
+	var errs []error
+	for _, rn := range turn(due, w.cursors.lost) {
+		if gh.Err() != nil {
+			break
+		}
+		w.cursors.lost++
+		callCtx, cancel := context.WithTimeout(gh, w.callTimeout)
+		ref, err := w.gh.GetRunnerByName(callCtx, rn.Name)
+		cancel()
+		if err != nil && !gone(err) {
+			errs = append(errs, fmt.Errorf("failed to look up runner %s: %w", rn.Name, err))
+			continue
+		}
+		w.lostChecked[rn.Name] = w.now()
+		if err == nil && ref != nil {
+			continue
+		}
+		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+			if _, err := q.StopRunner(ctx, db.StopRunnerParams{EndReason: endLost, Now: now, Revision: rev, Name: rn.Name}); err != nil {
+				return err
+			}
+			if _, err := q.MarkVMGone(ctx, db.MarkVMGoneParams{Now: now, Name: rn.Name}); err != nil {
+				return err
+			}
+			_, err := q.MarkRegistrationRemoved(ctx, rn.Name)
+			return err
+		}); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		w.logger.Info("a busy runner on a lost server is gone from GitHub", "runner", rn.Name, "server", rn.ServerName)
+		errs = append(errs, w.terminate(ctx, rn))
+	}
+	return errors.Join(errs...)
 }
 
 // scale adds or cancels pending runners to meet the desired count, and
