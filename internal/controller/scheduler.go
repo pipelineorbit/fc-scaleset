@@ -54,6 +54,8 @@ type scheduler struct {
 	// placed, if set, is told which scale sets got runners, to wake their
 	// workers.
 	placed func(scaleSet string)
+	// breakers, if set, keep runners off what keeps failing.
+	breakers *breakers
 
 	wakeCh chan struct{}
 	// afterRead, if set, runs after a server's latest report is read: for
@@ -345,6 +347,29 @@ func (s *scheduler) pass(ctx context.Context) error {
 		byName[ss.name] = ss
 	}
 
+	// A scale set whose breakers are open on two servers, or on the only
+	// one it can use, is held everywhere but where a breaker lets a runner
+	// through.
+	held := map[string]bool{}
+	heldOf := func(ss scaleSetView) bool {
+		if s.breakers == nil {
+			return false
+		}
+		if h, ok := held[ss.name]; ok {
+			return h
+		}
+		open := s.breakers.openOn(ss.name)
+		var usable []string
+		for _, sv := range servers {
+			if sv.fits(ss.config) {
+				usable = append(usable, sv.ID)
+			}
+		}
+		h := len(open) >= 2 || (len(usable) == 1 && open[usable[0]])
+		held[ss.name] = h
+		return h
+	}
+
 	reasons := map[string]string{}
 	var placements []placement
 	for _, rn := range roundRobin(pending, s.cursor) {
@@ -363,10 +388,13 @@ func (s *scheduler) pass(ctx context.Context) error {
 			reasons[rn.Name] = fmt.Sprintf("%d of its scale set's runners are registering already", maxRegistering)
 			continue
 		}
-		sv, image, why := s.choose(rn, ss, servers)
+		sv, image, why := s.choose(rn, ss, servers, heldOf(ss))
 		if sv == nil {
 			reasons[rn.Name] = why
 			continue
+		}
+		if s.breakers != nil {
+			s.breakers.placed(ss.name, sv.ID, rn.Name)
 		}
 		sv.vcpus += int(rn.VCPUs)
 		sv.memoryMiB += int(rn.MemoryMiB) + vmOverheadMiB
@@ -477,7 +505,7 @@ func roundRobin(pending []db.Runner, after string) []db.Runner {
 
 // choose picks a server for a runner, or says why none would do: the
 // check that the servers that got furthest failed.
-func (s *scheduler) choose(rn db.Runner, ss scaleSetView, servers []*serverView) (*serverView, string, string) {
+func (s *scheduler) choose(rn db.Runner, ss scaleSetView, servers []*serverView, held bool) (*serverView, string, string) {
 	var candidates []*serverView
 	images := map[*serverView]string{}
 	furthest, why := -1, "no servers have joined"
@@ -500,21 +528,27 @@ func (s *scheduler) choose(rn db.Runner, ss scaleSetView, servers []*serverView)
 			fail(2, "no ready server with its server labels"+labelsText(ss.config.ServerLabels))
 			continue
 		}
+		if s.breakers != nil {
+			if ok, why := s.breakers.allows(ss.name, sv.ID, held); !ok {
+				fail(3, "no server it can use without an open breaker: on "+sv.Name+", "+why)
+				continue
+			}
+		}
 		ready := sv.readyRef(ss, disk)
 		if ready == "" {
-			fail(3, fmt.Sprintf("its image isn't ready at %d GiB on any server it can use", disk))
+			fail(4, fmt.Sprintf("its image isn't ready at %d GiB on any server it can use", disk))
 			continue
 		}
 		c := sv.capacity
 		switch {
 		case sv.vcpus+int(rn.VCPUs) > c.VCPUs || sv.memoryMiB+int(rn.MemoryMiB)+vmOverheadMiB > c.MemoryMiB || sv.diskGiB+disk > c.DiskGiB:
-			fail(4, fmt.Sprintf("no server it can use with room for %d vCPUs, %d MiB of memory and %d GiB of disk", rn.VCPUs, rn.MemoryMiB, rn.DiskGiB))
+			fail(5, fmt.Sprintf("no server it can use with room for %d vCPUs, %d MiB of memory and %d GiB of disk", rn.VCPUs, rn.MemoryMiB, rn.DiskGiB))
 			continue
 		case sv.microVMs+1 > c.MicroVMs:
-			fail(4, "no server it can use with room for another microVM")
+			fail(5, "no server it can use with room for another microVM")
 			continue
 		case sv.launching >= 2*max(c.ParallelLaunches, 1):
-			fail(5, "every server it can use is busy launching microVMs")
+			fail(6, "every server it can use is busy launching microVMs")
 			continue
 		}
 		images[sv] = ready

@@ -84,6 +84,9 @@ type worker struct {
 	now    func() time.Time
 	// wakeScheduler, if set, is called when runners are added.
 	wakeScheduler func()
+	// breakers, if set, count boot timeouts, and take back exits that
+	// turned out to be short jobs.
+	breakers *breakers
 	// serverLost, if set, reports whether a server is lost, and
 	// lockServer takes its apply lock, so taking a lost server's microVMs
 	// as gone can't follow a report that shows them running.
@@ -158,6 +161,7 @@ type workerDeps struct {
 	wakeScheduler func()
 	serverLost    func(id string) bool
 	lockServer    func(id string) (unlock func())
+	breakers      *breakers
 	version       string
 	owner         string
 }
@@ -169,7 +173,7 @@ func newWorker(cfg ScaleSetConfig, gh gitHubAPI, caCerts string, d workerDeps) *
 	return &worker{
 		name: cfg.Name, cfg: cfg, gh: gh, caCerts: caCerts, version: d.version, owner: d.owner,
 		store: d.store, jit: d.jit, notify: d.notify, logger: d.logger.With("scaleSet", cfg.Name), now: d.now,
-		wakeScheduler: d.wakeScheduler, serverLost: d.serverLost, lockServer: d.lockServer, wakeCh: make(chan struct{}, 1), lostChecked: map[string]time.Time{},
+		wakeScheduler: d.wakeScheduler, serverLost: d.serverLost, lockServer: d.lockServer, breakers: d.breakers, wakeCh: make(chan struct{}, 1), lostChecked: map[string]time.Time{},
 		callTimeout: gitHubCallTimeout, passBudget: gitHubPassBudget,
 	}
 }
@@ -438,7 +442,9 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	w.scaleMu.Lock()
 	defer w.scaleMu.Unlock()
 	var servers []*string
+	var settled []string
 	err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		settled = settled[:0]
 		if w.failRecord != nil {
 			if err := w.failRecord(); err != nil {
 				return err
@@ -459,7 +465,10 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 			}
 		}
 		settle := func(name string) error {
-			_, err := q.SettleExit(ctx, db.SettleExitParams{Name: name, Since: now - settleWindow.Milliseconds()})
+			n, err := q.SettleExit(ctx, db.SettleExitParams{Name: name, Since: now - settleWindow.Milliseconds()})
+			if n > 0 {
+				settled = append(settled, name)
+			}
 			return err
 		}
 		for _, j := range msg.JobStartedMessages {
@@ -498,6 +507,11 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to record job messages: %w", err)
+	}
+	if w.breakers != nil {
+		for _, name := range settled {
+			w.breakers.takeBack(name)
+		}
 	}
 	for _, j := range msg.JobStartedMessages {
 		w.logger.Info("a job started", "runner", j.RunnerName, "repository", j.OwnerName+"/"+j.RepositoryName, "workflowRunID", j.WorkflowRunID, "job", j.JobDisplayName)
@@ -1130,6 +1144,9 @@ func (w *worker) remove(ctx, gh context.Context, removals []removal) error {
 		}
 		if n > 0 {
 			w.logger.Info("removed a runner", "runner", r.runner.Name, "server", r.runner.ServerName, "reason", r.reason)
+			if w.breakers != nil {
+				w.breakers.ended(r.runner, r.reason)
+			}
 			w.jit.drop(r.runner.Name)
 			w.changed(r.runner.ServerID)
 		}

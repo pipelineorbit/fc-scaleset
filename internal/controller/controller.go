@@ -85,6 +85,8 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	srv := newAgentServer(st, logger.With("component", "agents"))
 	sched := newScheduler(srv, cfg.Scheduling.Strategy)
 	sched.logger = logger.With("component", "scheduler")
+	brk := newBreakers(logger.With("component", "breakers"), time.Now)
+	sched.breakers, srv.fleet.breakers = brk, brk
 	resolver := &imageResolver{store: st, fetch: opts.fetch, notify: srv.notify, logger: logger.With("component", "images"), now: time.Now}
 	workers := map[string]*worker{}
 	owner, _ := os.Hostname()
@@ -102,7 +104,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 		workers[ss.Name] = newWorker(ss, gh, caCerts, workerDeps{
 			store: st, jit: srv.jit, notify: srv.notify, logger: logger.With("component", "worker"),
 			wakeScheduler: sched.wake, serverLost: serverLost,
-			lockServer: func(id string) func() { return srv.lockServers([]string{id}) }, version: opts.Version, owner: "fc-scaleset@" + owner,
+			lockServer: func(id string) func() { return srv.lockServers([]string{id}) }, breakers: brk, version: opts.Version, owner: "fc-scaleset@" + owner,
 		})
 	}
 

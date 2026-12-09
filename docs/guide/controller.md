@@ -144,3 +144,27 @@ restart doesn't make servers look lost. When a lost server comes back, its
 agent stops the microVMs the controller gave up on, and nothing new is
 placed on the server until it has. If its agent restarted instead, the
 runners it had end as `agent-restarted`.
+
+## When runners keep failing
+
+Failures count against what they're probably the fault of:
+
+| Failure | Counts against |
+|---|---|
+| The agent couldn't start the microVM, or it never ran within 5 minutes | The server |
+| The agent refused the runner (no room, or its image wasn't ready) | The server, as a refusal |
+| The microVM ran, but ended or never had its runner listening before a job | The scale set, on that server |
+
+Three in a row open a breaker: on the server, nothing more is placed there;
+on a scale set on a server, that scale set isn't placed there. While a scale
+set's breakers are open on two servers, or on the only server it can use,
+it's held everywhere, so a broken image stops its scale set rather than
+trying every server in turn. Other scale sets carry on.
+
+A breaker waits 30 seconds, then lets one runner through. If that runner
+fails, the breaker waits twice as long, up to 10 minutes. If it gets to
+`listening`, the breaker closes, on probation for 10 minutes: one failure
+in that time opens it again with a longer wait. An exit that turns out to
+be a short job, when its job message arrives, is taken back. The controller
+logs `a breaker opened` and `a breaker closed`. Breakers live in memory, so
+a restart closes them.
