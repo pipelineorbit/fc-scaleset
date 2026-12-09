@@ -109,7 +109,7 @@ sudo fc-scaleset smoke --image ubuntu-24.04 \
 ```
 
 `--image` accepts a directory as above or an OCI artifact reference.
-See the [host smoke procedure](../../host/README.md#smoke-test).
+[Smoke test](./operating#smoke-test) has the whole procedure.
 
 `smoke` boots the image with `{"smoke": true}` as its metadata, and the guest
 runs its own checks instead of a runner. Then point a scale set kept for the

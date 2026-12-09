@@ -634,7 +634,7 @@ legacy service are refused.
 
 For custom controller state, override the backup helper's `--state-dir` in
 a systemd drop-in; changing the controller YAML does not retarget the timer.
-See the [host guide](../../host/README.md#backups-and-restore).
+See [Backups](/guide/operating#backups).
 
 To upgrade, install and explicitly restart the new controller first. It
 backs up its database before it migrates ([Storage](05-storage.md#migrations)).

@@ -57,6 +57,7 @@ export default defineConfig({
   themeConfig: {
     logo: '/logo.svg',
     nav: [
+      { text: 'Quickstart', link: '/guide/quickstart' },
       { text: 'Guide', link: '/guide/introduction', activeMatch: '/guide/' },
       { text: 'Design', link: '/design/', activeMatch: '/design/' },
       { text: 'Contributing', link: `${repo}/blob/main/CONTRIBUTING.md` },
@@ -67,7 +68,15 @@ export default defineConfig({
           text: 'Getting started',
           items: [
             { text: 'Introduction', link: '/guide/introduction' },
+            { text: 'Quickstart', link: '/guide/quickstart' },
             { text: 'Concepts', link: '/guide/concepts' },
+          ],
+        },
+        {
+          text: 'Running it',
+          items: [
+            { text: 'Installing', link: '/guide/install' },
+            { text: 'Operating', link: '/guide/operating' },
           ],
         },
         {

@@ -90,8 +90,10 @@ doesn't run on pull requests from forks; a maintainer's run covers those.
 - Add or update tests for what you change. A bug fix comes with a test that
   fails without it.
 - When behavior or a documented detail changes, update
-  [README.md](README.md), [host/README.md](host/README.md) or the design
-  docs in the same pull request.
+  the [guide](docs/guide/introduction.md), the [design](docs/design/index.md)
+  and, if it's affected, the quickstart in [README.md](README.md), in the
+  same pull request. Installation and operations live in the guide;
+  README.md and host/README.md only point to it.
 - **Go**: `gofmt`, the standard library where it will do, `log/slog` for
   logging, and errors wrapped with context
   (`fmt.Errorf("failed to pull %s: %w", ref, err)`). A new dependency needs a reason in

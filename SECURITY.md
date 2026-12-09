@@ -68,7 +68,7 @@ Not vulnerabilities in fc-scaleset:
   actions/scaleset or the guests' packages. Report them to those projects.
   The guest images are in
   [pipelineorbit/fc-runner-images](https://github.com/pipelineorbit/fc-runner-images).
-- What the [README](README.md#security-notes) describes as by design: a job
+- What the [security guide](https://pipelineorbit.github.io/fc-scaleset/guide/security) describes as by design: a job
   has root in its own microVM, and can read its own runner's JIT config,
   which only identifies that one ephemeral runner.
 - Running jobs from public repositories or forks, which the docs say not to

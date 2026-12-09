@@ -38,6 +38,6 @@ shellcheck on every bash script, and actionlint. Diagrams are generated from
 
 Flag changes that weaken any rule above, add a download without a pinned
 hash, add a dependency without a reason, change behavior without tests, or
-change behavior or a documented fact without updating README.md,
-host/README.md or the design docs. Flag claims about GitHub's API that
-don't match the actions/scaleset version in `go.mod`.
+change behavior or a documented fact without updating the guide in
+`docs/guide`, the design docs, or README.md's quickstart. Flag claims about
+GitHub's API that don't match the actions/scaleset version in `go.mod`.

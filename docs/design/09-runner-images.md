@@ -193,7 +193,7 @@ fc-scaleset image push --image registry.example.com/runners/ubuntu-24.04:dev --d
 
 Replace `VERSION` with the agent-installed version. Drain and stop the
 agent and apply its network rules before smoke; never run it beside a
-running agent ([smoke procedure](../../host/README.md#smoke-test)).
+running agent ([smoke test](/guide/operating#smoke-test)).
 
 Then try it with real jobs, on a scale set of its own in a repository kept
 for the purpose:

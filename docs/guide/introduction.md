@@ -31,13 +31,14 @@ copy of the root file system and the runner's own start-up.
 
 fc-scaleset has a **controller** that runs many scale sets and **agents**
 that run microVMs on your servers. Run both on one machine or keep the
-controller separate from the fleet. The [README](../../README.md) and
-[installation guide](../../host/README.md) cover local-binary installation,
-configuration and upgrades. The [design](/design/) describes the architecture;
+controller separate from the fleet. The [Quickstart](./quickstart) gets one
+server running a job; [Installing](./install) and [Operating](./operating)
+cover a fleet, upgrades and backups. The [design](/design/) describes the architecture;
 the [roadmap](./roadmap) records the completed build and later work.
 
 ## Read on
 
+- [Quickstart](./quickstart): one server running a job in a microVM.
 - [Concepts](./concepts): scale sets, runners, servers, the controller and
   agents, and how a job flows through them.
 - [The design](/design/): the controller, agents, protocol, storage, UI,

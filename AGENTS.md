@@ -16,8 +16,11 @@ come before everything else.
 
 - **What runs today** is a controller and agents in one binary. The
   unprivileged controller runs many scale sets and stores state in SQLite;
-  one root agent per server runs their microVMs. [README.md](README.md) and
-  [host/README.md](host/README.md) describe installation and operations.
+  one root agent per server runs their microVMs. The guide on the
+  documentation site ([docs/guide](docs/guide/introduction.md)) describes
+  installation and operations, from the
+  [Quickstart](docs/guide/quickstart.md) on. README.md is a short landing
+  page and host/README.md lists the files in `host/`; both link to the site.
 - **[docs/design](docs/design/index.md)** describes that architecture and
   its contracts. Explicit later work and open questions in
   [11-migration-and-plan.md](docs/design/11-migration-and-plan.md#open-questions)
@@ -118,9 +121,10 @@ Never weaken these. If a task seems to need it, stop and ask.
   rate limits) come from the actions/scaleset source at the version in
   `go.mod` (`go list -m -f '{{.Dir}}' github.com/actions/scaleset`) or from
   GitHub's docs, not from memory. Say where a claim comes from.
-- **Docs change with the code**: README.md, host/README.md or the design, in
-  the same change. When you change a fact in the design, search every doc
-  for other mentions of it and keep them consistent.
+- **Docs change with the code**: the guide in `docs/guide`, the design, and
+  README.md's quickstart when it's affected, in the same change. When you
+  change a fact in the design, search every doc for other mentions of it
+  and keep them consistent.
 - **Writing**: plain, direct English in short sentences, American spelling,
   present tense. Explain why. Comment code only where it needs explaining.
 

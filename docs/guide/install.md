@@ -1,0 +1,213 @@
+# Installing
+
+An installation has one controller and an agent on each server that runs
+runners. One server can run both, as in the [Quickstart](./quickstart). This
+page covers every way to install, and what the installer puts where.
+[Operating](./operating) covers what comes after: upgrades, backups and
+day-to-day work.
+
+## Requirements
+
+| For | Needs |
+|---|---|
+| **Controller** | Linux with systemd, local disk for SQLite, outbound HTTPS to GitHub and the image registries, and an address the agents can reach (port 8443 by default). It runs as an unprivileged user, without KVM. |
+| **Agents** | x86_64 Linux with systemd, KVM (`/dev/kvm`) and cgroup v2, on bare metal or with nested virtualization. They need no inbound ports. |
+| **The installer** | Debian or Ubuntu with `apt-get`, run as root. Ubuntu 24.04 and Debian 12 are tested. |
+| **GitHub** | A repository, organization or enterprise to register scale sets in, and a GitHub App or personal access token with [suitable permissions](https://docs.github.com/en/actions/tutorials/use-actions-runner-controller/authenticate-to-the-api). Prefer an app where GitHub supports one. |
+| **Building** | Go at the version in [go.mod](../../go.mod), and Node.js 20 or newer for the dashboard. |
+
+On a Hetzner dedicated server, install Ubuntu or Debian with
+`installimage`; the default RAID 1 is fine for the operating system. Prefer
+a reflink-capable file system for guests' disks
+([Storage and sizing](./operating#storage-and-sizing)).
+
+## Get the binary
+
+### Build from source
+
+From a checkout you trust:
+
+```sh
+(cd web && npm ci && npm run build)
+CGO_ENABLED=0 go build -trimpath -tags ui -o bin/fc-scaleset .
+```
+
+Build on Linux, or add `GOOS=linux GOARCH=amd64` to the Go command. Without
+`-tags ui` the controller serves the API and metrics, but no dashboard.
+Install from the same checkout, passing `--binary ./bin/fc-scaleset`.
+
+### Release archives
+
+The release workflow builds and tests on pull requests, `v*` tags and manual
+runs. It uploads `fc-scaleset-linux-amd64.tar.gz` and `SHA256SUMS` as
+workflow artifacts; only `v*` tags publish them as a GitHub release. The
+archive holds the binary with the dashboard built in, `versions.env`, the
+installer, the systemd units, the backup helper, both configuration
+examples, and the READMEs. Its files are owned by root.
+
+```sh
+sha256sum -c SHA256SUMS
+mkdir fc-scaleset && tar -xzf fc-scaleset-linux-amd64.tar.gz -C fc-scaleset
+cd fc-scaleset
+sudo host/install.sh one-server
+```
+
+From an archive the installer finds the binary at `../fc-scaleset`, so
+`--binary` isn't needed.
+
+### Trust
+
+The installer never downloads anything: it installs the binary you give it.
+`SHA256SUMS` comes from the same place as the archive, so it catches a
+corrupted download, not a tampered one. If trust has to start from source,
+build from a reviewed checkout. The agent downloads Firecracker itself and
+checks it against SHA-256 hashes pinned in
+[versions.env](../../versions.env) and built into the binary, never against
+a checksum fetched from the same place.
+
+## One server
+
+```sh
+sudo host/install.sh one-server --binary ./bin/fc-scaleset
+```
+
+This installs the controller and an agent. The controller's agent API
+listens on `127.0.0.1:8443` only, and the agent joins it with a short-lived
+token the installer makes over the controller's admin socket: there's no
+token to copy. Then configure your scale sets and credential files
+([The controller](./controller)).
+
+`one-server` takes a fresh host, or a rerun where both `controller.yaml` and
+`agent.yaml` exist. It refuses half an installation: to add an agent beside
+an existing standalone controller, use `install.sh agent` with that
+controller's URL and a join token. To add a controller to an agent's host,
+use `install.sh controller`; the installer never moves an existing agent to
+another controller or replaces its identity.
+
+On one server, root can read the controller's files, credentials included.
+Install the controller on a host of its own where that matters
+([Security](./security)).
+
+## A controller and a fleet
+
+### The controller
+
+```sh
+sudo host/install.sh controller --binary ./bin/fc-scaleset \
+  --controller https://ctl.example.com:8443
+```
+
+A new controller needs `--controller`: the HTTPS URL agents dial, not a
+listen address. Its agent API listens on `:8443`. Let only your agents
+reach it. Expose the optional web listener only where operators need it.
+The controller makes its own CA on its first start; agents learn to trust it
+from their join tokens.
+
+### Each agent
+
+On the controller, make a join token in a file only root can read:
+
+```sh
+sudo sh -c 'umask 077; fc-scaleset ctl join-token create --uses 1 --ttl 1h > ./token'
+```
+
+Copy it privately to the new server, as a root-owned file with mode 0600,
+then install there:
+
+```sh
+sudo host/install.sh agent --binary ./bin/fc-scaleset \
+  --controller https://ctl.example.com:8443 --join-token-file ./token
+rm ./token
+```
+
+Add `--ca-file ./ca.pem` if the controller's agent API uses a certificate
+from your own CA. The agent deletes its installed copy of the token once it
+has joined. Never put a token in a command-line argument, a log or a machine
+image. Join tokens can also carry labels and dedications
+([Adding servers](./controller#adding-servers)).
+
+The agent installer checks the architecture, KVM and cgroup v2, installs
+`nftables`, `e2fsprogs`, `iproute2`, `curl` and `ca-certificates`, and
+creates the unprivileged `fcs-image` user that prepares images. The agent
+installs the Firecracker release the controller pins, under
+`<stateDir>/bin/firecracker-VERSION/`.
+
+## Staging and reruns
+
+`--no-start` installs everything but starts nothing, so you can edit the
+configuration and put credential files in place first. To finish a staged
+one-server install, run `install.sh one-server` again without
+`--no-start`: it starts the controller, writes a join token to the
+`joinTokenFile` that `agent.yaml` names (unless the agent already has an
+identity), and starts the agent.
+
+Running the installer again installs the binary and units, keeps existing
+configuration, credentials and state, and starts only services that aren't
+running. It **never restarts** a running service: [upgrades](./operating#upgrades)
+restart them deliberately. On a rerun, pass only the role and `--binary`.
+Connection options are for new installations, and refused once the
+configuration exists. An existing `agent.yaml` is checked with the new
+binary before anything changes.
+
+Before changing anything, the installer refuses:
+
+- a symlink where it would write a file;
+- an active or enabled old `fc-scaleset.service`
+  ([migrate](#migrating-from-the-single-service) first);
+- a missing `/dev/kvm` or cgroup v2 on an agent;
+- a join-token file that isn't a nonempty regular file, owned by root with
+  mode 0600.
+
+## What gets installed
+
+| Path or unit | What it is |
+|---|---|
+| `/usr/local/bin/fc-scaleset` | The binary, for every role and command |
+| `/etc/fc-scaleset/controller.yaml` | Controller: GitHub credential paths, scale sets, the agent API, the optional web UI. Written from [controller.yaml.example](../../host/controller.yaml.example) |
+| `/etc/fc-scaleset/agent.yaml` | Agent: the controller's URL, storage, network and capacity. Written from [agent.yaml.example](../../host/agent.yaml.example) |
+| `/var/lib/fc-scaleset-controller` | Controller state: the SQLite database with the CA key, and `backups/`. Owned by `fc-scaleset`, mode 0700 |
+| `/var/lib/fc-scaleset` | Agent state: its identity, Firecracker, images, jails and logs |
+| `/run/fc-scaleset-controller/controller.sock` | The admin socket that `ctl` uses |
+| `fc-scaleset-controller.service` | The controller, as the `fc-scaleset` user |
+| `fc-scaleset-agent.service` | The agent, as root |
+| `fc-scaleset-backup.service`, `.timer` | The daily controller backup ([Backups](./operating#backups)) |
+
+Keep GitHub keys and tokens in their own files, mode 0600 and owned by
+`fc-scaleset`. The YAML holds their paths, never their values. When using
+the commented examples in a new `controller.yaml`, replace the empty
+`github: []` and `scaleSets: []` rather than adding second keys. For private
+registries, the controller unit sets `DOCKER_CONFIG=/etc/fc-scaleset/docker`;
+agents pulling private images need registry access of their own.
+
+## Migrating from the single service
+
+Earlier versions ran a single `fc-scaleset.service`, sometimes one per scale
+set. To move to the controller and agent:
+
+1. Let running jobs finish, then stop and disable every old service:
+
+   ```sh
+   sudo systemctl disable --now fc-scaleset.service
+   ```
+
+   A clean stop removes its runners from GitHub. Any file left in
+   `/var/lib/fc-scaleset/runners` is a runner to remove in GitHub's
+   settings. The controller doesn't read that old journal, so keep the files
+   until you've cleaned up.
+2. Install with `install.sh one-server`, or a controller and agents.
+3. Move each old env file's settings into `controller.yaml` and
+   `agent.yaml`, using the
+   [migration table](/design/11-migration-and-plan#migrating-from-the-single-service),
+   and reload the controller. An image pinned by digest must be a build that
+   meets the [runner contract](./images); older fc-runner-images builds
+   don't.
+4. The controller finds each existing scale set on GitHub by name and runner
+   group and reuses it.
+
+Several old services on one server become one agent and several
+`scaleSets` entries. The old state directories, tap prefixes, subnets and
+UID ranges aren't needed any more. Remove them only once no process or
+registration uses them, and never remove the agent's new identity in
+`/var/lib/fc-scaleset/agent/`. The old setup script, service and env file
+are gone; `host/network-up` remains only as a reference that
+`host/test-network-up.sh` tests.

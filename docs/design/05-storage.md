@@ -244,7 +244,7 @@ retains seven `daily-*.db` copies, without deleting migration or manual
 backups. Its default state path is fixed independently of controller YAML;
 for a custom directory, override the helper's `--state-dir` in a drop-in
 for `fc-scaleset-backup.service`, including suitable filesystem write
-permissions ([host guide](../../host/README.md#backups-and-restore)).
+permissions ([Backups](/guide/operating#backups)).
 
 To restore, stop the controller and run
 `fc-scaleset controller restore --state-dir <stateDir> <backup>`. Restore

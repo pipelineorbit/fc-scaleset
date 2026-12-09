@@ -6,6 +6,9 @@ isolation of each job and the handling of secrets come first.
 - Every microVM runs under
   [jailer](https://github.com/firecracker-microvm/firecracker/blob/main/docs/jailer.md),
   with its own chroot and unprivileged UID.
+- Jobs have root in their own microVM, as on GitHub-hosted runners: the
+  microVM is the isolation boundary. A job can read its own runner's JIT
+  config, which identifies only that one ephemeral runner.
 - Guests reach the internet through NAT only. The agent's nftables rules
   block the host, other guests, the controller, private and link-local
   ranges, port 25 and spoofed source addresses.

@@ -53,7 +53,7 @@ command -v apt-get >/dev/null || die "this installer needs apt-get (Debian or Ub
 
 # Fail before changing packages, files or services.
 if systemctl is-active --quiet fc-scaleset.service || systemctl is-enabled --quiet fc-scaleset.service; then
-  die "stop and disable the old fc-scaleset.service before installing; see host/README.md"
+  die "stop and disable the old fc-scaleset.service first: https://pipelineorbit.github.io/fc-scaleset/guide/install#migrating-from-the-single-service"
 fi
 for path in /etc/fc-scaleset /usr/local/bin /usr/local/libexec /usr/local/libexec/fc-scaleset \
   /etc/systemd/system /var/lib/fc-scaleset-controller /var/lib/fc-scaleset \

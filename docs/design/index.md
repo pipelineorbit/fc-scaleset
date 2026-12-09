@@ -2,7 +2,8 @@
 
 These documents describe the controller and agent architecture implemented
 in this repository. For installation and routine operations, start with the
-[README](../../README.md) and [host guide](../../host/README.md). Explicit
+[Quickstart](/guide/quickstart), [Installing](/guide/install) and
+[Operating](/guide/operating). Explicit
 later work and [open questions](./11-migration-and-plan.md#open-questions)
 remain outside the implemented release.
 

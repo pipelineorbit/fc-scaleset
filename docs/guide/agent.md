@@ -86,25 +86,13 @@ guests, link-local addresses or the controller.
 
 ## Running it
 
-Use a 64-bit x86 Linux server with KVM and cgroup v2. Create a join token
-on the [controller](/guide/controller#adding-servers), transfer it securely
-in a root-owned mode-0600 file, then install from a trusted local binary:
-
-```sh
-sudo host/install.sh agent --binary ./bin/fc-scaleset \
-  --controller https://ctl.example.com:8443 --join-token-file ./token
-```
-
-Add `--ca-file ./ca.pem` for an operator-provided CA when needed. The
-installer installs `nftables`, `e2fsprogs`, `iproute2`, `curl` and
-`ca-certificates`, creates `fcs-image`, stages the configuration and token,
-and installs the root agent unit. It doesn't download Firecracker: the
-agent installs it later from built-in pinned hashes. Remove your source
-token file after joining.
-
-Use `--no-start` to stage files. Reruns preserve configuration and identity,
-and enable/start inactive services only; explicitly drain and restart an
-active agent for an upgrade. See the [host guide](../../host/README.md).
+Use a 64-bit x86 Linux server with KVM and cgroup v2, and install the agent
+with a join token from the controller ([Installing](./install#each-agent)).
+The installer installs the host tools, creates `fcs-image`, writes
+`agent.yaml` and the token, and installs the root agent unit. It doesn't
+download Firecracker: the agent installs it later from built-in pinned
+hashes. To change the agent's configuration or upgrade it, drain the server
+first ([Operating](./operating#upgrades)).
 
 To run it in the foreground instead:
 
@@ -131,4 +119,4 @@ Keep `<stateDir>/agent/` across upgrades and storage moves. Identity is not
 a cache: never clone it into another server or machine image. Drain before
 restarting. For standalone smoke tests, drain and stop the agent, apply
 its network rules, and pass explicit paths to the agent-installed
-Firecracker and jailer binaries ([smoke procedure](../../host/README.md#smoke-test)).
+Firecracker and jailer binaries ([Smoke test](./operating#smoke-test)).

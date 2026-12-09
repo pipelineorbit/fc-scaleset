@@ -404,7 +404,8 @@ an operator-provided CA when needed. The installer uses a local binary and
 doesn't download Firecracker; the agent installs pinned binaries later.
 Reruns preserve configuration and identity and don't restart active services.
 Use `--no-start` to stage files. Drain before explicitly restarting an
-upgraded agent. See the [host guide](../../host/README.md).
+upgraded agent. See [Installing](/guide/install) and
+[Upgrades](/guide/operating#upgrades).
 
 `host/install.sh one-server` installs an agent next to the controller without
 a token to copy ([Controller](02-controller.md#installing-and-upgrading)). The unit
@@ -423,7 +424,7 @@ with `agent network apply`. Never run it beside a running agent: the rules
 match one tap prefix, and applying rules for another replaces the agent's.
 Pass `--firecracker` and `--jailer` pointing
 to `<stateDir>/bin/firecracker-VERSION/{firecracker,jailer}`; smoke doesn't
-automatically find agent-installed binaries ([smoke procedure](../../host/README.md#smoke-test)).
+automatically find agent-installed binaries ([smoke test](/guide/operating#smoke-test)).
 Two image commands support building images
 ([Runner images](09-runner-images.md#the-artifact)): `image push` makes an
 image from a directory and pushes it, and `image pull --dir` writes one to a

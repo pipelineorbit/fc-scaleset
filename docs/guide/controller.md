@@ -99,38 +99,15 @@ been deleted or forgotten.
 
 ## Running it
 
-Build the binary with the dashboard as described in the
-[README](../../README.md#build-and-install), or unpack a trusted release.
-On a standalone controller:
+[Installing](./install) covers the controller's installer, alone or with an
+agent on one server. The unit runs the controller as the `fc-scaleset`
+system user, with its database in `/var/lib/fc-scaleset-controller` and its
+admin socket in `/run/fc-scaleset-controller`, which `ctl` uses as root. Its
+first start makes the controller's own CA, which agents trust through their
+join tokens. By default the agent API listens on `:8443`; `agents.url` tells
+agents where to reach it.
 
-```sh
-sudo host/install.sh controller --binary ./bin/fc-scaleset \
-  --controller https://ctl.example.com:8443
-```
-
-The installer creates the `fc-scaleset` system user and the unit runs as
-that user, with its database in
-`/var/lib/fc-scaleset-controller` and its admin socket in
-`/run/fc-scaleset-controller`.
-The first start makes the controller's own CA, which agents trust through
-their join token. The standalone agent API listens on `:8443` by default;
-the required fresh-install `--controller` URL tells agents where to reach it.
-
-`sudo host/install.sh one-server --binary ./bin/fc-scaleset` installs both
-services locally, using `https://127.0.0.1:8443` and an internally generated
-short-lived join token. `--no-start` stages files before configuration.
-The installer only uses a local binary; its archive default is
-`../fc-scaleset` relative to the script. It preserves existing configuration
-and never restarts active services.
-
-`one-server` requires either no existing configuration or both role
-configuration files. A standalone controller gains an agent through an
-explicit `host/install.sh agent` invocation with its URL and a join-token
-file, not through `one-server`. Existing agent identity is never moved to
-another controller by the installer.
-
-See the [host guide](../../host/README.md) for controller-first upgrades,
-the daily backup timer and migration from the old service.
+[Operating](./operating) covers upgrades, the daily backups and restoring.
 
 ## Adding servers
 

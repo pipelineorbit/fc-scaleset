@@ -10,6 +10,9 @@ hero:
     alt: fc-scaleset
   actions:
     - theme: brand
+      text: Quickstart
+      link: /guide/quickstart
+    - theme: alt
       text: Introduction
       link: /guide/introduction
     - theme: alt
