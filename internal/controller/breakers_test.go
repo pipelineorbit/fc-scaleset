@@ -257,7 +257,48 @@ func TestAnExitSettledBeforeItsEndIsntAFailure(t *testing.T) {
 		bs.ended(rn(name), endExited)
 	}
 	require.Empty(t, bs.openOn("linux"))
-	require.Equal(t, []string{"a", "c"}, bs.sets[breakerKey{"linux", server}].fails)
+	require.Equal(t, []string{"c"}, bs.sets[breakerKey{"linux", server}].fails, "the short job was a success")
+}
+
+func TestAShortJobCountsTheSameWhicheverMessageComesFirst(t *testing.T) {
+	server := "s1"
+	start := time.Unix(1_000_000, 0)
+	for _, settleFirst := range []bool{false, true} {
+		now := start
+		bs := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return now })
+		rn := func(name string) db.Runner {
+			return db.Runner{Name: name, ScaleSet: "linux", ServerID: &server, RegisteringAt: new(now.UnixMilli())}
+		}
+		shortJob := func(name string) {
+			if settleFirst {
+				bs.takeBack(name)
+				bs.ended(rn(name), endExited)
+			} else {
+				bs.ended(rn(name), endExited)
+				bs.takeBack(name)
+			}
+		}
+		b := bs.set("linux", server)
+
+		// Closed: the failures before it stop counting.
+		bs.ended(rn("a"), endExited)
+		shortJob("b")
+		bs.ended(rn("c"), endExited)
+		require.Equal(t, []string{"c"}, b.fails, "settle first: %v", settleFirst)
+		require.False(t, b.open)
+
+		// Open: the runner let through ran a short job, which closes it,
+		// on probation.
+		bs.ended(rn("d"), endExited)
+		bs.ended(rn("e"), endExited)
+		require.True(t, b.open)
+		now = now.Add(breakerFirstWait)
+		bs.placed("linux", server, "t")
+		shortJob("t")
+		require.False(t, b.open, "settle first: %v", settleFirst)
+		require.Empty(t, b.trial)
+		require.True(t, now.Before(b.probation), "settle first: %v", settleFirst)
+	}
 }
 
 func TestRunnersPlacedBeforeABreakerOpenedDontCountAfterItCloses(t *testing.T) {

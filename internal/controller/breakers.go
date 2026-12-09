@@ -35,10 +35,12 @@ type breaker struct {
 	open     bool
 	// openedAt is when it last opened, wait how long it waits from then,
 	// and openedBy the failures that opened it. openedAt stays once it
-	// closes: runners placed before it don't count.
+	// closes: runners placed before it don't count. reopened says the
+	// runner it let through opened it again.
 	openedAt time.Time
 	wait     time.Duration
 	openedBy []string
+	reopened bool
 	// trial is the runner let through, at trialAt.
 	trial   string
 	trialAt time.Time
@@ -58,6 +60,7 @@ func (b *breaker) trip(now time.Time) {
 	}
 	// In whole milliseconds, as placements are stored: one in the same
 	// millisecond counts as after.
+	b.reopened = b.open
 	b.open, b.openedAt, b.openedBy = true, now.Truncate(time.Millisecond), b.fails
 	b.fails, b.refusals, b.trial = nil, 0, ""
 }
@@ -146,12 +149,31 @@ func (b *breaker) takeBack(name string, now time.Time) bool {
 	if i < 0 {
 		return false
 	}
-	// Its opening is undone, without the probation a success after it
-	// would start.
+	// Its opening is undone. If the runner let through opened it again,
+	// that runner succeeded, which starts a probation; a third failure in
+	// a row undone doesn't.
 	after := slices.Clone(b.openedBy[i+1:])
-	b.close(now, false)
+	b.close(now, b.reopened)
 	b.fails = after
 	return true
+}
+
+// shortJob counts a short job whose settlement came before its exit was
+// counted, to the same effect as takeBack in the other order: a success,
+// so the failures before it stop counting, and the runner let through
+// closes the breaker. It reports whether it closed the breaker.
+func (b *breaker) shortJob(name string, placed, now time.Time) bool {
+	if b.open {
+		if name != b.trial {
+			return false
+		}
+		b.close(now, true)
+		return true
+	}
+	if !placed.Before(b.openedAt) {
+		b.fails = nil
+	}
+	return false
 }
 
 // allows says whether a runner may be placed: always while it's closed,
@@ -241,12 +263,15 @@ func (bs *breakers) ended(rn db.Runner, reason string) {
 	delete(bs.running, rn.Name)
 	now := bs.now()
 	bs.prune(now)
+	server, placed := *rn.ServerID, placedAt(rn)
 	if _, ok := bs.settled[rn.Name]; ok && reason == endExited {
-		// A job message settled it first: a short job, not a failure.
+		// A job message settled it first: a short job, so a success.
 		delete(bs.settled, rn.Name)
+		if b := bs.sets[breakerKey{rn.ScaleSet, server}]; b != nil && b.shortJob(rn.Name, placed, now) {
+			bs.logger.Info("a breaker closed", "on", "scale set", "scaleSet", rn.ScaleSet, "server", rn.ServerName, "runner", rn.Name, "reason", "it ran a short job")
+		}
 		return
 	}
-	server, placed := *rn.ServerID, placedAt(rn)
 	// A runner let through that ends for a reason that isn't a failure
 	// (scaled down, lost, interrupted) frees its breaker's trial; one that
 	// failed opened the breaker again, which freed it.
