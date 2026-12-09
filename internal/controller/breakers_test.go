@@ -533,3 +533,66 @@ func TestATrialHoldsItsBreakerUntilItsRunnerEnds(t *testing.T) {
 	bs.ended(rn("t"), endBootTimeout)
 	require.Equal(t, 2*breakerFirstWait, bs.sets[breakerKey{"linux", server}].wait)
 }
+
+func TestABootTimeoutIsCountedBeforeAReportCanEndItsRunner(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	brk := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.now })
+	h.srv.fleet.breakers, h.w.breakers = brk, brk
+	h.w.lockServer = func(id string) func() { return h.srv.lockServers([]string{id}) }
+	h.srv.now = func() time.Time { return h.now }
+	a := h.join("fsn1-01")
+	r := h.reporter(a)
+	h.registering(a, "fc-1")
+	h.live(1)
+	h.reconcile()
+	r.send(vm("fc-1", agentapi.VMRunning)) // running, never listening
+	h.now = h.now.Add(bootTimeout)
+
+	// Its exit is reported while the worker ends it for its boot timeout.
+	done := make(chan error, 1)
+	h.w.afterStopUnbusy = func() {
+		h.w.afterStopUnbusy = nil
+		go func() {
+			rev, _ := h.st.Read.CurrentRevision(context.Background())
+			r.seq++
+			_, _, err := r.c.Status(context.Background(), agentapi.Status{
+				Seq: r.seq, ObservedController: h.srv.instance, ObservedRevision: rev,
+				Host: hostJSON(t, 8), Images: []byte(`[]`), MicroVMs: []agentapi.MicroVM{vm("fc-1", agentapi.VMExited)},
+			})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			done <- err
+			t.Error("the report was applied before the boot timeout was counted")
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	h.reconcile()
+	require.NoError(t, <-done)
+	require.Equal(t, "terminated", h.runner("fc-1").Phase)
+	require.Equal(t, []string{"fc-1"}, brk.sets[breakerKey{"linux", a.id}].fails, "the image's fault: it ran")
+	require.Nil(t, brk.servers[a.id])
+}
+
+func TestAHoldIgnoresServersThatTakeNoRunners(t *testing.T) {
+	h := newSchedHarness(t, "spread")
+	h.s.breakers = newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.srv.now() })
+	h.scaleSet("linux", nil, "sha256:1")
+	a, _ := h.server("fsn1-01", roomy(), "sha256:1")
+	b, _ := h.server("fsn1-02", roomy(), "sha256:1")
+	h.server("fsn1-03", roomy(), "sha256:1")
+	for _, on := range []agent{a, b} {
+		for _, name := range []string{"x", "y", "z"} {
+			h.s.breakers.ended(db.Runner{Name: on.name + name, ScaleSet: "linux", ServerID: &on.id, ServerName: on.name}, endExited)
+		}
+		h.tx(func(q *db.Queries, _ int64) error {
+			_, err := q.SetServerCordoned(context.Background(), db.SetServerCordonedParams{Cordoned: 1, Name: on.name})
+			return err
+		})
+	}
+	h.pending("linux", "fc-1", 4096)
+	h.pass()
+	server, _ := h.placedOn("fc-1")
+	require.Equal(t, "fsn1-03", server, "the cordoned servers can't take a runner to close their breakers")
+}

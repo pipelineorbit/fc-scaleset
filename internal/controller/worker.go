@@ -115,9 +115,11 @@ type worker struct {
 	// failRecord, if set, fails recording job messages: for tests.
 	afterSnapshot func()
 	failRecord    func() error
-	// afterScaleCheck, if set, runs once scaling has seen a live session:
-	// for tests.
+	// afterScaleCheck, if set, runs once scaling has seen a live session,
+	// and afterStopUnbusy once a runner GitHub removed is ended, before
+	// its end is counted: for tests.
 	afterScaleCheck func()
+	afterStopUnbusy func()
 
 	// sessionMu is held for reading while a runner is published, and for
 	// writing while the session ends, so a runner is only published while
@@ -1141,25 +1143,43 @@ func (w *worker) remove(ctx, gh context.Context, removals []removal) error {
 			errs = append(errs, fmt.Errorf("failed to remove runner %s: %w", r.runner.Name, err))
 			continue
 		}
-		var n int64
-		if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
-			var err error
-			n, err = q.StopUnbusyRunner(ctx, db.StopUnbusyRunnerParams{EndReason: r.reason, Now: now, Revision: rev, Name: r.runner.Name})
-			return err
-		}); err != nil {
+		n, err := w.stopUnbusy(ctx, r)
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		if n > 0 {
 			w.logger.Info("removed a runner", "runner", r.runner.Name, "server", r.runner.ServerName, "reason", r.reason)
-			if w.breakers != nil {
-				w.breakers.ended(r.runner, r.reason)
-			}
 			w.jit.drop(r.runner.Name)
 			w.changed(r.runner.ServerID)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// stopUnbusy ends a runner GitHub removed, and counts its end for the
+// breakers, under its server's apply lock: a report applied in between
+// could terminate it and drop what the breakers know of it, such as its
+// microVM having run.
+func (w *worker) stopUnbusy(ctx context.Context, r removal) (int64, error) {
+	if w.lockServer != nil && r.runner.ServerID != nil {
+		defer w.lockServer(*r.runner.ServerID)()
+	}
+	var n int64
+	if err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
+		var err error
+		n, err = q.StopUnbusyRunner(ctx, db.StopUnbusyRunnerParams{EndReason: r.reason, Now: now, Revision: rev, Name: r.runner.Name})
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	if w.afterStopUnbusy != nil {
+		w.afterStopUnbusy()
+	}
+	if n > 0 && w.breakers != nil {
+		w.breakers.ended(r.runner, r.reason)
+	}
+	return n, nil
 }
 
 // lookUpDue looks up the unknown registrations that are due.
