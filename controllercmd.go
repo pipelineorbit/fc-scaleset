@@ -283,8 +283,11 @@ func ctlServer(ctx context.Context, c CtlConfig) error {
 	for {
 		runners, err := admin.ServerRunners(ctx, c.Target)
 		if err != nil {
-			if ctx.Err() != nil {
+			switch {
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
 				return fmt.Errorf("%s still had runners after %s", c.Target, c.Timeout)
+			case ctx.Err() != nil:
+				return ctx.Err()
 			}
 			return err
 		}

@@ -160,3 +160,27 @@ func TestDrainWaitsUntilTheServerIsEmpty(t *testing.T) {
 	c.Timeout = 50 * time.Millisecond
 	require.ErrorContains(t, ctlServer(context.Background(), c), "still had 1 runners after 50ms")
 }
+
+func TestAnInterruptedDrainWaitSaysSo(t *testing.T) {
+	dir, err := os.MkdirTemp("", "fcs")
+	require.NoError(t, err)
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "c.sock")
+	ln, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/servers/s/runners" {
+			// Interrupted while the runners are being listed.
+			cancel()
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	err = ctlServer(ctx, CtlConfig{AdminSocket: socket, Target: "s", Action: "drain", Wait: true, Timeout: time.Hour})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, err.Error(), "after 1h")
+}
