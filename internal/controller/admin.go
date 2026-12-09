@@ -223,15 +223,23 @@ func (c *AdminClient) do(ctx context.Context, method, path string, in, out any) 
 		return fmt.Errorf("failed to reach the controller (is it running, and are you root or its user?): %w", err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return err
-	}
 	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return fmt.Errorf("the controller answered %d: %s", resp.StatusCode, bytes.TrimSpace(raw))
 	}
-	return json.Unmarshal(raw, out)
+	// Only the controller and root can listen here, so the bound is only
+	// against a runaway answer: far above a large fleet's server list.
+	lr := &io.LimitedReader{R: resp.Body, N: maxAdminAnswer + 1}
+	if err := json.NewDecoder(lr).Decode(out); err != nil {
+		if lr.N <= 0 {
+			return fmt.Errorf("the controller's answer is over %d MiB", maxAdminAnswer>>20)
+		}
+		return fmt.Errorf("failed to read the controller's answer: %w", err)
+	}
+	return nil
 }
+
+const maxAdminAnswer = 256 << 20
 
 // CreateJoinToken makes a join token.
 func (c *AdminClient) CreateJoinToken(ctx context.Context, req JoinTokenRequest) (JoinTokenResponse, error) {

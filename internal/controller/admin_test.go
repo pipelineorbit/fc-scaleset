@@ -1,8 +1,12 @@
 package controller
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -146,5 +150,31 @@ func TestJoinTokenRequestsAreChecked(t *testing.T) {
 		if _, err := req.check(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestTheAdminClientReadsALargeFleet(t *testing.T) {
+	path := filepath.Join(shortDir(t), "c.sock")
+	ln, err := listenAdmin(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Over the 4 MiB the client used to stop at.
+	facts := json.RawMessage(`{"pad":"` + strings.Repeat("x", 4<<10) + `"}`)
+	want := make([]ServerInfo, 1500)
+	for i := range want {
+		want[i] = ServerInfo{Name: fmt.Sprintf("s%d", i), Facts: facts}
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(want)
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	got, err := NewAdminClient(path).Servers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) || got[len(got)-1].Name != "s1499" {
+		t.Fatalf("got %d servers", len(got))
 	}
 }
