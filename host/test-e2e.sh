@@ -54,17 +54,9 @@ writeKey() {
 
 up() {
   : "${E2E_ORG:?}" "${E2E_APP_CLIENT_ID:?}" "${E2E_APP_INSTALLATION_ID:?}" "${E2E_APP_PRIVATE_KEY:?}" "${SCALE_SET:?}" "${IMAGE:?}"
-  # shellcheck source=versions.env
+  "$here/install.sh" one-server --binary /usr/local/bin/fc-scaleset --no-start
+  # shellcheck source=../versions.env
   source "$here/../versions.env"
-
-  if ! command -v nft >/dev/null || ! command -v resize2fs >/dev/null; then
-    apt-get update -q
-    apt-get install -y -q --no-install-recommends nftables e2fsprogs iproute2
-  fi
-  id fc-scaleset >/dev/null 2>&1 ||
-    useradd --system --home-dir /var/lib/fc-scaleset-controller --shell /usr/sbin/nologin fc-scaleset
-  id fcs-image >/dev/null 2>&1 ||
-    useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin fcs-image
   writeKey
 
   install -d -m 0755 /etc/fc-scaleset
@@ -90,21 +82,12 @@ scaleSets:
     diskGiB: 20
     image: $IMAGE
 EOF
-  install -m 0644 "$here/fc-scaleset-controller.service" "$here/fc-scaleset-agent.service" /etc/systemd/system/
-  systemctl daemon-reload
-  systemctl start fc-scaleset-controller
-  waitFor 60 "the controller" fc-scaleset ctl servers
-
-  (
-    umask 077
-    fc-scaleset ctl join-token create --labels ci=true >/etc/fc-scaleset/join-token
-  )
   cat >/etc/fc-scaleset/agent.yaml <<EOF
 controller: https://127.0.0.1:8443
 name: ci
 stateDir: $state
 EOF
-  systemctl start fc-scaleset-agent
+  "$here/install.sh" one-server --binary /usr/local/bin/fc-scaleset
   waitFor 60 "the agent to join" serverListed
   fc-scaleset ctl servers
 }
@@ -209,13 +192,15 @@ down() {
   local jails
   jails=$(find "$state/jail" -mindepth 2 -maxdepth 2 -printf '%f ' 2>/dev/null || true)
   [[ -z $jails ]] || problems+=("jails are left: $jails")
+  # This disposable CI controller has one scale set. Let its stored identity
+  # clean registrations before deleting the scale set through the admin API.
+  if systemctl is-active --quiet fc-scaleset-controller; then
+    sed -i '/^scaleSets:/,$d' /etc/fc-scaleset/controller.yaml
+    echo 'scaleSets: []' >>/etc/fc-scaleset/controller.yaml
+    systemctl reload fc-scaleset-controller
+    waitFor 180 "scale set cleanup" fc-scaleset ctl scaleset delete "$SCALE_SET"
+  fi
   systemctl stop fc-scaleset-controller || problems+=("the controller didn't stop cleanly")
-
-  # The scale set is this run's alone.
-  [[ -f $key ]] || writeKey
-  fc-scaleset delete --url "https://github.com/$E2E_ORG" --name "$SCALE_SET" \
-    --app-client-id "$E2E_APP_CLIENT_ID" --app-installation-id "$E2E_APP_INSTALLATION_ID" \
-    --app-private-key-file "$key" || problems+=("failed to delete scale set $SCALE_SET")
   rm -rf "$secrets"
 
   if ((${#problems[@]} > 0)); then

@@ -1,0 +1,7 @@
+controller: "https://127.0.0.1:8443"
+stateDir: /var/lib/fc-scaleset
+joinTokenFile: /etc/fc-scaleset/join-token
+# name defaults to the lowercased hostname. One agent serves the whole server.
+# network:
+#   dns: [1.1.1.1, 8.8.8.8]
+#   allow: []  # Only private services jobs need; restrict entries to their ports.

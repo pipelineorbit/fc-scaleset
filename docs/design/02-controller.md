@@ -104,7 +104,7 @@ scaleSets:
     serverLabels: {pool: large}   # only servers with this label (set by their join token)
 ```
 
-The scale set fields are today's flags (see
+The scale set fields replace the legacy flags (see
 [Migration](11-migration-and-plan.md#migrating-from-the-single-service)), plus
 `github` and `serverLabels`. Durations accept `s`, `m`, `h` and `d`. A scale
 set's `url` is an organization, a repository or `enterprises/<name>`, as
@@ -117,8 +117,8 @@ contract ([GHE.com and GHES](10-github-enterprise.md),
 
 Rules:
 
-- Unknown keys are errors, so a misspelled key fails at start, as a misspelled
-  flag does today. The whole file is validated before anything starts:
+- Unknown keys are errors, so a misspelled key fails at start.
+  The whole file is validated before anything starts:
   credentials files readable, URLs, sizes, names unique, no two entries for the
   same scale set on GitHub, `minRunners <= maxRunners`, and a
   `firecracker.version` this build knows the SHA-256 of
@@ -147,7 +147,7 @@ What a reload changes:
 | Scale set removed | Its worker drains it: it stops listening, cancels pending runners, removes idle ones (through GitHub first, as always) and lets busy ones finish. Its row stays until it's drained, which means no runner with a microVM or a known registration is left, and its name can't be reused until then. The scale set stays on GitHub until `ctl scaleset delete`. |
 | `minRunners`, `maxRunners`, `idleTimeout`, `maxRunnerLifetime` | At once. `maxRunners` also goes to the listener (`SetMaxRunners`). A shorter lifetime brings existing runners' stop times forward, measured from registration. Stop times never move later; a longer or zero limit only changes new runners. |
 | `image`, `vcpus`, `memoryMiB`, `diskGiB`, `bootArgs`, `serverLabels` | For new runners. Running ones finish as they are. Pending ones of another shape are cancelled (`reconfigured`) and made again, since none has started, and no server may prepare the image at their old disk size. |
-| `labels` | GitHub keeps the labels a scale set was created with. As today, a warning lists both sets; delete and recreate the scale set to change them. |
+| `labels` | GitHub keeps the labels a scale set was created with. A warning lists both sets; delete and recreate the scale set to change them. |
 | `url`, `github`, `runnerGroup`, `scaleSetName` | Rejected while the scale set has runners, because cleaning them up needs the old identity. Remove it, wait for it to drain (`ctl scalesets` shows when), then add it back, or add the new one under another name. |
 | A `github` entry removed | Rejected while a configured scale set uses it, or a removed one still has runners to drain. Keep the entry until those runners are gone, or use `ctl scaleset forget` before removing it when the credentials no longer work anyway. Retained identities, even drained ones, keep an entry bound to one GitHub host; use a different entry for a different host until those rows are deleted or forgotten. |
 | A `github` entry's credentials or `caFile`, or their files' contents | The workers that use it restart. Runners booted from then on get the new certificates. |
@@ -155,7 +155,7 @@ What a reload changes:
 | `firecracker.version` | Agents install it and use it for new microVMs. |
 | `agents.listen`, `agents.url`, `web.listen`, adding or removing `web`, `stateDir` | Need a restart; the reload says so. |
 
-The [controller preview](/guide/controller#configuration) implements reload
+The [controller guide](/guide/controller#configuration) describes reload
 for workers, scheduling, images, GitHub credentials and the web settings
 listed above.
 Operator TLS files take effect only after a successful whole-file reload,
@@ -171,7 +171,7 @@ separately and survive both updates and worker replacement.
 
 ## Scale set workers
 
-A worker starts the way `run` does today: it creates the GitHub client
+A worker creates the GitHub client
 (trusting its entry's `caFile`, if any, as well as the system's CAs),
 resolves the runner group, finds or creates the scale set (turning off runner
 self-updates), opens a message session and runs the listener. It reports each
@@ -182,7 +182,7 @@ in its row, with the credentials of the `github` entry it names.
 **The listener's `Scale`** stays quick: it acquires the jobs it's offered and
 records the messages, so a message is acknowledged as soon as it's recorded:
 
-1. Acquire every `JobAvailable`, as today.
+1. Acquire every `JobAvailable`.
 2. In one transaction: record the job messages in `jobs`. Move the runner of
    each `JobStarted` from `starting` or `idle` to `busy`. Move the runner of
    each `JobCompleted` from `starting`, `idle` or `busy` to `stopping`, mark
@@ -207,9 +207,9 @@ the rest:
    otherwise against the scale set on that server.
 2. Settle ends: a runner whose microVM exited before any job message arrived
    for it counts as a failure of the scale set on that server as soon as the
-   exit is reported, so a broken image backs off after three, as today. A
-   `JobStarted` or `JobCompleted` for it within 10 minutes, the time today's
-   scaler allows, makes it `completed` and takes the failure back: the exit
+   exit is reported, so a broken image backs off after three. A
+   `JobStarted` or `JobCompleted` for it within 10 minutes
+   makes it `completed` and takes the failure back: the exit
    counts as a success instead, and a breaker that failure opened closes,
    unless a failure since has kept it open. A short job's messages can come
    after its guest rebooted, and every message comes late while the listener
@@ -217,7 +217,7 @@ the rest:
    count. Settling only changes its end reason and the breakers: the runner
    moves on to `terminated` meanwhile, and holds no room.
 3. Scale: the desired count is `min(maxRunners, minRunners + assigned jobs)`,
-   as today, and active runners are those `pending` to `busy`. Below it, add
+   and active runners are those `pending` to `busy`. Below it, add
    `pending` runners, but only while the listener holds a session and has
    statistics from it: when it's down the counts are stale, and the session
    is also what keeps a second controller, pointed at the same scale set by
@@ -240,8 +240,7 @@ the rest:
    That's runners picked for scale-down, on a draining or lost server, of a
    removed scale set, or kept past their stop time by their agent. The worker
    removes the registration, and only once GitHub has removed it (or says
-   it's gone already) moves the runner to `stopping`, as today's scale-down
-   does. GitHub refuses to remove a runner
+   it's gone already) moves the runner to `stopping`. GitHub refuses to remove a runner
    that was just given a job: that runner stays, becomes `busy` when
    `JobStarted` arrives, and finishes its job.
 6. Clean up, on GitHub: for runners that are `stopping` with their microVM
@@ -352,7 +351,7 @@ Rules:
 ### Failures and breakers
 
 Failures are counted where they belong, instead of stopping the whole process
-after three in a row as today:
+after three in a row:
 
 | Failure | Probably the fault of | Counted against |
 |---|---|---|
@@ -536,8 +535,8 @@ Operators:
 
 The controller resolves each scale set's `image` tag to a digest when it
 starts, on reload, and every hour; an image given by digest
-(`...@sha256:...`) is never re-resolved. It reads registry credentials the
-way the service does today (`DOCKER_CONFIG`, else `~/.docker/config.json`).
+(`...@sha256:...`) is never re-resolved. It reads registry credentials from
+`DOCKER_CONFIG`, else `~/.docker/config.json`.
 Servers need them too for a private image, since they pull it.
 
 Before it uses a new digest, the controller reads its manifest and checks
@@ -597,18 +596,24 @@ fails to start instead of taking it over.
 `fc-scaleset controller` subcommands manage the process itself: run it,
 `hash-password`, `migrate status`, and `backup <file>` and
 `restore <file>` ([Storage](05-storage.md#backups-restores-and-losing-the-database)).
+Maintenance commands take `--state-dir`, not `--config`, and default to
+`/var/lib/fc-scaleset-controller`.
 
 ## Installing and upgrading
 
-`host/install.sh controller` sets up the controller on a machine of its own:
+`host/install.sh controller --binary ./bin/fc-scaleset --controller
+https://ctl.example.com:8443` sets up a standalone controller. A fresh install
+requires the advertised URL; the default listen address is `:8443`:
 
 1. Create the controller's system user, its state directory and
    `/etc/fc-scaleset`.
 2. Install the binary, a `controller.yaml` to fill in, and
    `fc-scaleset-controller.service` with the hardening in
    [Security](08-security.md#what-each-part-could-give-away).
-3. Install a timer that runs `controller backup` every day into
-   `<stateDir>/backups`, keeping the last 7. Copy them off the machine too:
+3. Install `fc-scaleset-backup.service` and `.timer`, which run
+   `controller backup --state-dir /var/lib/fc-scaleset-controller` every day.
+   The helper keeps seven `daily-*.db` copies in that directory's `backups`,
+   without pruning migration or manual history. Copy them off the machine too:
    after a lost disk they're the only way back, and they hold the CA key
    ([Storage](05-storage.md#backups-restores-and-losing-the-database)).
 
@@ -616,10 +621,24 @@ fails to start instead of taking it over.
 machine ([Agent](03-agent.md#installing-an-agent)), joined to
 `https://127.0.0.1:8443` with a token it makes over the admin socket. One
 server takes one command, and there's no token to copy.
+It refuses partial installs with only one role's configuration present.
+Add a missing role explicitly instead; reruns with both configurations
+preserve them and do not move an agent to a different controller.
 
-To upgrade, install the new controller first. It backs up its database before
-it migrates ([Storage](05-storage.md#migrations)). Then upgrade the agents a
-few servers at a time, draining each first
+The installer uses a local binary only, defaulting to `../fc-scaleset`
+relative to itself for release archives. `--no-start` stages the files.
+Reruns preserve configuration, credentials and state, install the binary and
+units, and enable/start inactive services only. Active services are never
+automatically restarted. Symlink destinations and an active or enabled
+legacy service are refused.
+
+For custom controller state, override the backup helper's `--state-dir` in
+a systemd drop-in; changing the controller YAML does not retarget the timer.
+See the [host guide](../../host/README.md#backups-and-restore).
+
+To upgrade, install and explicitly restart the new controller first. It
+backs up its database before it migrates ([Storage](05-storage.md#migrations)).
+Then upgrade and explicitly restart the agents one at a time, draining each first
 ([Agent](03-agent.md#restarts-and-shutdown)), and raise `firecracker.version`
 once every agent knows that release.
 
@@ -634,9 +653,9 @@ once every agent knows that release.
 | Scale set reconcile | every 15 s, and on wake-ups |
 | Scheduler | every 5 s, and on wake-ups |
 | Boot timeout (`starting`, until the runner listens) | 5 min |
-| Settling whether an exit was early | 10 min after it, as today; it counts toward breakers at once |
-| Time to exit after a job completes | 30 s, as today |
-| Ctrl+Alt+Del before a kill | 10 s, as today |
+| Settling whether an exit was early | 10 min after it; it counts toward breakers at once |
+| Time to exit after a job completes | 30 s |
+| Ctrl+Alt+Del before a kill | 10 s |
 | A runner still running past its stop time | ended 5 min later, against its server |
 | Breakers | 3 failures in a row; 30 s doubling to 10 min; 10 min of probation after closing |
 | After a refusal | the server waits for its next report; 3 in a row open its breaker |

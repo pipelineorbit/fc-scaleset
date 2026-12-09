@@ -1,8 +1,7 @@
 # Security
 
-The split keeps GitHub credentials on the controller alone. Servers get only
-what they need to run their own microVMs, and the guests' isolation is
-today's, with the changes to the network rules in
+The controller keeps GitHub credentials off agent servers. Servers get only
+what they need to run their own microVMs. The guest isolation rules are in
 [Agent](03-agent.md#network-rules). This page lists where each secret
 lives, what each trust boundary protects, and what an attacker gets from
 each part.
@@ -39,7 +38,7 @@ backups like the controller's other secrets, since they hold its CA key.
 
 | Boundary | Protected by |
 |---|---|
-| Controller and GitHub | HTTPS; the scale set's GitHub App (recommended) or token, with the permissions in [host/README.md](../../host/README.md#the-env-file) |
+| Controller and GitHub | HTTPS; the scale set's GitHub App (recommended) or token, with [suitable permissions](https://docs.github.com/en/actions/tutorials/use-actions-runner-controller/authenticate-to-the-api) |
 | Agents and the controller | TLS 1.3, verified against the controller's CA carried in the join token, before anything is sent, or a certificate you provide; a per-server bearer token; numbered runs, so a stale process can't act |
 | Each agent and other servers' work | The token identifies one server, and every read and change is limited to that server's runners |
 | A microVM and its host | Firecracker, jailer's chroot and seccomp filters, a UID per microVM, and nftables rules: guests can't reach the host, each other, private ranges other than the addresses the server allows, the controller, or port 25, and can only send from their own address |
@@ -52,7 +51,7 @@ backups like the controller's other secrets, since they hold its CA key.
 **A job**, in its microVM, has root there. It can read its runner's JIT
 config: `fc-runner` blocks the metadata address before it starts the runner,
 and the agent clears the metadata once the runner is listening, but the
-config stays in the runner's environment (`/proc/<pid>/environ`), as today.
+config stays in the runner's environment (`/proc/<pid>/environ`).
 It only identifies that one ephemeral runner, which is already running this
 job. A job can't reach
 the agent (the host is blocked), other microVMs, or the controller, and it
@@ -167,12 +166,16 @@ organizations with different trust:
 - Tokens are compared by hash lookups, and the metrics token in constant
   time.
 - Logs never contain credentials, tokens, JIT configs or passwords. They
-  contain repository and workflow names, as today.
+  contain repository and workflow names.
 - Releases are built from the committed lockfiles (`go.sum`, and
   `package-lock.json` with `npm ci`) and a pinned sqlc, with `govulncheck` in
   CI. Renovate proposes updates.
+- The installer uses a local binary only. It doesn't download release
+  archives or trust checksums downloaded beside them. Build from a
+  reviewed checkout when source is your trust anchor. Agents verify
+  Firecracker against hashes built into the binary from `versions.env`.
 - The web listener is off unless configured, on loopback by default, and
   needs TLS anywhere else.
-- As today, don't use these runners for public repositories: a pull request
+- Don't use these runners for public repositories: a pull request
   from a fork could run code on your servers' network. Keep the scale sets in
   runner groups limited to the repositories that need them.

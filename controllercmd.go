@@ -97,6 +97,7 @@ func newControllerCommand(a actions) *cobra.Command {
 		SilenceErrors: true,
 		RunE:          hashControllerPassword,
 	})
+	addStorageCommands(cmd)
 	return cmd
 }
 

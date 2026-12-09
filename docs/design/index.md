@@ -1,10 +1,12 @@
 # The design: one controller, many servers
 
-> Status: **proposed**. None of this is implemented yet. The code still runs
-> one scale set per process on one server, as the [README](../../README.md)
-> describes.
+These documents describe the controller and agent architecture implemented
+in this repository. For installation and routine operations, start with the
+[README](../../README.md) and [host guide](../../host/README.md). Explicit
+later work and [open questions](./11-migration-and-plan.md#open-questions)
+remain outside the implemented release.
 
-fc-scaleset becomes two programs in one binary. A **controller** runs every
+fc-scaleset ships two services in one binary. A **controller** runs every
 scale set, each in its own goroutine, and decides which server boots each
 runner. An **agent** on every server sets the host up, pulls the guest images
 and runs the microVMs. Agents connect out to the controller and watch it for

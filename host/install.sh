@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Install from a trusted checkout or unpacked release; never downloads a binary.
+set -Eeuo pipefail
+shopt -s inherit_errexit
+
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=../versions.env
+source "$here/../versions.env"
+binary=$here/../fc-scaleset
+role=${1:-}
+controller="" token="" ca="" start=1
+die() { echo "install.sh: $*" >&2; exit 1; }
+usage() {
+  echo "usage: host/install.sh controller|agent|one-server [--binary FILE] [--controller HTTPS_URL] [--join-token-file FILE] [--ca-file FILE] [--no-start]"
+  echo "Existing configuration and state are preserved. Active services are never restarted."
+}
+case "$role" in
+  -h|--help) usage; exit 0 ;;
+  controller|agent|one-server) shift ;;
+  *) usage >&2; exit 2 ;;
+esac
+while (($#)); do
+  case "$1" in
+    --binary|--controller|--join-token-file|--ca-file)
+      (($# >= 2)) && [[ -n $2 && $2 != --* ]] || die "$1 needs a value"
+      case "$1" in
+        --binary) binary=$2 ;;
+        --controller) controller=$2 ;;
+        --join-token-file) token=$2 ;;
+        --ca-file) ca=$2 ;;
+      esac
+      shift 2 ;;
+    --no-start) start=0; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown option (see --help)" ;;
+  esac
+done
+[[ $role == agent || ( -z $token && -z $ca ) ]] || die "join-token-file and ca-file are only for agent"
+[[ $role != one-server || -z $controller ]] || die "one-server uses https://127.0.0.1:8443"
+origin='^https://([a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?|\[[0-9a-fA-F:]+\])(:[0-9]{1,5})?/?$'
+[[ -z $controller || $controller =~ $origin ]] ||
+  die "controller must be an HTTPS origin without credentials, a path, query or fragment"
+if [[ $controller =~ :([0-9]+)/?$ ]]; then
+  port=${BASH_REMATCH[1]}
+  ((10#$port > 0 && 10#$port <= 65535)) || die "controller port must be between 1 and 65535"
+fi
+((EUID == 0)) || die "run as root"
+[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die "this installer supports x86_64 Linux"
+[[ -d /run/systemd/system ]] || die "systemd must be running"
+[[ -f $binary && -x $binary && ! -L $binary ]] || die "build or unpack the binary first, then pass --binary FILE"
+"$binary" --version
+
+# Fail before changing packages, files or services.
+if systemctl is-active --quiet fc-scaleset.service || systemctl is-enabled --quiet fc-scaleset.service; then
+  die "stop and disable the old fc-scaleset.service before installing; see host/README.md"
+fi
+for path in /etc/fc-scaleset /usr/local/bin /usr/local/libexec /usr/local/libexec/fc-scaleset \
+  /etc/systemd/system /var/lib/fc-scaleset-controller /var/lib/fc-scaleset \
+  /usr/local/bin/fc-scaleset /etc/fc-scaleset/controller.yaml /etc/fc-scaleset/agent.yaml \
+  /etc/fc-scaleset/join-token /etc/fc-scaleset/controller-ca.pem \
+  /usr/local/libexec/fc-scaleset/backup \
+  /etc/systemd/system/fc-scaleset-controller.service /etc/systemd/system/fc-scaleset-agent.service \
+  /etc/systemd/system/fc-scaleset-backup.service /etc/systemd/system/fc-scaleset-backup.timer; do
+  [[ ! -L $path ]] || die "refusing a symlink at $path"
+done
+if [[ $role == one-server && -e /etc/fc-scaleset/controller.yaml && ! -e /etc/fc-scaleset/agent.yaml ]]; then
+  die "an existing standalone controller needs an explicit agent install with its URL and a join token"
+fi
+if [[ $role == one-server && -e /etc/fc-scaleset/agent.yaml && ! -e /etc/fc-scaleset/controller.yaml ]]; then
+  die "an existing agent cannot be moved to a new controller by the installer"
+fi
+if [[ $role != agent ]]; then
+  if [[ ! -e /etc/fc-scaleset/controller.yaml ]]; then
+    if [[ $role == one-server ]]; then
+      controller=https://127.0.0.1:8443
+    else
+      [[ -n $controller ]] || die "a new controller needs --controller https://HOST:8443"
+    fi
+  elif [[ -n $controller ]]; then
+    die "controller.yaml already exists; edit its URL there instead of passing --controller"
+  fi
+fi
+if [[ $role != controller ]]; then
+  [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || die "/dev/kvm is missing or inaccessible; enable virtualization"
+  [[ -f /sys/fs/cgroup/cgroup.controllers ]] || die "cgroup v2 is required"
+  if [[ -e /etc/fc-scaleset/agent.yaml ]]; then
+    [[ -z $controller && -z $token && -z $ca ]] ||
+      die "agent.yaml already exists; edit it there instead of passing connection options"
+  elif [[ $role == agent ]]; then
+    [[ -n $controller && -n $token ]] || die "a new agent needs --controller and --join-token-file"
+    [[ -f $token && -s $token && ! -L $token ]] || die "join-token-file must be a nonempty regular file"
+    [[ $(stat -c %a "$token") == 600 && $(stat -c %u "$token") == 0 ]] ||
+      die "join-token-file must be root-owned with mode 0600"
+    [[ -z $ca || ( -f $ca && ! -L $ca ) ]] || die "ca-file must be a regular file"
+    [[ ! -e /etc/fc-scaleset/join-token && ! -e /etc/fc-scaleset/controller-ca.pem ]] ||
+      die "join-token or controller-ca.pem already exists; finish or clean up that installation first"
+  fi
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+packages=(ca-certificates)
+[[ $role == controller ]] || packages+=(curl nftables e2fsprogs iproute2)
+apt-get install -y -q --no-install-recommends "${packages[@]}"
+install -d -m 0755 /etc/fc-scaleset /usr/local/bin /usr/local/libexec/fc-scaleset
+
+if [[ $role != agent ]]; then
+  id fc-scaleset >/dev/null 2>&1 ||
+    useradd --system --home-dir /var/lib/fc-scaleset-controller --shell /usr/sbin/nologin fc-scaleset
+  [[ $(id -u fc-scaleset) != 0 ]] || die "the controller user must not be root"
+  # Never recursively chown existing state or backups.
+  if [[ ! -e /var/lib/fc-scaleset-controller ]]; then
+    install -d -m 0700 -o fc-scaleset -g fc-scaleset /var/lib/fc-scaleset-controller
+  fi
+  if [[ ! -e /etc/fc-scaleset/controller.yaml ]]; then
+    listen=:8443
+    [[ $role != one-server ]] || listen=127.0.0.1:8443
+    (
+      umask 022
+      sed -e "s|^  listen:.*|  listen: \"$listen\"|" \
+        -e "s|^  url:.*|  url: \"$controller\"|" \
+        -e "s|^  version:.*|  version: $FIRECRACKER_VERSION|" \
+        "$here/controller.yaml.example" >/etc/fc-scaleset/controller.yaml
+    )
+  fi
+  install -m 0644 "$here/fc-scaleset-controller.service" "$here/fc-scaleset-backup.service" \
+    "$here/fc-scaleset-backup.timer" /etc/systemd/system/
+  install -m 0755 "$here/backup" /usr/local/libexec/fc-scaleset/backup
+fi
+if [[ $role != controller ]]; then
+  id fcs-image >/dev/null 2>&1 ||
+    useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin fcs-image
+  [[ $(id -u fcs-image) != 0 ]] || die "the image preparation user must not be root"
+  install -d -m 0755 /var/lib/fc-scaleset
+  if [[ ! -e /etc/fc-scaleset/agent.yaml ]]; then
+    [[ $role != one-server ]] || controller=https://127.0.0.1:8443
+    (
+      umask 022
+      sed "s|^controller:.*|controller: \"$controller\"|" \
+        "$here/agent.yaml.example" >/etc/fc-scaleset/agent.yaml
+      if [[ -n $ca ]]; then
+        echo "caFile: /etc/fc-scaleset/controller-ca.pem" >>/etc/fc-scaleset/agent.yaml
+      fi
+    )
+    [[ -z $token ]] || install -m 0600 "$token" /etc/fc-scaleset/join-token
+    [[ -z $ca ]] || install -m 0644 "$ca" /etc/fc-scaleset/controller-ca.pem
+  fi
+  install -m 0644 "$here/fc-scaleset-agent.service" /etc/systemd/system/
+fi
+
+# Rename rather than writing through a running executable.
+tmp=$(mktemp /usr/local/bin/.fc-scaleset.XXXXXXXX)
+trap 'rm -f "$tmp"' EXIT
+install -m 0755 "$binary" "$tmp"
+mv -fT "$tmp" /usr/local/bin/fc-scaleset
+systemctl daemon-reload
+if ((start)); then
+  if [[ $role != agent ]]; then
+    systemctl enable --now fc-scaleset-controller.service
+    systemctl enable --now fc-scaleset-backup.timer
+  fi
+  if [[ $role == one-server && ! -e /var/lib/fc-scaleset/agent/identity.json && ! -e /etc/fc-scaleset/join-token ]]; then
+    end=$((SECONDS + 60))
+    until /usr/local/bin/fc-scaleset ctl servers >/dev/null 2>&1; do
+      ((SECONDS < end)) || die "controller admin socket not ready after 60s; inspect journalctl -u fc-scaleset-controller"
+      sleep 1
+    done
+    # A join token is allowed on disk until the agent deletes it after joining.
+    tmp=$(mktemp /etc/fc-scaleset/.join-token.XXXXXXXX)
+    chmod 0600 "$tmp"
+    /usr/local/bin/fc-scaleset ctl join-token create --ttl 10m --uses 1 >"$tmp"
+    mv -T "$tmp" /etc/fc-scaleset/join-token
+  fi
+  [[ $role == controller ]] || systemctl enable --now fc-scaleset-agent.service
+fi
+echo "Installed $role. Existing configurations are preserved; active services were not restarted."
+echo "Check: fc-scaleset ctl status (on the controller), and journalctl -u fc-scaleset-agent (on each agent)."

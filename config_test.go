@@ -10,63 +10,50 @@ import (
 	"testing"
 	"time"
 
-	"github.com/actions/scaleset"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/pipelineorbit/fc-scaleset/internal/agent"
+	"github.com/pipelineorbit/fc-scaleset/internal/controller"
 )
 
-func validConfig() Config {
-	return Config{
-		ScaleSetConfig: ScaleSetConfig{
-			RegistrationURL: "https://github.com/acme",
-			ScaleSetName:    "firecracker",
-			Token:           "token",
-		},
-		VMConfig: VMConfig{
-			Image:          defaultImage,
-			StateDir:       defaultStateDir,
-			FirecrackerBin: defaultFirecrackerBin,
-			JailerBin:      defaultJailerBin,
-			VCPUs:          2,
-			MemoryMiB:      8192,
-			DiskGiB:        40,
-			Subnet:         defaultSubnet,
-			TapPrefix:      defaultTapPrefix,
-			UIDBase:        defaultUIDBase,
-			DNS:            defaultDNS,
-		},
-		MaxRunners: 2,
+func validVMConfig() VMConfig {
+	return VMConfig{
+		Image:          defaultImage,
+		StateDir:       defaultStateDir,
+		FirecrackerBin: defaultFirecrackerBin,
+		JailerBin:      defaultJailerBin,
+		VCPUs:          2,
+		MemoryMiB:      8192,
+		DiskGiB:        40,
+		Subnet:         defaultSubnet,
+		TapPrefix:      defaultTapPrefix,
+		UIDBase:        defaultUIDBase,
+		DNS:            defaultDNS,
 	}
 }
 
 func TestConfigValidate(t *testing.T) {
 	tests := []struct {
 		name   string
-		modify func(*Config)
+		modify func(*VMConfig)
 		err    string
 	}{
-		{name: "valid", modify: func(*Config) {}},
-		{name: "relative URL", modify: func(c *Config) { c.RegistrationURL = "github.com/acme" }, err: "registration URL"},
-		{name: "no credentials", modify: func(c *Config) { c.Token = "" }, err: "GitHub App credentials"},
-		{name: "odd vCPUs", modify: func(c *Config) { c.VCPUs = 3 }, err: "vcpus"},
-		{name: "one vCPU", modify: func(c *Config) { c.VCPUs = 1 }},
-		{name: "little memory", modify: func(c *Config) { c.MemoryMiB = 256 }, err: "memory-mib"},
-		{name: "small disk", modify: func(c *Config) { c.DiskGiB = 2 }, err: "disk-gib"},
-		{name: "relative state dir", modify: func(c *Config) { c.StateDir = "state" }, err: "absolute"},
-		{name: "relative jailer", modify: func(c *Config) { c.JailerBin = "jailer" }, err: "jailer binary"},
-		{name: "IPv6 subnet", modify: func(c *Config) { c.Subnet = "fd00::/64" }, err: "IPv4 prefix"},
-		{name: "subnet too small", modify: func(c *Config) { c.Subnet = "172.16.0.0/29"; c.MaxRunners = 3 }, err: "room for 2"},
-		{name: "bad tap prefix", modify: func(c *Config) { c.TapPrefix = "Tap_" }, err: "tap prefix"},
-		{name: "three DNS servers", modify: func(c *Config) { c.DNS = []string{"1.1.1.1", "8.8.8.8", "9.9.9.9"} }, err: "DNS"},
-		{name: "bad DNS server", modify: func(c *Config) { c.DNS = []string{"dns.example"} }, err: "not an IPv4 address"},
-		{name: "min above max", modify: func(c *Config) { c.MinRunners = 3 }, err: "less than min-runners"},
-		{name: "empty label", modify: func(c *Config) { c.Labels = []string{"a", " "} }, err: "label at index 1"},
-		{name: "negative lifetime", modify: func(c *Config) { c.MaxRunnerLifetime = -time.Second }, err: "max-runner-lifetime"},
-		{name: "bad log format", modify: func(c *Config) { c.LogFormat = "yaml" }, err: "log format"},
+		{name: "valid", modify: func(*VMConfig) {}},
+		{name: "odd vCPUs", modify: func(c *VMConfig) { c.VCPUs = 3 }, err: "vcpus"},
+		{name: "one vCPU", modify: func(c *VMConfig) { c.VCPUs = 1 }},
+		{name: "little memory", modify: func(c *VMConfig) { c.MemoryMiB = 256 }, err: "memory-mib"},
+		{name: "small disk", modify: func(c *VMConfig) { c.DiskGiB = 2 }, err: "disk-gib"},
+		{name: "relative state dir", modify: func(c *VMConfig) { c.StateDir = "state" }, err: "absolute"},
+		{name: "relative jailer", modify: func(c *VMConfig) { c.JailerBin = "jailer" }, err: "jailer binary"},
+		{name: "IPv6 subnet", modify: func(c *VMConfig) { c.Subnet = "fd00::/64" }, err: "IPv4 prefix"},
+		{name: "bad tap prefix", modify: func(c *VMConfig) { c.TapPrefix = "Tap_" }, err: "tap prefix"},
+		{name: "three DNS servers", modify: func(c *VMConfig) { c.DNS = []string{"1.1.1.1", "8.8.8.8", "9.9.9.9"} }, err: "DNS"},
+		{name: "bad DNS server", modify: func(c *VMConfig) { c.DNS = []string{"dns.example"} }, err: "not an IPv4 address"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := validConfig()
+			c := validVMConfig()
 			tt.modify(&c)
 			err := c.Validate()
 			if tt.err == "" {
@@ -78,104 +65,31 @@ func TestConfigValidate(t *testing.T) {
 	}
 }
 
-func TestPrivateKeyFile(t *testing.T) {
-	path := t.TempDir() + "/app.pem"
-	require.NoError(t, os.WriteFile(path, []byte("-----BEGIN RSA PRIVATE KEY-----\n"), 0o600))
-	c := validConfig()
-	c.Token = ""
-	c.GitHubApp.ClientID = "Iv23abc"
-	c.GitHubApp.InstallationID = 42
-	c.PrivateKeyFile = path
-	require.NoError(t, c.Validate())
-	assert.Equal(t, "-----BEGIN RSA PRIVATE KEY-----\n", c.GitHubApp.PrivateKey)
-
-	c = validConfig()
-	c.GitHubApp.PrivateKey = "inline"
-	c.PrivateKeyFile = path
-	assert.ErrorContains(t, c.Validate(), "not both")
-
-	c = validConfig()
-	c.PrivateKeyFile = path + ".missing"
-	assert.ErrorContains(t, c.Validate(), "private key")
-}
-
-func TestBuildLabels(t *testing.T) {
-	c := validConfig()
-	assert.Equal(t, "firecracker", c.BuildLabels()[0].Name)
-	c.Labels = []string{" linux ", "fc"}
-	labels := c.BuildLabels()
-	assert.Equal(t, []string{"linux", "fc"}, []string{labels[0].Name, labels[1].Name})
-}
-
-func TestLabelsDiffer(t *testing.T) {
-	labels := func(names ...string) []scaleset.Label {
-		out := make([]scaleset.Label, len(names))
-		for i, n := range names {
-			out[i] = scaleset.Label{Name: n, Type: "system"}
-		}
-		return out
+func TestSingleServiceCommandsAreRemoved(t *testing.T) {
+	for _, args := range [][]string{{"--url", "https://github.com/acme"}, {"run"}, {"delete"}} {
+		cmd := newCommand(defaultActions())
+		cmd.SetArgs(args)
+		require.Error(t, cmd.Execute())
 	}
-	assert.False(t, labelsDiffer(labels("linux", "fc"), []scaleset.Label{{Name: "fc"}, {Name: "linux"}}), "same labels in another order")
-	assert.True(t, labelsDiffer(labels("linux", "fc"), []scaleset.Label{{Name: "fc"}}))
-	assert.True(t, labelsDiffer(labels("fc"), []scaleset.Label{{Name: "fc"}, {Name: "x64"}}))
-}
-
-func TestRootCommandFlags(t *testing.T) {
-	t.Setenv("GITHUB_TOKEN", "from-env")
-	var got Config
-	a := defaultActions()
-	a.run = func(_ context.Context, c Config) error {
-		got = c
-		return nil
-	}
-	cmd := newCommand(a)
-	cmd.SetArgs([]string{
-		"--url", "https://github.com/acme", "--name", "fc",
-		"--max-runners", "4", "--min-runners", "1",
-		"--image", "/srv/images/ubuntu-26.04",
-		"--vcpus", "4", "--memory-mib", "16384", "--disk-gib", "80",
-		"--dns", "185.12.64.1,185.12.64.2",
-		"--idle-timeout", "0",
-	})
+	cmd := newCommand(defaultActions())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs(nil)
 	require.NoError(t, cmd.Execute())
-
-	assert.Equal(t, "from-env", got.Token)
-	assert.Equal(t, 4, got.MaxRunners)
-	assert.Equal(t, 1, got.MinRunners)
-	assert.Equal(t, "/srv/images/ubuntu-26.04", got.Image)
-	assert.Equal(t, 4, got.VCPUs)
-	assert.Equal(t, 16384, got.MemoryMiB)
-	assert.Equal(t, int64(80)<<30, got.DiskBytes())
-	assert.Equal(t, []string{"185.12.64.1", "185.12.64.2"}, got.DNS)
-	assert.Equal(t, time.Duration(0), got.IdleTimeout)
-	assert.Equal(t, 6*time.Hour, got.MaxRunnerLifetime)
-	assert.Equal(t, defaultStateDir, got.StateDir)
+	assert.Contains(t, out.String(), "controller")
+	assert.NotContains(t, out.String(), "--token")
 }
 
-func TestTokenFlagWinsOverEnvironment(t *testing.T) {
-	t.Setenv("GITHUB_TOKEN", "from-env")
-	var got DeleteConfig
-	a := defaultActions()
-	a.delete = func(_ context.Context, c DeleteConfig) error {
-		got = c
-		return nil
-	}
-	cmd := newCommand(a)
-	cmd.SetArgs([]string{"delete", "--url", "https://github.com/acme", "--name", "fc", "--token", "from-flag"})
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, "from-flag", got.Token)
-}
-
-func TestInvalidConfigurationFailsBeforeRunning(t *testing.T) {
-	t.Setenv("GITHUB_TOKEN", "x")
-	a := defaultActions()
-	a.run = func(context.Context, Config) error {
-		t.Fatal("run must not be called")
-		return nil
-	}
-	cmd := newCommand(a)
-	cmd.SetArgs([]string{"--url", "https://github.com/acme", "--name", "fc", "--vcpus", "3"})
-	assert.ErrorContains(t, cmd.Execute(), "invalid configuration: vcpus")
+func TestInstallerConfigurationExamples(t *testing.T) {
+	raw, err := os.ReadFile("host/controller.yaml.example")
+	require.NoError(t, err)
+	cfg, err := controller.ParseConfig(raw, firecrackerReleases())
+	require.NoError(t, err)
+	assert.Empty(t, cfg.ScaleSets, "installing must not register an example scale set")
+	raw, err = os.ReadFile("host/agent.yaml.example")
+	require.NoError(t, err)
+	_, err = agent.ParseConfig(raw)
+	require.NoError(t, err)
 }
 
 func TestSmokeAndImagePullCommands(t *testing.T) {

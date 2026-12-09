@@ -74,8 +74,8 @@ export default defineConfig({
           text: 'Using it',
           items: [
             { text: 'Runner images', link: '/guide/images' },
-            { text: 'The controller (preview)', link: '/guide/controller' },
-            { text: 'The agent (preview)', link: '/guide/agent' },
+            { text: 'The controller', link: '/guide/controller' },
+            { text: 'The agent', link: '/guide/agent' },
             { text: 'Web UI and metrics', link: '/guide/web-ui' },
           ],
         },

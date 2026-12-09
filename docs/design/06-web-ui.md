@@ -130,7 +130,8 @@ web/
 - Plain CSS modules and a few CSS variables, with light and dark themes; no
   component library.
 - `go build` without Node gives a controller without the UI. Release builds
-  run `npm ci && npm run build` in `web/`, then `go build -tags ui`, so the app
+  run `npm ci && npm run build` in `web/`, then
+  `CGO_ENABLED=0 go build -trimpath -tags ui -o bin/fc-scaleset .`, so the app
   is inside the one binary. Chi serves the hashed assets with long caching,
   and `index.html` for any other path, so links into the app work.
 

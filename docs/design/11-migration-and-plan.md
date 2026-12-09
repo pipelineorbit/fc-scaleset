@@ -5,18 +5,32 @@ the code is laid out, the order to build it in, and what's still open.
 
 ## Migrating from the single service
 
-The controller and agent replace the single service, which goes away. A
+The controller and agent replace the removed single service. A
 one-server install becomes a controller and an agent on the same machine.
 
-1. Stop the old service: `sudo systemctl disable --now fc-scaleset`. A clean
+1. Finish existing work, then stop and disable every old service:
+   `sudo systemctl disable --now fc-scaleset.service`. A clean
    stop removes its runners from GitHub. `/var/lib/fc-scaleset/runners` should
    then be empty; any file left there is a runner to remove in GitHub's
-   settings (or leave: GitHub removes it within a day).
-2. Run `sudo host/install.sh one-server`. It installs and starts the
+   settings. The controller doesn't import that journal; preserve remaining
+   records until cleanup is confirmed. Remove any extra per-scale-set units
+   from active/enabled service too. The installer refuses an active or
+   enabled legacy `fc-scaleset.service`.
+2. Build the dashboard and binary from a trusted checkout:
+
+   ```sh
+   (cd web && npm ci && npm run build)
+   CGO_ENABLED=0 go build -trimpath -tags ui -o bin/fc-scaleset .
+   sudo host/install.sh one-server --binary ./bin/fc-scaleset
+   ```
+
+   It installs and starts the
    controller and an agent, joined over `https://127.0.0.1:8443`
-   ([Controller](02-controller.md#installing-and-upgrading)). The agent takes
-   over `/var/lib/fc-scaleset`, and deletes the images the old service
-   pulled once nothing lists them.
+   ([Controller](02-controller.md#installing-and-upgrading)). The agent uses
+   `/var/lib/fc-scaleset`; do not discard its new persistent identity when
+   cleaning up old images or journals. Use `--no-start` to stage configuration
+   first; start the controller and make the agent's join-token file before
+   starting the staged agent.
 3. Write the scale set into `/etc/fc-scaleset/controller.yaml` from the old env
    file (table below), and reload the controller. An image pinned by digest
    in the env file has to be a build that meets the runner contract: older
@@ -27,10 +41,10 @@ one-server install becomes a controller and an agent on the same machine.
 4. The controller finds the existing scale set on GitHub by name and runner
    group and reuses it, as the service did on every start.
 
-Several services on one server (the
-[old way](../../host/README.md#more-than-one-scale-set-per-server) to run more
-than one scale set) become one agent and several entries in `scaleSets`. The
-extra state directories, tap prefixes, subnets and UID ranges go away.
+Several legacy services on one server become one agent and several entries
+in `scaleSets`. Extra state directories, tap prefixes, subnets and UID
+ranges are no longer needed, but remove their leftovers only after confirming
+no process or registration still uses them.
 
 | Old flag | Now |
 |---|---|
@@ -43,8 +57,8 @@ extra state directories, tap prefixes, subnets and UID ranges go away.
 | `--firecracker`, `--jailer` | Agent config `firecracker.firecrackerBin`, `firecracker.jailerBin`; by default the agent installs the release the controller pins |
 | `--log-level`, `--log-format` | The same flags on `fc-scaleset controller` and `fc-scaleset agent` |
 | `fc-scaleset delete` | `fc-scaleset ctl scaleset delete` |
-| `fc-scaleset smoke`, `fc-scaleset image pull` | Unchanged, on a server |
-| `host/setup.sh`, `host/network-up` | `host/install.sh agent`; the agent applies the network rules itself, with the additions in [Agent](03-agent.md#network-rules) |
+| `fc-scaleset smoke`, `fc-scaleset image pull` | Standalone commands remain. Smoke needs explicit paths to agent-installed Firecracker and jailer; drain and stop the agent or isolate state, subnet and tap prefix. |
+| Legacy setup script and network service hook | `host/install.sh agent`; the agent applies the [network rules](03-agent.md#network-rules) itself. `host/network-up` remains a standalone test reference, not a service dependency. |
 
 ## Code layout
 
@@ -55,16 +69,16 @@ internal/agent/            start-up, loops, host setup, microVM manager
 internal/agentapi/         the protocol's request and response types, and the agent's client
 internal/store/            queries, migrations, generated code, the Store
 internal/web/              Chi handlers: UI, JSON API, /metrics
-internal/firecracker/      as today, with the changes below
-internal/network/          as today
-internal/image/            as today, with the changes below
+internal/firecracker/      jailer and Firecracker API
+internal/network/          tap devices and network slots
+internal/image/            OCI artifacts and root file system preparation
 web/                       the React app
 docs/                      these documents
 ```
 
-What happens to today's code:
+The single-service code moved as follows (historical migration map):
 
-| Today | Becomes |
+| Legacy code | Controller/agent implementation |
 |---|---|
 | `internal/firecracker` | Used by the agent, with changes. A microVM's size, boot arguments and Firecracker binaries move from the launcher's `Config` to each microVM's `Spec`, since one agent runs several shapes and, during an upgrade, two Firecracker releases. The console tail comes from a 16 KiB buffer in memory, since the log file stops at 32 MiB, and nothing reading the console may block or fail. |
 | `internal/image` | Used by the agent, with changes. `Prune` keeps a set of images, every one the assignments list or a microVM uses, rather than one. `Prepare` uses a temporary file of its own for each call, and runs its commands as the unprivileged `fcs-image` user. A pull checks the artifact type against the contract versions it knows, and stops when a part decompresses to more than the image declares. The image info layer becomes optional. A new `Push` makes the artifact from a directory, for `image push`, and the controller uses the manifest checks too ([Runner images](09-runner-images.md#how-fc-scaleset-checks-an-image)). |
@@ -73,16 +87,17 @@ What happens to today's code:
 | `host.go` | The agent's host setup and launcher. |
 | `journal.go` | Replaced by the `runners` table and its `registration` column. |
 | `config.go`, `main.go` | The two config files, and the new commands. |
-| `host/network-up` | A template in the agent, with the additions in [Agent](03-agent.md#network-rules). [host/test-network-up.sh](../../host/test-network-up.sh) is adapted to test the template. |
-| `versions.env` | Already pins the SHA-256 of the Firecracker release `host/setup.sh` installs; gains those of the other releases agents may install, and sqlc's version. |
+| `host/network-up` | The agent owns the production rules in [Agent](03-agent.md#network-rules). [host/test-network-up.sh](../../host/test-network-up.sh) tests both the retained standalone reference and agent-generated rules. |
+| `versions.env` | Pins the Firecracker release hashes agents know and sqlc's version. |
 
 ## Build order
 
-Each step ends with something that runs and is tested. Three changes the
-design needs are already in today's code: `host/network-up` keeps each guest
-to its own address, `host/setup.sh` checks Firecracker against the SHA-256 in
-`versions.env`, and fc-runner-images' `fc-runner` prints the console line the
-agent reads, `fc-runner: listening`.
+This is the completed implementation order; the
+[roadmap](../guide/roadmap.md) tracks the release steps in more detail.
+Each step ends with something that runs and is tested. Foundations include
+source-address isolation, pinned Firecracker hashes and fc-runner-images'
+`fc-runner: listening` console line. Later work remains under
+[Open questions](#open-questions).
 
 1. **Store**: schema, queries, migrations, and the tests that run every
    query.
@@ -102,13 +117,15 @@ agent reads, `fc-runner: listening`.
    reconciliation, drain and cordon, `ctl`, config reload. A test for every
    case in [Failures](07-failures.md).
 5. **Web**: JSON API, the React app, stats, Prometheus.
-6. **Release**: `host/install.sh` (`controller`, `agent` and `one-server`),
-   systemd units and the backup timer, builds with the UI built in, the
-   README and host/README rewritten, and today's single service removed.
+6. **Release** (roadmap Step 7): local-binary `host/install.sh` (`controller`,
+   `agent` and `one-server`), systemd units, the daily backup timer and
+   maintenance commands, tagged Linux amd64 archives with the UI embedded,
+   updated installation guides, and the single service removed. No installer
+   release downloads or automatic restarts of active services.
 
 ## Testing
 
-- **Unit tests with fakes**, as today: GitHub, Firecracker's API and the
+- **Unit tests with fakes**: GitHub, Firecracker's API and the
   registry. No KVM, root or credentials needed.
 - **Store**: every query run against a real SQLite database.
 - **Controller**: a fake GitHub behind the small interfaces the worker uses
@@ -149,7 +166,7 @@ agent reads, `fc-runner: listening`.
   put straight into the template past validation, still opens neither. In fc-runner-images, `fc-runner-test.sh`
   checks that `caCerts` lands in the system store and in the runner's
   `NODE_EXTRA_CA_CERTS`.
-- **CI on a KVM runner**: besides today's smoke job, a controller and an
+- **CI on a KVM runner**: besides the smoke job, a controller and an
   agent on one GitHub-hosted runner, under their systemd units, run a job
   from a test repository on a scale set of their own in a test
   organization, booting the published image, and stop leaving no microVM,
@@ -185,7 +202,7 @@ agent reads, `fc-runner: listening`.
   server again.
 - Limits on what one microVM can take from its neighbors: cgroups for the
   microVMs, with room kept back for the host, and Firecracker's rate limiters
-  for disk and network. Today's service doesn't have them either.
+  for disk and network.
 - Rolling a new image out to a few servers first, rather than to every server
   at once. For now, pin digests to choose when a build reaches a pool.
 - Keeping room for a large runner that's waiting while smaller ones keep

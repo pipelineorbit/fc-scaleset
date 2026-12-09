@@ -6,11 +6,10 @@ controller assigned to it. It reports everything it has, and it keeps its
 microVMs running, and their stop times enforced, while the controller is
 unreachable. It never talks to GitHub.
 
-Most of it exists today. `internal/firecracker`, `internal/network` and
-`internal/image` move over with changes for several microVM sizes and images
-on one server ([Migration and plan](11-migration-and-plan.md#code-layout)
-lists them), and `host.go` becomes the agent's host setup. What's new is that
-the decisions come from the controller.
+The agent uses `internal/firecracker`, `internal/network` and
+`internal/image` for several microVM sizes and images on one server
+([Migration and plan](11-migration-and-plan.md#code-layout)). Placement
+decisions come from the controller.
 
 ![What an agent does when it starts, and the loops it runs](../diagrams/agent.svg)
 
@@ -58,7 +57,7 @@ file is read ([Network rules](#network-rules)).
 
 One agent runs every scale set's microVMs on its server, so a server has one
 state directory, one subnet, one tap prefix and one UID range, instead of one
-of each per service as today. Each microVM's Firecracker runs as
+of each per legacy service. Each microVM's Firecracker runs as
 `jailUIDBase` plus its slot number; the agent checks at start that none of
 those IDs belongs to an existing user or group, and that they stay below
 60000, under systemd's range for dynamic users.
@@ -73,7 +72,7 @@ given ([Controller](02-controller.md#servers)).
    and `ip`, `nft`, `cp`, `e2fsck` and `resize2fs`. What fails is reported to
    the controller as a check, so the UI shows why the server isn't ready. The
    agent re-checks every 30 seconds and boots nothing until the checks pass.
-2. **Lock** the state directory, as today, so two agents can't share it.
+2. **Lock** the state directory so two agents can't share it.
 3. **Clean up** after an earlier run: kill leftover Firecracker processes in
    any jail (the binaries are always named `firecracker` and `jailer`,
    whatever their version, so one scan finds them all), then check `/proc`
@@ -98,8 +97,9 @@ given ([Controller](02-controller.md#servers)).
 
 ## Network rules
 
-The rules are today's `host/network-up` with four additions, as a template
-in the agent (`fc-scaleset agent network print` shows them, and
+The agent owns the production rules; `host/network-up` is a standalone
+test reference. The rules are a template in the agent
+(`fc-scaleset agent network print` shows them, and
 `fc-scaleset agent network apply` applies them):
 
 - Guests reach the internet through NAT out of the uplink, so the network
@@ -183,7 +183,7 @@ Reports include both settings, and the server's page in the UI shows them.
 | Images | On new lists, and every 5 minutes | Installs the pinned Firecracker release, pulls missing images, prepares root file systems, deletes unused ones. |
 | Report | Every 10 seconds, and within a second of any change | Sends the server's full state, with the next `seq` ([Agent protocol](04-agent-protocol.md#status)). |
 | Host | Every 30 seconds | Re-runs the checks, the network rules included, and measures CPU, memory, disk and load. |
-| Logs | Every hour | Deletes console logs older than 7 days, as today. |
+| Logs | Every hour | Deletes console logs older than 7 days. |
 
 The reconcile loop, for every assignment:
 
@@ -203,7 +203,7 @@ The reconcile loop, for every assignment:
   ends it.
 - **Taken, not started yet**: boot it, at most `maxParallelLaunches` at a
   time; waiting for a launch slot isn't a reason to refuse. Booting is
-  today's launch: a network slot, a jail with the kernel and a copy of the
+  a network slot, a jail with the kernel and a copy of the
   prepared root file system, a tap device owned by the slot's UID, jailer and
   Firecracker, and the JIT config in MMDS, with the CA certificates that came
   with it, if any ([Runner images](09-runner-images.md#the-metadata)). From
@@ -214,7 +214,7 @@ The reconcile loop, for every assignment:
   retries that runner (the controller makes a new one). A runner whose stop
   time passes before it boots isn't booted, and is reported as failed.
 - **Booted, runner not listening yet**: the agent reads the microVM's console
-  as it writes the log, the way `smoke` reads it for the test result today,
+  as it writes the log, the way `smoke` reads it for the test result,
   for the line `fc-runner: listening`, which the guest's `fc-runner` prints
   once the runner is listening for jobs. The agent then clears the JIT config
   from the metadata, and its next report says the runner is listening. The
@@ -231,7 +231,7 @@ The reconcile loop, for every assignment:
   ([Security](08-security.md#what-each-part-could-give-away)).
 - **Running**: if its stop time has passed, stop it.
 - **Wanted stopped, still running**: stop it: Ctrl+Alt+Del, then kill after
-  10 seconds, as today.
+  10 seconds.
 - **Gone**: keep it in every report until the controller's answer lists it in
   `done`, so the controller can't miss the exit.
 
@@ -249,7 +249,7 @@ from `terminated`.
 The assignments list the images the server should have: each scale set's
 current digest and, until that one is ready here, the newest earlier one this
 server has ready, with the disk sizes to prepare. For each, the agent pulls the artifact by
-digest (today's `image.Store`), and prepares a copy of the root file system
+digest (`image.Store`), and prepares a copy of the root file system
 grown to each disk size. It reports every image as `pulling`, `ready` or
 `failed` (with the error), and deletes images that no longer appear in the
 list and that no microVM uses. A failed pull is retried with backoff: after a
@@ -283,7 +283,7 @@ minute, then two, doubling up to 30. The scheduler only uses images reported
   doesn't fit in what's left, after the disk set aside for the server's
   runners, isn't started, and the image is reported `failed` with "no space".
 
-Registry credentials for private images are read as today, from
+Registry credentials for private images are read from
 `DOCKER_CONFIG` or root's `~/.docker/config.json`. The controller needs them
 too, to resolve tags to digests, so they go on both. Registry tokens that
 expire have to be renewed on every one of those machines.
@@ -328,7 +328,7 @@ right.
 
 ## Console logs
 
-As today, each microVM's serial console and Firecracker's messages go to
+Each microVM's serial console and Firecracker's messages go to
 `<stateDir>/logs/<runner>.log`, at most 32 MiB each, kept for 7 days. The
 agent also keeps the last 16 KiB of each console in memory, so the tail it
 sends is the real end of the output even when the file has hit its limit.
@@ -361,7 +361,7 @@ otherwise carries on:
 ## Restarts and shutdown
 
 `SIGTERM` stops every microVM, busy ones included, sends a last report (it
-waits up to 5 seconds for it) and exits, like the service today. The next
+waits up to 5 seconds for it) and exits. The next
 start is a new run, with a higher run number, and kills anything left over.
 
 For planned work on a server (an agent upgrade, a reboot):
@@ -378,8 +378,8 @@ first version.
 
 ## Installing an agent
 
-`host/install.sh agent` replaces `host/setup.sh`. It does what the agent
-can't do for itself:
+`host/install.sh agent` replaces the removed legacy setup script. It does
+what the agent can't do for itself:
 
 1. Check the CPU architecture, KVM and cgroup v2, and fail early if they're
    missing.
@@ -391,13 +391,21 @@ can't do for itself:
 4. Install and start `fc-scaleset-agent.service`.
 
 ```sh
-sudo host/install.sh agent --controller https://ctl.example.com:8443 --join-token-file ./token
+sudo host/install.sh agent --binary ./bin/fc-scaleset \
+  --controller https://ctl.example.com:8443 --join-token-file ./token
 ```
 
-`ctl join-token create` prints this command with a fresh token, and
+`ctl join-token create` prints a fresh token; transfer it securely as a
+root-owned mode-0600 file, never a command-line argument. `--ca-file ./ca.pem` supplies
+an operator-provided CA when needed. The installer uses a local binary and
+doesn't download Firecracker; the agent installs pinned binaries later.
+Reruns preserve configuration and identity and don't restart active services.
+Use `--no-start` to stage files. Drain before explicitly restarting an
+upgraded agent. See the [host guide](../../host/README.md).
+
 `host/install.sh one-server` installs an agent next to the controller without
-one to copy ([Controller](02-controller.md#installing-and-upgrading)). The unit
-keeps today's settings: `KillMode=mixed`, so `SIGTERM` reaches only the agent,
+a token to copy ([Controller](02-controller.md#installing-and-upgrading)). The unit
+uses `KillMode=mixed`, so `SIGTERM` reaches only the agent,
 which stops its microVMs in order; `TimeoutStopSec=90`;
 `Restart=on-failure`; and a high `LimitNOFILE`. Its `RestartPreventExitStatus`
 lists the exit statuses for `identity_revoked` (3) and `run_superseded`
@@ -405,10 +413,14 @@ lists the exit statuses for `identity_revoked` (3) and `run_superseded`
 
 ## Commands that stay
 
-`fc-scaleset smoke` and `fc-scaleset image pull` still work on a server
-without a controller. As today, they use the agent's state directory and tap
-prefix by default, so stop the agent first or pass other values. Two image
-commands are new, for building images
+`fc-scaleset smoke` and `fc-scaleset image pull` work on a server
+without a controller. Smoke uses the agent's state directory and tap
+prefix by default, so drain and stop the agent first or isolate the state
+directory, subnet and tap prefix. Pass `--firecracker` and `--jailer` pointing
+to `<stateDir>/bin/firecracker-VERSION/{firecracker,jailer}`; smoke doesn't
+automatically find agent-installed binaries. Apply matching network rules
+with `agent network apply` ([smoke procedure](../../host/README.md#smoke-test)).
+Two image commands support building images
 ([Runner images](09-runner-images.md#the-artifact)): `image push` makes an
 image from a directory and pushes it, and `image pull --dir` writes one to a
 directory. Neither needs root or KVM.

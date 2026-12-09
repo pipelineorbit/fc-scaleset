@@ -14,8 +14,7 @@ of building it, pushing it to a registry, and setting a scale set's `image`.
 ## The contract
 
 This is version 1: fc-runner-images' boot contract, written from the image's
-side, plus the `fc-runner: listening` line and certificates to trust. It
-becomes the reference, and fc-runner-images' README points here.
+side, plus the `fc-runner: listening` line and certificates to trust.
 
 ### What the host gives the guest
 
@@ -103,7 +102,7 @@ passwordless sudo), Docker or not.
 ### The runner's version
 
 The image decides which runner version runs. Scale sets turn the runner's
-self-updates off, as today, so a runner never downloads another version at
+self-updates off, so a runner never downloads another version at
 the start of a job. GitHub stops giving jobs to runners that fall too far
 behind, so rebuild images as runner releases come out: fc-runner-images does
 every week, and its scheduled build fails when its runner is more than 21
@@ -186,9 +185,15 @@ the server and stop its agent first):
 
 ```sh
 ./build.sh image 24.04                         # in a fork of fc-runner-images, or your own build
-sudo fc-scaleset smoke --image output/ubuntu-24.04
+sudo fc-scaleset smoke --image output/ubuntu-24.04 \
+  --firecracker /var/lib/fc-scaleset/bin/firecracker-VERSION/firecracker \
+  --jailer /var/lib/fc-scaleset/bin/firecracker-VERSION/jailer
 fc-scaleset image push --image registry.example.com/runners/ubuntu-24.04:dev --dir output/ubuntu-24.04
 ```
+
+Replace `VERSION` with the agent-installed version and apply matching network
+rules before smoke. With an agent still running, isolate state, subnet and
+tap prefix too ([smoke procedure](../../host/README.md#smoke-test)).
 
 Then try it with real jobs, on a scale set of its own in a repository kept
 for the purpose:

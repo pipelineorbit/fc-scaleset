@@ -1,10 +1,7 @@
 # Concepts
 
-::: warning Proposed
-This page describes the controller and agents that fc-scaleset is being
-rebuilt into ([roadmap](./roadmap)). Today's single service runs one scale set
-on one server, as the [README](../../README.md) describes.
-:::
+One controller manages many scale sets, and one agent on each server runs
+their microVMs. Both commands ship in the same binary.
 
 ## The parts
 

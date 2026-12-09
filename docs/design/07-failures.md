@@ -26,8 +26,7 @@ controller rebuilds its view from them after any interruption.
   upserts, removing a runner that's already gone isn't an error, and a
   message from GitHub is acknowledged only after it's recorded.
 - **Failures stay where they happen.** A server, or a scale set on a server,
-  backs off instead of the process exiting, as it does today after three
-  failed runners.
+  backs off instead of the whole process exiting.
 
 ## At a glance
 
@@ -35,7 +34,7 @@ controller rebuilds its view from them after any interruption.
 |---|---|---|---|
 | Controller process | systemd; agents' requests fail | No new runners. Running and idle runners carry on; idle ones still take jobs. | Restarts in 15 seconds; agents list again, and it reconciles from the database and their reports. |
 | The controller's disk | Failed writes | The controller stops changing things; messages from GitHub aren't acknowledged, so they come again. Agents' reports get `503` but still renew their leases; their microVMs keep running. | Free the space, or restore a backup to a new disk: the backup carries the CA, so agents reconnect. |
-| Agent process | systemd; a connect from a newer run | Its microVMs are killed and their runners end, as a service restart does today. | Restarts in 15 seconds; replacements go elsewhere at once. |
+| Agent process | systemd; a connect from a newer run | Its microVMs are killed and their runners end. | Restarts in 15 seconds; replacements go elsewhere at once. |
 | A whole server | Its lease: not ready after 40 seconds without a report, lost after 5 more minutes | No new runners on it; once lost, its runners are replaced elsewhere. | It connects as a new run when it's back. |
 | The network between a server and the controller | Its lease | Jobs carry on; once the server is lost, its idle runners are removed and replaced elsewhere. | The agent stops what the controller gave up on. |
 | GitHub's API | Listener and API errors | That scale set's worker backs off. Others carry on. | Automatic, once GitHub answers. |
@@ -83,7 +82,7 @@ When it starts again:
 Breakers lived in memory, so they start closed; failures open them again if
 the cause is still there. A clean stop (`SIGTERM`) ends waiting long polls at
 once and closes the message sessions, so the next start gets new ones at
-once. Unlike today's service, it leaves every microVM running.
+once. A controller stop leaves every microVM running.
 
 ## A server goes away
 
@@ -123,11 +122,11 @@ Both still reach GitHub, so:
 
 ## An agent restarts
 
-`SIGTERM` stops every microVM, as the service does today, and a crash ends
+`SIGTERM` stops every microVM, and a crash ends
 them too (systemd kills the unit's processes). On the next start the agent
 kills anything left over, checks it's gone, and connects as a new run, and the
 controller ends the runners that were there. Busy jobs on them fail on
-GitHub, as they do today when the service restarts. For planned restarts,
+GitHub. For planned restarts,
 drain the server first ([Agent](03-agent.md#restarts-and-shutdown)).
 
 ## A broken image

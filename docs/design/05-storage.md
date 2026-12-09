@@ -17,8 +17,8 @@ well: a few writes a second for 50 servers. If people need it later, see
 ## SQLite
 
 The driver is [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite),
-which is pure Go, so `CGO_ENABLED=0` builds keep working as they do in CI
-today. The database is `<stateDir>/state.db`, on a local disk (not a network
+which is pure Go, so `CGO_ENABLED=0` builds work in CI.
+The database is `<stateDir>/state.db`, on a local disk (not a network
 file system). It holds the CA key, so the state directory is the controller
 user's alone (mode 0700), and the database and its WAL files are created with
 mode 0600. It's opened with:
@@ -26,7 +26,7 @@ mode 0600. It's opened with:
 | Setting | Why |
 |---|---|
 | `journal_mode=WAL` | Readers don't block the writer, and the writer doesn't block readers. |
-| `synchronous=FULL` | A runner's row is written before its registration is requested from GitHub, and replaces today's journal file, so a commit must survive a power loss. The controller writes a few rows a second, so the extra sync costs little. |
+| `synchronous=FULL` | A runner's row is written before its registration is requested from GitHub, replacing the legacy journal file, so a commit must survive a power loss. The controller writes a few rows a second, so the extra sync costs little. |
 | `busy_timeout=5000`, `_txlock=immediate` | Write transactions take the write lock up front instead of failing halfway. |
 | `foreign_keys=ON` | Off by default in SQLite. |
 
@@ -211,7 +211,8 @@ free, so the file stops growing once retention is reached.
 goose runs the embedded migrations when the controller starts, after it holds
 the lock below. Each migration is one transaction, and before the first one
 the controller writes a backup to `<stateDir>/backups`, as `controller backup`
-would. `fc-scaleset controller migrate status` shows where a database is. The
+would. `fc-scaleset controller migrate status --state-dir <stateDir>` shows
+where a database is, without loading controller configuration. The
 controller refuses to start against a database migrated by a newer version, so
 a downgrade can't run old code on a new schema: the way back from an upgrade
 is that backup, which costs only the runners created since the upgrade.
@@ -220,12 +221,12 @@ Down migrations exist for development only.
 ## One controller per database
 
 The controller holds an exclusive `flock` on `<stateDir>/controller.lock`
-while it runs, like today's lock on the state directory. A second controller
+while it runs. A second controller
 fails to start with "another controller is using this database".
 
 ## Backups, restores, and losing the database
 
-`fc-scaleset controller backup <file>` writes a consistent copy while the
+`fc-scaleset controller backup --state-dir <stateDir> <file>` writes a consistent copy while the
 controller runs. It opens its own read-only connection and uses `VACUUM INTO`,
 so it doesn't need the controller's lock. The copy holds the controller's CA
 key, so it's written with mode 0600 and must be kept like the controller's
@@ -234,18 +235,40 @@ the controller, someone could pose as the controller
 ([Security](08-security.md#what-each-part-could-give-away)). Copy it
 somewhere else.
 
+All maintenance commands use `--state-dir`, not `--config`, and default to
+`/var/lib/fc-scaleset-controller`. Run them as the controller's user.
+The installed `fc-scaleset-backup.timer` runs the backup helper daily. It
+retains seven `daily-*.db` copies, without deleting migration or manual
+backups. Its default state path is fixed independently of controller YAML;
+for a custom directory, override the helper's `--state-dir` in a drop-in
+for `fc-scaleset-backup.service`, including suitable filesystem write
+permissions ([host guide](../../host/README.md#backups-and-restore)).
+
 To restore, stop the controller and run
-`fc-scaleset controller restore <backup>`. A restore can't bring back what was
-revoked since the backup was taken, so it:
+`fc-scaleset controller restore --state-dir <stateDir> <backup>`. Restore
+validates and stages the backup under the state lock and preserves the
+current database as a safety copy (or the raw files if unreadable). A
+restore must not bring back revoked identities, so it:
 
 - deletes every UI session and every join token in the backup: log in again,
   and make new join tokens;
 - deletes again, when the current database can still be read, every server
-  that's in the backup but was deleted since;
+  identity that's in the backup but absent from the current database. This
+  compares server IDs and token hashes, not names: reusing a name must not
+  resurrect its old token;
 - otherwise lists the backup's servers and stops. Run it again with
   `--delete-server <name>` for each server you revoked after the backup was
   taken, or with `--keep-servers` if there are none. The controller isn't
   running, so no agent can connect while you decide.
+
+`--delete-server` is repeatable and takes a server name from the backup.
+It can't be combined with `--keep-servers`. With a readable current database,
+`--keep-servers` cannot override an inferred revocation.
+Safety copies live under
+`<stateDir>/backups/before-restore-<UTC>-<random>/state.db`; unreadable current
+files are preserved with their WAL/SHM files. Restore refuses if it cannot
+preserve them. A supported older backup schema is migrated only on the next
+controller start, not by the restore command.
 
 After a restore:
 
@@ -267,8 +290,10 @@ After a restore:
 The config file holds the scale sets, so a lost database without a backup
 loses the servers' identities, the CA and the history, not the
 configuration. Start the controller with an empty database, which makes a new
-CA, and join each server again with a new token (`host/install.sh agent`),
-which restarts its agent as a new server. Until then an agent can't connect,
+CA, and deliberately rejoin each server with a new token and the new CA.
+Stop the agent before replacing its old identity and preserve it securely
+until recovery is confirmed; rerunning the installer alone preserves
+identity and doesn't restart active services. Until rejoined, an agent can't connect,
 since it trusts only the old CA, and its microVMs carry on with what they
 have. Runner registrations the old database knew about can't be removed by
 name any more, but GitHub removes them itself:

@@ -14,32 +14,34 @@ users run, one fresh microVM per job, through GitHub's runner scale set API
 people's code next to GitHub credentials, so isolation and secret handling
 come before everything else.
 
-- **What runs today** is a single service, one scale set per process: the
-  root `*.go` files, `internal/` and `host/`. [README.md](README.md) and
-  [host/README.md](host/README.md) describe it.
-- **[docs/design](docs/design/index.md)** proposes splitting it into a controller
-  and agents. It isn't implemented: never describe it as current behavior.
-  Code for it follows the build order in
-  [11-migration-and-plan.md](docs/design/11-migration-and-plan.md#build-order),
-  one step per pull request.
+- **What runs today** is a controller and agents in one binary. The
+  unprivileged controller runs many scale sets and stores state in SQLite;
+  one root agent per server runs their microVMs. [README.md](README.md) and
+  [host/README.md](host/README.md) describe installation and operations.
+- **[docs/design](docs/design/index.md)** describes that architecture and
+  its contracts. Explicit later work and open questions in
+  [11-migration-and-plan.md](docs/design/11-migration-and-plan.md#open-questions)
+  are not implemented features.
 - **The guest images** are in
   [pipelineorbit/fc-runner-images](https://github.com/pipelineorbit/fc-runner-images).
-  The contract between host and guest is its README's "Boot contract" today,
-  and [09-runner-images.md](docs/design/09-runner-images.md) in the design. A
-  change to it needs a matching change there.
+  The contract between host and guest is documented in
+  [09-runner-images.md](docs/design/09-runner-images.md) and that repository's
+  README. A change to it needs a matching change there.
 
 ## Layout
 
 | Path | Contains |
 |---|---|
-| `main.go`, `config.go`, `scaler.go`, `host.go`, `journal.go` | The command: flags, the scaler, host preparation, the cleanup journal |
+| Root `*.go` files | Commands: controller, agent, ctl, smoke and image |
+| `internal/controller`, `internal/agent`, `internal/agentapi` | Controller, agent and their protocol |
+| `internal/web`, `web/` | Web API, metrics and embedded dashboard |
 | `internal/firecracker` | Jailer and the Firecracker API |
 | `internal/network` | Network slots and tap devices |
 | `internal/image` | Pulling OCI artifacts, preparing root file systems |
 | `internal/store` | The controller's SQLite database: migrations, sqlc queries and generated code (`db/`), backups |
-| `host/` | Server setup, the guests' firewall (`network-up`) and its test, the systemd unit |
+| `host/` | Local-binary installer, systemd units, backup helper and host tests; `network-up` is a standalone test reference |
 | `versions.env` | Pinned versions and SHA-256 hashes of downloads |
-| `docs/` | The documentation site (VitePress): `guide/`, `design/` (the proposed design), `.vitepress/` |
+| `docs/` | The documentation site (VitePress): `guide/`, `design/`, `.vitepress/` |
 | `docs/diagrams/` | SVGs generated from `docs/diagrams/src/diagrams/*.mjs` |
 
 ## Commands
@@ -68,9 +70,10 @@ actionlint
   then commit the `.mjs` and `.svg` together. Never edit an SVG by hand.
 - After changing anything in `docs/`: `cd docs && npm run build`, which fails
   on dead links. The site is published from `main` to GitHub Pages.
-- Don't run `host/setup.sh`, `host/network-up`, `fc-scaleset run` or
-  `fc-scaleset smoke` unless asked: they need root and KVM, and change the
-  machine's packages, firewall and routing. CI runs them.
+- Don't run `host/install.sh`, `host/network-up`, `fc-scaleset agent`,
+  `fc-scaleset agent network apply` or `fc-scaleset smoke` unless asked:
+  they change the machine's services, packages, firewall or routing.
+  Booting microVMs also needs root and KVM. CI runs the host tests.
 
 ## Security rules
 
@@ -84,9 +87,12 @@ Never weaken these. If a task seems to need it, stop and ask.
    cases for what's new.
 2. **Every microVM runs under jailer**, with its own chroot and its own
    unprivileged UID. Nothing is shared between microVMs.
-3. **Secrets stay secret.** GitHub App keys, tokens and JIT configs never go
-   to disk, logs, error messages, the kernel command line or command-line
-   arguments (`ps` shows those). Tests use obviously fake values.
+3. **Secrets stay secret.** Configured GitHub credentials stay in protected
+   files on the controller, never runtime state or agents. JIT configs stay
+   in memory only. Neither reaches logs, error messages, the kernel command
+   line or command-line arguments (`ps` shows those). Tests use obviously
+   fake values. Backups contain the CA key; agent identity is persistent,
+   sensitive state, never a disposable cache or a machine-image template.
 4. **Downloads are verified** against SHA-256 values pinned in the
    repository, never against a checksum fetched from the same place.
 5. **Images and registry responses are untrusted**: sizes are bounded, paths

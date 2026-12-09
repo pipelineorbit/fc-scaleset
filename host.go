@@ -33,29 +33,14 @@ const (
 
 // hostEnv is a host ready to start microVMs.
 type hostEnv struct {
-	launcher   *fcLauncher
-	runnersDir string
-	logDir     string
-	locks      []*os.File
+	launcher *fcLauncher
+	logDir   string
+	locks    []*os.File
 }
 
 func (h *hostEnv) pruneLogs(logger *slog.Logger) {
 	if err := firecracker.PruneLogs(h.logDir, consoleLogRetention); err != nil {
 		logger.Warn("Failed to remove old console logs", slog.String("error", err.Error()))
-	}
-}
-
-// pruneLogsEvery removes old console logs every interval until ctx ends.
-func (h *hostEnv) pruneLogsEvery(ctx context.Context, logger *slog.Logger, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			h.pruneLogs(logger)
-		}
 	}
 }
 
@@ -75,7 +60,7 @@ func prepareHost(ctx context.Context, logger *slog.Logger, c VMConfig, maxVMs in
 	if err := os.MkdirAll(c.StateDir, 0o755); err != nil {
 		return nil, err
 	}
-	host := &hostEnv{runnersDir: filepath.Join(c.StateDir, "runners")}
+	host := &hostEnv{}
 	ok := false
 	defer func() {
 		if !ok {
@@ -173,7 +158,7 @@ func checkHost(c VMConfig, boot bool) error {
 		}
 		for _, bin := range []string{c.FirecrackerBin, c.JailerBin} {
 			if info, err := os.Stat(bin); err != nil || info.Mode()&0o111 == 0 {
-				problems = append(problems, bin+" is missing or not executable: install it with host/setup.sh")
+				problems = append(problems, bin+" is missing or not executable: pass --firecracker and --jailer with the agent-installed binary paths")
 			}
 		}
 	}
@@ -207,21 +192,6 @@ type fcLauncher struct {
 	slots    *network.Allocator
 	kernel   string
 	rootfs   string
-}
-
-var _ Launcher = (*fcLauncher)(nil)
-
-// runnerMetadata is what the guest's fc-runner reads from MMDS.
-func runnerMetadata(jitConfig string) any {
-	return map[string]any{"runner": map[string]string{"jitconfig": jitConfig}}
-}
-
-func (l *fcLauncher) Launch(ctx context.Context, name, jitConfig string) (VM, error) {
-	return l.start(ctx, name, runnerMetadata(jitConfig), nil)
-}
-
-func (l *fcLauncher) Free() int {
-	return l.slots.Free()
 }
 
 func (l *fcLauncher) start(ctx context.Context, name string, metadata any, console io.Writer) (*slotVM, error) {

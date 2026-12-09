@@ -1,0 +1,27 @@
+[Unit]
+Description=Back up the fc-scaleset controller database
+Documentation=https://pipelineorbit.github.io/fc-scaleset/
+After=fc-scaleset-controller.service
+
+[Service]
+Type=oneshot
+User=fc-scaleset
+Group=fc-scaleset
+ExecStart=/usr/local/libexec/fc-scaleset/backup
+StateDirectory=fc-scaleset-controller
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=

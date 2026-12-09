@@ -29,14 +29,12 @@ copy of the root file system and the runner's own start-up.
 
 ## Where the project is
 
-::: warning Work in progress
-fc-scaleset is being rebuilt from a single service, which runs one scale set
-on one server, into a **controller** that runs many scale sets and **agents**
-that run the microVMs on many servers. The [design](/design/) describes the
-new version, and the [roadmap](./roadmap) shows how far it's got. Until it's
-done, the [README](../../README.md) describes the single service you can run
-today.
-:::
+fc-scaleset has a **controller** that runs many scale sets and **agents**
+that run microVMs on your servers. Run both on one machine or keep the
+controller separate from the fleet. The [README](../../README.md) and
+[installation guide](../../host/README.md) cover local-binary installation,
+configuration and upgrades. The [design](/design/) describes the architecture;
+the [roadmap](./roadmap) records the completed build and later work.
 
 ## Read on
 

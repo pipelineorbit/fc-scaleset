@@ -15,10 +15,10 @@ welcome. This page says how to get a change in. AI coding agents also follow
 - **Features and larger changes**: open an issue first, so we can agree on
   the approach before you spend time on it. Small fixes can go straight to a
   pull request.
-- **The design** in [docs/design](docs/design/index.md) is a proposal for a
-  controller and agents, not what the code does today. Issues and pull
-  requests on it are welcome. Code for it follows the build order in the
-  [plan](docs/design/11-migration-and-plan.md#build-order), a step at a time.
+- **The design** in [docs/design](docs/design/index.md) describes the
+  controller and agents implemented here. Issues and pull requests on it
+  are welcome. Its [open questions](docs/design/11-migration-and-plan.md#open-questions)
+  describe later work, not current features.
 
 ## Setting up
 
@@ -33,9 +33,11 @@ without KVM, root or credentials: they use fakes for GitHub, Firecracker's
 API and the registry.
 
 Booting real microVMs needs an x86_64 Linux machine with KVM, and changes
-that machine: `host/setup.sh` installs packages and Firecracker, and
-`host/network-up` changes its firewall and routing. Use a machine you can
-spare. CI does this on GitHub-hosted runners.
+that machine: `host/install.sh agent` installs packages and a systemd unit,
+and the agent installs pinned Firecracker binaries and applies firewall and
+routing rules. `host/network-up` is a standalone test reference, not a
+service dependency. Use a machine you can spare. CI does this on
+GitHub-hosted runners.
 
 ## Checks
 
@@ -117,13 +119,17 @@ request what it changes for security:
 
 - `host/network-up`, `internal/agent/netrules.go` and
   `host/test-network-up.sh`: what guests can reach.
-- `internal/firecracker` and `host.go`: jailer, UIDs, chroots, the kernel
+- `internal/firecracker` and `internal/agent`: jailer, UIDs, chroots, the kernel
   command line and the metadata.
 - `internal/image`: pulling and preparing images, which are untrusted input.
-- Anything that handles GitHub App keys, tokens or JIT configs. They must
-  never reach the disk, logs, the kernel command line or `ps` output.
-- `versions.env` and `host/setup.sh`: what gets downloaded, and how it's
-  verified.
+- Anything that handles GitHub App keys, tokens or JIT configs. Configured
+  credentials stay in protected controller files; JIT configs stay in
+  memory. Neither belongs in runtime state, logs, the kernel command line
+  or `ps` output.
+- `versions.env`, the agent's Firecracker installer and `host/install.sh`:
+  what gets downloaded, how it's verified, and how services are installed.
+- Backups and identity: database backups hold the CA key, and agent identity
+  must survive upgrades without being cloned to another machine.
 
 ## Pull requests
 

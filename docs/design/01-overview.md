@@ -1,7 +1,6 @@
 # Overview
 
-fc-scaleset today is one process per scale set per server. This design
-splits it in two: a **controller** that runs many scale sets and places their
+fc-scaleset has a **controller** that runs many scale sets and places their
 runners on many servers, and an **agent** on each server that runs the
 microVMs. Agents connect out to the controller. Running jobs don't depend on
 the controller, so it can restart, or be down for a while, without failing
@@ -11,15 +10,14 @@ them.
 
 ## Why
 
-The single process works well on one server, but it doesn't grow:
+The former single-service architecture worked on one server, but didn't grow:
 
-- Every extra scale set is another systemd unit with its own state directory,
-  tap prefix, subnet, UID range and env file
-  ([host/README.md](../../host/README.md#more-than-one-scale-set-per-server)).
-  Their `--max-runners` share the server's memory with nothing to enforce it.
-- Every extra server is another set of those units, configured by hand, with
+- Every extra scale set needed another systemd unit with its own state directory,
+  tap prefix, subnet, UID range and env file.
+  Their `--max-runners` shared the server's memory with nothing to enforce it.
+- Every extra server needed another set of those units, configured by hand, with
   no way to send a scale set's jobs to whichever server has room.
-- There's no shared view of what runs where, and no history beyond
+- There was no shared view of what ran where, and no history beyond
   `journalctl`.
 
 ## Goals
@@ -27,7 +25,7 @@ The single process works well on one server, but it doesn't grow:
 1. One controller runs many scale sets, one goroutine each, and spreads their
    runners over many servers by the room each server has.
 2. Servers only make outgoing connections: to the controller, to the image
-   registry, and (from the microVMs) to GitHub, as today.
+   registry, and (from the microVMs) to GitHub.
 3. Jobs keep running while the controller restarts or is unreachable.
 4. Simple to run: one binary, one SQLite file, one config file for the
    controller and one for each agent.
@@ -98,8 +96,8 @@ Terms used throughout:
 4. The worker asks GitHub for a just-in-time (JIT) runner config, keeps it in
    memory, and moves the runner to `starting`. That change wakes the long poll
    of the chosen server's agent.
-5. The agent receives the runner with its JIT config, and boots a microVM the
-   way fc-scaleset does today: a jail, a copy of the root file system, a tap
+5. The agent receives the runner with its JIT config, and boots a microVM:
+   a jail, a copy of the root file system, a tap
    device, and the JIT config in the metadata service (MMDS). The guest's
    `fc-runner` reads the config, blocks the metadata address for jobs, and
    starts the runner.
@@ -123,15 +121,14 @@ a JIT config names a runner, not a job, so a job can't be pinned to one. With
 runner created for it becomes the next warm one. The controller learns the
 pairing from `JobStarted`, which names the runner. A scale set's runners are
 identical, so the pairing doesn't matter; to send jobs to particular servers,
-give them their own scale set with `serverLabels`. Today's service works the
-same way.
+give them their own scale set with `serverLabels`.
 
 ## Where it runs
 
 ![One server, or a controller with a fleet](../diagrams/deployment.svg)
 
 - **One server**: the controller and an agent on the same machine, SQLite, the
-  web UI on `127.0.0.1` (reach it over SSH). This replaces today's single
+  optional web UI on `127.0.0.1` (reach it over SSH). This replaces the legacy
   service; see [Migration](11-migration-and-plan.md#migrating-from-the-single-service).
 - **A fleet**: the controller on a small VM, or on one of the servers, with
   its SQLite file. Agents connect to its agent port. The servers still need no
@@ -145,8 +142,8 @@ same way.
 | How agents get work | List and watch, like Kubernetes, carried over long-poll HTTP requests with a revision cursor | Every request is short and independent, works through any proxy, and can't leave a half-open stream. It's also the pattern the controller already uses with GitHub's message API. See [Agent protocol](04-agent-protocol.md). |
 | How agents report | The full state of the server every 10 seconds, and at once when something changes, numbered | A lost or repeated report doesn't matter: the next one carries everything, and one that arrives late is ignored. |
 | Who talks to GitHub | Only the controller | GitHub credentials stay on one machine. A server can't register runners. |
-| JIT configs | Kept in memory: the controller's until the runner leaves `starting`, the agent's, and the microVM's MMDS until the runner is listening | Never written to disk or the database, as today. |
-| Who changes a runner | Each phase change is a conditional update that names the phases it may come from | The scale set worker, the scheduler and agent reports can't overwrite each other, without locks. Phases only move forward, as in today's scaler. |
+| JIT configs | Kept in memory: the controller's until the runner leaves `starting`, the agent's, and the microVM's MMDS until the runner is listening | Never written to disk or the database. |
+| Who changes a runner | Each phase change is a conditional update that names the phases it may come from | The scale set worker, the scheduler and agent reports can't overwrite each other, without locks. Phases only move forward. |
 | Ending a runner that may be running | Remove it from GitHub first, then stop its microVM | GitHub refuses to remove a runner that has just been given a job, so a job is never killed by a scale-down, a drain or a lost server. |
 | Storage | SQLite (pure Go driver), one file; queries with sqlc, migrations with goose | Nothing to install or run, and a few writes a second is well within what it handles. PostgreSQL can come later if people need it. See [Storage](05-storage.md). |
 | Controllers | One, enforced by a lock on its state directory | Simplest, and enough: the microVMs and their jobs don't need the controller while they run. |
@@ -155,6 +152,6 @@ same way.
 | Guest images | Any OCI artifact in a documented format whose guest meets a written, versioned runner contract | Images can be built with any tools on any distribution, and the host checks only what the contract says: the format and sizes before it pulls, one console line after it boots. See [Runner images](09-runner-images.md). |
 | Which GitHub | Each scale set's URL: github.com, a GHE.com subdomain, or a GitHub Enterprise Server | The scaleset client works out every address from the URL, so only the credentials change with it, plus, for a GHES with a private CA or on a private network, the CA and the addresses guests may reach. See [GHE.com and GHES](10-github-enterprise.md). |
 | Firecracker | The controller pins the release; agents download it and check it against hashes they're built with | One version across the fleet, no setup script to rerun on each server when it changes, and a controller can't make servers run a binary of its choosing. |
-| Failures | Counted against the server, or the scale set on that server, with breakers that back off | A broken image stops its scale set, a broken server stops itself, and neither stops everything, as three failed runners do today. |
-| Agent restarts | Stop every microVM, as the service does today | Simple and safe. `ctl drain` empties a server before maintenance. |
+| Failures | Counted against the server, or the scale set on that server, with breakers that back off | A broken image stops its scale set, a broken server stops itself, and neither stops everything. |
+| Agent restarts | Stop every microVM | Simple and safe. `ctl server drain` empties a server before maintenance. |
 | Web UI | React and Vite, built into the binary, served by Chi on its own listener with a password | Nothing extra to deploy, and the UI can stay on a private address while agents reach the agent port. |

@@ -95,12 +95,19 @@ enough to try things out.
 
 ## Test an image
 
-On an x86_64 Linux machine with KVM:
+On an x86_64 Linux machine with KVM, drain and stop any agent first or
+isolate state directory, subnet and tap prefix. Apply matching network
+rules before smoke. After an agent install, pass its Firecracker and jailer
+paths explicitly (replace `VERSION` with the installed version):
 
 ```sh
-sudo fc-scaleset smoke --image ubuntu-24.04              # a directory
-sudo fc-scaleset smoke --image registry.example.com/runners/ubuntu-24.04:dev
+sudo fc-scaleset smoke --image ubuntu-24.04 \
+  --firecracker /var/lib/fc-scaleset/bin/firecracker-VERSION/firecracker \
+  --jailer /var/lib/fc-scaleset/bin/firecracker-VERSION/jailer
 ```
+
+`--image` accepts a directory as above or an OCI artifact reference.
+See the [host smoke procedure](../../host/README.md#smoke-test).
 
 `smoke` boots the image with `{"smoke": true}` as its metadata, and the guest
 runs its own checks instead of a runner. Then point a scale set kept for the

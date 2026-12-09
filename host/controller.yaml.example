@@ -1,0 +1,25 @@
+agents:
+  listen: "127.0.0.1:8443"
+  url: "https://127.0.0.1:8443"
+stateDir: /var/lib/fc-scaleset-controller
+firecracker:
+  version: 1.18.0
+# Add credentials as paths, never values. The controller's fc-scaleset user
+# must own secret files with mode 0600.
+github: []
+# github:
+#   - name: acme
+#     app:
+#       clientID: Iv23example
+#       installationID: 12345678
+#       privateKeyFile: /etc/fc-scaleset/acme.pem
+scaleSets: []
+# scaleSets:
+#   - name: firecracker
+#     url: https://github.com/acme
+#     github: acme
+#     maxRunners: 4
+#     vcpus: 2
+#     memoryMiB: 8192
+#     diskGiB: 40
+# For the optional dashboard, see the web UI guide.

@@ -58,10 +58,23 @@ jobs:
           path: bin/fc-scaleset
           retention-days: 14
 
+  install:
+    name: Controller installer
+    needs: go
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: fc-scaleset-linux-amd64
+          path: bin
+      - run: chmod +x bin/fc-scaleset && sudo host/test-install.sh bin/fc-scaleset
+
   smoke:
     name: Smoke test in a microVM
-    # Pulls the published guest image and boots it the way the service does
-    # (jailer, tap device, host/network-up), on a GitHub-hosted runner with KVM.
+    # Install the controller and agent, then boot the published guest image
+    # with the agent's pinned Firecracker and network rules.
     needs: go
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -74,12 +87,26 @@ jobs:
           name: fc-scaleset-linux-amd64
           path: bin
       - name: Set up the host
-        run: sudo host/setup.sh --no-service
-      - name: Smoke test
         run: |
           chmod +x bin/fc-scaleset
+          sudo host/install.sh one-server --binary bin/fc-scaleset
+          source versions.env
+          firecracker=/var/lib/fc-scaleset/bin/firecracker-$FIRECRACKER_VERSION
+          for ((i=0; i<180; i++)); do
+            if sudo test -x "$firecracker/firecracker" && sudo test -x "$firecracker/jailer"; then
+              break
+            fi
+            sleep 2
+          done
+          sudo test -x "$firecracker/firecracker"
+          sudo systemctl stop fc-scaleset-agent
+          sudo /usr/local/bin/fc-scaleset agent network apply
+          echo "FIRECRACKER_DIR=$firecracker" >> "$GITHUB_ENV"
+      - name: Smoke test
+        run: |
           sudo bin/fc-scaleset smoke --image "$IMAGE" \
             --state-dir /mnt/fc-scaleset \
+            --firecracker "$FIRECRACKER_DIR/firecracker" --jailer "$FIRECRACKER_DIR/jailer" \
             --vcpus 2 --memory-mib 4096 --disk-gib 20
       - name: Console log
         if: failure()

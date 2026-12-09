@@ -169,6 +169,21 @@ func dsn(path string, a access) string {
 	return (&url.URL{Scheme: "file", OmitHost: true, Path: path, RawQuery: q.Encode()}).String()
 }
 
+// Maintenance readers must not create a missing source or change its journal
+// mode. VACUUM INTO needs query_only off, although the source is read-only.
+func maintenanceDSN(path string, a access) string {
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "foreign_keys(1)")
+	if a == writer {
+		q.Set("mode", "rw")
+		q.Set("_txlock", "immediate")
+		q.Add("_pragma", "synchronous(FULL)")
+	}
+	return (&url.URL{Scheme: "file", OmitHost: true, Path: path, RawQuery: q.Encode()}).String()
+}
+
 func lockDir(dir string) (*os.File, error) {
 	f, err := os.OpenFile(filepath.Join(dir, LockFile), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -321,7 +336,7 @@ func BackupFile(ctx context.Context, dir, path string) error {
 	if _, err := os.Stat(src); err != nil {
 		return fmt.Errorf("no database to back up: %w", err)
 	}
-	conn, err := sql.Open("sqlite", dsn(src, backup))
+	conn, err := openMaintenance(src, true)
 	if err != nil {
 		return err
 	}

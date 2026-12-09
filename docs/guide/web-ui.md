@@ -18,7 +18,7 @@ and metrics, but displays a placeholder instead of the dashboard.
 
 ```sh
 (cd web && npm ci && npm run build)
-go build -tags ui .
+CGO_ENABLED=0 go build -trimpath -tags ui -o bin/fc-scaleset .
 ```
 
 Run `fc-scaleset controller hash-password` at a terminal. Copy its bcrypt

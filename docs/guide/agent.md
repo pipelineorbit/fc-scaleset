@@ -1,12 +1,5 @@
 # The agent
 
-::: warning Preview
-The agent is being built ([status](/guide/roadmap)). It needs a
-[controller](/guide/controller), which is a preview too. Today's single
-service, in the [README](https://github.com/pipelineorbit/fc-scaleset#readme),
-is what runs runners now.
-:::
-
 The agent runs on every server, as root. It prepares the host, installs
 Firecracker, pulls runner images, and boots and stops microVMs so that the
 server matches what the controller assigns it. It never talks to GitHub. The
@@ -93,23 +86,25 @@ guests, link-local addresses or the controller.
 
 ## Running it
 
-Until `host/install.sh` does it ([status](/guide/roadmap)), prepare the
-server by hand: a 64-bit x86 Linux with KVM and cgroup v2, the tools in
-[What it checks](#what-it-checks), and the user that prepares images.
+Use a 64-bit x86 Linux server with KVM and cgroup v2. Create a join token
+on the [controller](/guide/controller#adding-servers), transfer it securely
+in a root-owned mode-0600 file, then install from a trusted local binary:
 
 ```sh
-sudo useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin fcs-image
-sudo install -m 0755 fc-scaleset /usr/local/bin/
-sudo install -m 0644 host/fc-scaleset-agent.service /etc/systemd/system/
+sudo host/install.sh agent --binary ./bin/fc-scaleset \
+  --controller https://ctl.example.com:8443 --join-token-file ./token
 ```
 
-Write the configuration, put the join token from
-`fc-scaleset ctl join-token create` in its `joinTokenFile` (mode 0600), and
-start it:
+Add `--ca-file ./ca.pem` for an operator-provided CA when needed. The
+installer installs `nftables`, `e2fsprogs`, `iproute2`, `curl` and
+`ca-certificates`, creates `fcs-image`, stages the configuration and token,
+and installs the root agent unit. It doesn't download Firecracker: the
+agent installs it later from built-in pinned hashes. Remove your source
+token file after joining.
 
-```sh
-sudo systemctl enable --now fc-scaleset-agent
-```
+Use `--no-start` to stage files. Reruns preserve configuration and identity,
+and enable/start inactive services only; explicitly drain and restart an
+active agent for an upgrade. See the [host guide](../../host/README.md).
 
 To run it in the foreground instead:
 
@@ -118,8 +113,9 @@ sudo fc-scaleset agent --config /etc/fc-scaleset/agent.yaml
 ```
 
 [host/fc-scaleset-agent.service](https://github.com/pipelineorbit/fc-scaleset/blob/main/host/fc-scaleset-agent.service)
-runs it under systemd. A server has one agent, and the agent doesn't start
-beside today's single service: both write the guests' nftables table. It
+runs it under systemd. A server has one agent, serving many scale sets. The
+installer refuses an active or enabled legacy `fc-scaleset.service`; both
+would write the guests' nftables table. The agent also checks for conflicts. It
 says which one it found. Two exit statuses need a person rather than a
 restart, so the unit doesn't restart after them:
 
@@ -130,3 +126,9 @@ restart, so the unit doesn't restart after them:
 
 On `SIGTERM` the agent stops every microVM, busy ones too, sends a last
 report and exits.
+
+Keep `<stateDir>/agent/` across upgrades and storage moves. Identity is not
+a cache: never clone it into another server or machine image. Drain before
+restarting. For standalone smoke tests, stop the agent or isolate state,
+subnet and tap prefix, and pass explicit paths to the agent-installed
+Firecracker and jailer binaries ([smoke procedure](../../host/README.md#smoke-test)).

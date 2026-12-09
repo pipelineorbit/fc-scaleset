@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Keep only scheduled snapshots; migration and manual backups are never pruned.
+set -Eeuo pipefail
+state=/var/lib/fc-scaleset-controller
+if (($#)); then
+  [[ $# == 2 && $1 == --state-dir && $2 == /* ]] || {
+    echo "usage: backup [--state-dir /absolute/path]" >&2
+    exit 2
+  }
+  state=$2
+fi
+umask 077
+dir=$state/backups
+[[ ! -L $dir ]] || { echo "backup: refusing a symlink backup directory" >&2; exit 1; }
+mkdir -p "$dir"
+chmod 0700 "$dir"
+exec 9>"$dir/.daily.lock"
+flock -n 9 || { echo "backup: another scheduled backup is running" >&2; exit 1; }
+file=$dir/daily-$(date -u +%Y%m%dT%H%M%S)-$$.db
+/usr/local/bin/fc-scaleset controller backup "$file" --state-dir "$state"
+# Sort names, whose leading timestamp is UTC. Retain the newest seven.
+listing=$(find "$dir" -maxdepth 1 -type f -name 'daily-????????T??????-*.db' -printf '%f\n' | LC_ALL=C sort -r)
+mapfile -t snapshots <<<"$listing"
+for file in "${snapshots[@]:7}"; do
+  rm -- "$dir/$file"
+done

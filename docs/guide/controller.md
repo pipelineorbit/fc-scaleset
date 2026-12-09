@@ -1,13 +1,5 @@
 # The controller
 
-::: warning Preview
-The controller is being built ([status](/guide/roadmap)). It runs scale sets,
-places runners, handles failures, supports configuration reload, answers
-agents, and can serve a [web dashboard](web-ui.md). Installers aren't
-available yet. The [README](https://github.com/pipelineorbit/fc-scaleset#readme)
-describes the original single service.
-:::
-
 The controller runs once, on any machine the agents can reach. It runs a
 listener for each scale set on GitHub, decides how many runners each needs,
 places them on servers, asks GitHub for their JIT configs, and tells each
@@ -107,17 +99,38 @@ been deleted or forgotten.
 
 ## Running it
 
+Build the binary with the dashboard as described in the
+[README](../../README.md#build-and-install), or unpack a trusted release.
+On a standalone controller:
+
 ```sh
-sudo useradd --system --home-dir /var/lib/fc-scaleset-controller --shell /usr/sbin/nologin fc-scaleset
-sudo install -m 0644 host/fc-scaleset-controller.service /etc/systemd/system/
-sudo systemctl enable --now fc-scaleset-controller
+sudo host/install.sh controller --binary ./bin/fc-scaleset \
+  --controller https://ctl.example.com:8443
 ```
 
-The unit runs it as that user, with its database in
+The installer creates the `fc-scaleset` system user and the unit runs as
+that user, with its database in
 `/var/lib/fc-scaleset-controller` and its admin socket in
 `/run/fc-scaleset-controller`.
 The first start makes the controller's own CA, which agents trust through
-their join token. The agent API listens on port 8443.
+their join token. The standalone agent API listens on `:8443` by default;
+the required fresh-install `--controller` URL tells agents where to reach it.
+
+`sudo host/install.sh one-server --binary ./bin/fc-scaleset` installs both
+services locally, using `https://127.0.0.1:8443` and an internally generated
+short-lived join token. `--no-start` stages files before configuration.
+The installer only uses a local binary; its archive default is
+`../fc-scaleset` relative to the script. It preserves existing configuration
+and never restarts active services.
+
+`one-server` requires either no existing configuration or both role
+configuration files. A standalone controller gains an agent through an
+explicit `host/install.sh agent` invocation with its URL and a join-token
+file, not through `one-server`. Existing agent identity is never moved to
+another controller by the installer.
+
+See the [host guide](../../host/README.md) for controller-first upgrades,
+the daily backup timer and migration from the old service.
 
 ## Adding servers
 
