@@ -399,6 +399,9 @@ func (w *worker) setPaused(paused bool) {
 	if paused && w.stopListener != nil {
 		w.stopListener()
 		w.stoppedForPause = true
+		// The session is over now, not once the listener has wound down:
+		// a resume meanwhile mustn't make it look live again.
+		w.sess, w.stats = nil, nil
 	}
 	if !paused {
 		select {
@@ -520,7 +523,13 @@ func (w *worker) listenOnce(ctx context.Context) error {
 		return err
 	}
 	w.mu.Lock()
-	w.sess, w.listenErr = sess, ""
+	// A pause cancels ctx under w.mu: a session it ended isn't published.
+	if err := ctx.Err(); err != nil {
+		w.mu.Unlock()
+		return err
+	}
+	// Statistics come from this session's listener, not an earlier one's.
+	w.sess, w.stats, w.listenErr = sess, nil, ""
 	w.mu.Unlock()
 	w.logger.Info("listening for jobs", "scaleSetID", id)
 	return l.Run(ctx, w)

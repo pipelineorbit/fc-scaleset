@@ -47,8 +47,9 @@ type fakeGitHub struct {
 	// opened counts the sessions opened, and openErr fails opening one.
 	opened  int
 	openErr error
-	// onJIT, if set, runs during each JIT config request.
-	onJIT func()
+	// onJIT, if set, runs during each JIT config request, and onOpen
+	// while a session opens.
+	onJIT, onOpen func()
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -183,6 +184,9 @@ func (g *fakeGitHub) openSession(context.Context, int, string) (session, error) 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.opened++
+	if g.onOpen != nil {
+		g.onOpen()
+	}
 	if g.openErr != nil {
 		return nil, g.openErr
 	}
@@ -1201,5 +1205,37 @@ func TestARunnerRegisteredAfterAPauseIsntPublished(t *testing.T) {
 	h.w.reconcile(context.Background())
 	if rn := h.runner("fc-1"); rn.Phase == agentapi.PhaseStarting || rn.Registration != "removed" {
 		t.Fatalf("fc-1 is %s, registration %s", rn.Phase, rn.Registration)
+	}
+}
+
+func TestAPausedSessionStaysOverWhenResumedBeforeItWindsDown(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	h.live(1)
+	// A listener runs, and takes a while to stop.
+	h.w.mu.Lock()
+	h.w.stopListener = func() {}
+	h.w.mu.Unlock()
+	setPaused(t, h, true)
+	setPaused(t, h, false)
+	if h.w.listening() {
+		t.Fatal("the paused session looks live again")
+	}
+}
+
+func TestAListenerStoppedAsItOpensDoesntPublishItsSession(t *testing.T) {
+	h := newWorkerHarness(t, nil)
+	logs := &messageLog{}
+	h.w.logger = slog.New(logs)
+	h.gh.sess = newFakeSession(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	// Paused as the session opens.
+	h.gh.onOpen = cancel
+	if err := h.w.listenOnce(ctx); err == nil {
+		t.Fatal("no error")
+	}
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	if slices.Contains(logs.messages, "listening for jobs") {
+		t.Fatal("a session opened after the listener was stopped was published")
 	}
 }
