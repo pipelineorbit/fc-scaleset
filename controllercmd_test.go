@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -207,6 +210,47 @@ func TestCtlViewCommands(t *testing.T) {
 	assert.Equal(t, "1 pending, 2 busy", phasesText(map[string]int64{"busy": 2, "pending": 1, "terminated": 9}))
 	assert.Equal(t, "none", phasesText(nil))
 	assert.Equal(t, "listening; breakers open on a,b", scaleSetState(controller.ScaleSetInfo{Listening: true, BreakersOpenOn: []string{"a", "b"}}))
-	assert.Equal(t, "removed, draining", scaleSetState(controller.ScaleSetInfo{Removed: true, Listening: true}))
+	assert.Equal(t, "removed", scaleSetState(controller.ScaleSetInfo{Removed: true, Listening: true}))
+	assert.Equal(t, "removed, draining", scaleSetState(controller.ScaleSetInfo{Removed: true, Phases: map[string]int64{"busy": 1}}))
 	assert.Equal(t, "5ba2cbcecf2d", shortDigest("sha256:5ba2cbcecf2dbdcd686f71a7ba1823414ee90815d2150c0ba96052e8742e5d58"))
+}
+
+func TestStatusFindsWarningsBehindManyEvents(t *testing.T) {
+	dir, err := os.MkdirTemp("", "fcs")
+	require.NoError(t, err)
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "c.sock")
+	ln, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	// 450 events, newest first: one warning behind 300 info events, then
+	// one more than a day old.
+	var all []controller.EventInfo
+	now := time.Now()
+	for i := range 450 {
+		e := controller.EventInfo{ID: fmt.Sprintf("%04d", 1000-i), At: now.Add(-time.Duration(i) * time.Minute), Severity: "info", Kind: "x"}
+		switch i {
+		case 300:
+			e.Severity, e.Kind = "warning", "server-lost"
+		case 449:
+			e.Severity, e.Kind, e.At = "warning", "old", now.Add(-25*time.Hour)
+		}
+		all = append(all, e)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		before := r.URL.Query().Get("before")
+		var page []controller.EventInfo
+		for _, e := range all {
+			if (before == "" || e.ID < before) && len(page) < limit {
+				page = append(page, e)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	problems, err := recentProblems(context.Background(), controller.NewAdminClient(socket))
+	require.NoError(t, err)
+	require.Len(t, problems, 1)
+	require.Equal(t, "server-lost", problems[0].Kind)
 }

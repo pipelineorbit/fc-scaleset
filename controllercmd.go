@@ -358,8 +358,10 @@ func phasesText(phases map[string]int64) string {
 func scaleSetState(s controller.ScaleSetInfo) string {
 	var parts []string
 	switch {
-	case s.Removed:
+	case s.Removed && phasesText(s.Phases) != "none":
 		parts = append(parts, "removed, draining")
+	case s.Removed:
+		parts = append(parts, "removed")
 	case s.Paused:
 		parts = append(parts, "paused")
 	case s.Listening:
@@ -420,8 +422,39 @@ func ctlRunners(ctx context.Context, c CtlConfig) error {
 	return w.Flush()
 }
 
-// statusEvents is how many recent events ctl status reads for problems.
-const statusEvents = 200
+// statusProblems is how many of the last 24 hours' warnings ctl status
+// shows, newest first, and statusPage how many events it reads at a time
+// to find them.
+const (
+	statusProblems = 10
+	statusPage     = 200
+)
+
+// recentProblems are the warnings and errors of the last 24 hours, newest
+// first, at most statusProblems.
+func recentProblems(ctx context.Context, admin *controller.AdminClient) ([]controller.EventInfo, error) {
+	var problems []controller.EventInfo
+	before := ""
+	for len(problems) < statusProblems {
+		page, err := admin.Events(ctx, statusPage, before)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range page {
+			if time.Since(e.At) >= 24*time.Hour {
+				return problems, nil
+			}
+			if e.Severity != "info" && len(problems) < statusProblems {
+				problems = append(problems, e)
+			}
+		}
+		if len(page) < statusPage {
+			break
+		}
+		before = page[len(page)-1].ID
+	}
+	return problems, nil
+}
 
 // ctlStatus shows health, servers, scale sets and problems on one screen.
 func ctlStatus(ctx context.Context, c CtlConfig) error {
@@ -438,15 +471,9 @@ func ctlStatus(ctx context.Context, c CtlConfig) error {
 	if err != nil {
 		return err
 	}
-	events, err := admin.Events(ctx, statusEvents)
+	problems, err := recentProblems(ctx, admin)
 	if err != nil {
 		return err
-	}
-	var problems []controller.EventInfo
-	for _, e := range events {
-		if e.Severity != "info" && time.Since(e.At) < 24*time.Hour && len(problems) < 10 {
-			problems = append(problems, e)
-		}
 	}
 	if c.JSON {
 		return json.NewEncoder(os.Stdout).Encode(struct {
@@ -489,7 +516,11 @@ func ctlStatus(ctx context.Context, c CtlConfig) error {
 			if b.ScaleSet != "" {
 				on = "scale set " + b.ScaleSet + " on " + b.Server
 			}
-			fmt.Printf("  %s: last failure %s, retries at %s\n", on, b.LastFailure, b.RetryAt.UTC().Format(time.RFC3339))
+			next := "retries at " + b.RetryAt.UTC().Format(time.RFC3339)
+			if b.Trial != "" {
+				next = "letting " + b.Trial + " through"
+			}
+			fmt.Printf("  %s: last failure %s, %s\n", on, b.LastFailure, next)
 		}
 	}
 	if len(problems) > 0 {

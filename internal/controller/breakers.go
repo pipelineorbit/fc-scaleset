@@ -511,6 +511,8 @@ type openBreaker struct {
 	Since       time.Time
 	Wait        time.Duration
 	LastFailure string
+	// Trial is the runner it's letting through, if any.
+	Trial string
 }
 
 // list is every open breaker.
@@ -520,12 +522,12 @@ func (bs *breakers) list() []openBreaker {
 	var out []openBreaker
 	for id, b := range bs.servers {
 		if b.open {
-			out = append(out, openBreaker{ServerID: id, Since: b.openedAt, Wait: b.wait, LastFailure: b.last})
+			out = append(out, openBreaker{ServerID: id, Since: b.openedAt, Wait: b.wait, LastFailure: b.last, Trial: b.trial})
 		}
 	}
 	for k, b := range bs.sets {
 		if b.open {
-			out = append(out, openBreaker{ScaleSet: k.scaleSet, ServerID: k.serverID, Since: b.openedAt, Wait: b.wait, LastFailure: b.last})
+			out = append(out, openBreaker{ScaleSet: k.scaleSet, ServerID: k.serverID, Since: b.openedAt, Wait: b.wait, LastFailure: b.last, Trial: b.trial})
 		}
 	}
 	slices.SortFunc(out, func(a, b openBreaker) int {

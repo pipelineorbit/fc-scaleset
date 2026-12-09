@@ -423,7 +423,7 @@ func adminHandler(d adminDeps) http.Handler {
 			for _, b := range d.breakers() {
 				out = append(out, BreakerInfo{
 					ScaleSet: b.ScaleSet, Server: names[b.ServerID], Since: b.Since,
-					RetryAt: b.Since.Add(b.Wait), LastFailure: b.LastFailure,
+					RetryAt: b.Since.Add(b.Wait), LastFailure: b.LastFailure, Trial: b.Trial,
 				})
 			}
 		}
@@ -434,8 +434,12 @@ func adminHandler(d adminDeps) http.Handler {
 		if err != nil || limit < 1 || limit > 1000 {
 			limit = 20
 		}
+		before := r.URL.Query().Get("before")
+		if before == "" {
+			before = strings.Repeat("Z", 26)
+		}
 		events, err := st.Read.ListEvents(r.Context(), db.ListEventsParams{
-			Before: strings.Repeat("Z", 26), Object: r.URL.Query().Get("object"), PageSize: int64(limit),
+			Before: before, Object: r.URL.Query().Get("object"), PageSize: int64(limit),
 		})
 		if err != nil {
 			http.Error(w, "failed to list events", http.StatusServiceUnavailable)
@@ -444,7 +448,7 @@ func adminHandler(d adminDeps) http.Handler {
 		out := make([]EventInfo, 0, len(events))
 		for _, e := range events {
 			out = append(out, EventInfo{
-				At: time.UnixMilli(e.At), Severity: e.Severity, Kind: e.Kind, Object: e.Object, Reason: e.Reason, Message: e.Message,
+				ID: e.ID, At: time.UnixMilli(e.At), Severity: e.Severity, Kind: e.Kind, Object: e.Object, Reason: e.Reason, Message: e.Message,
 			})
 		}
 		writeJSON(w, out)
@@ -496,10 +500,14 @@ type BreakerInfo struct {
 	Since       time.Time `json:"since"`
 	RetryAt     time.Time `json:"retryAt"`
 	LastFailure string    `json:"lastFailure"`
+	// Trial is the runner it's letting through: until that runner ends,
+	// RetryAt has passed but nothing else goes through.
+	Trial string `json:"trial,omitempty"`
 }
 
 // EventInfo is an event from the controller's history.
 type EventInfo struct {
+	ID       string    `json:"id"`
 	At       time.Time `json:"at"`
 	Severity string    `json:"severity"`
 	Kind     string    `json:"kind"`
@@ -659,9 +667,14 @@ func (c *AdminClient) Breakers(ctx context.Context) ([]BreakerInfo, error) {
 	return out, err
 }
 
-// Events lists the latest events, newest first.
-func (c *AdminClient) Events(ctx context.Context, limit int) ([]EventInfo, error) {
+// Events lists events newest first, a page of limit at a time, before an
+// event ID if one is given.
+func (c *AdminClient) Events(ctx context.Context, limit int, before string) ([]EventInfo, error) {
+	q := url.Values{"limit": {strconv.Itoa(limit)}}
+	if before != "" {
+		q.Set("before", before)
+	}
 	var out []EventInfo
-	err := c.do(ctx, http.MethodGet, "/events?limit="+strconv.Itoa(limit), nil, &out)
+	err := c.do(ctx, http.MethodGet, "/events?"+q.Encode(), nil, &out)
 	return out, err
 }

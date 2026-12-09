@@ -401,7 +401,11 @@ func TestAdminReadViews(t *testing.T) {
 	if err != nil || len(breakers) != 1 || breakers[0].ScaleSet != "other" || breakers[0].Server != "fsn1-01" || breakers[0].LastFailure != "z" {
 		t.Fatalf("breakers %+v %v", breakers, err)
 	}
-	events, err := c.Events(ctx, 5)
+	brk.sets[breakerKey{"other", a.id}].trial = "fc-probe"
+	if breakers, err := c.Breakers(ctx); err != nil || breakers[0].Trial != "fc-probe" {
+		t.Fatalf("breakers %+v %v", breakers, err)
+	}
+	events, err := c.Events(ctx, 5, "")
 	if err != nil || len(events) != 1 || events[0].Kind != "server-lost" || events[0].Severity != "warning" {
 		t.Fatalf("events %+v %v", events, err)
 	}
