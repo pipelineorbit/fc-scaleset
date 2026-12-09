@@ -205,8 +205,8 @@ func newCtlCommand(a actions) *cobra.Command {
 
 	scaleSet := &cobra.Command{Use: "scaleset", Short: "Pause or resume a scale set", Args: cobra.NoArgs}
 	for _, s := range []struct{ action, short, long string }{
-		{"pause", "Stop taking jobs for a scale set", "Close the scale set's message session, so GitHub sends it no more jobs. " +
-			"No runners are added or removed meanwhile; its runners carry on, and idle ones can still take jobs until their lifetime ends."},
+		{"pause", "Stop taking jobs for a scale set", "Close the scale set's message session, so GitHub sends it no more jobs, " +
+			"and remove its runners that aren't busy, through GitHub first. Busy runners finish their jobs."},
 		{"resume", "Take jobs for a paused scale set again", "Open the scale set's message session again, and scale it as usual."},
 	} {
 		scaleSet.AddCommand(&cobra.Command{
@@ -674,7 +674,7 @@ func ctlScaleSetPause(ctx context.Context, c CtlConfig) error {
 	case !out.Changed:
 		fmt.Fprintf(os.Stderr, "%s wasn't paused.\n", c.Target)
 	case paused:
-		fmt.Fprintf(os.Stderr, "Paused %s: GitHub sends it no more jobs, and its runners carry on.\n", c.Target)
+		fmt.Fprintf(os.Stderr, "Paused %s: GitHub sends it no more jobs, its runners that aren't busy are removed, and busy ones finish.\n", c.Target)
 	default:
 		fmt.Fprintf(os.Stderr, "Resumed %s: it listens for jobs again.\n", c.Target)
 	}
