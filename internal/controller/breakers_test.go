@@ -685,3 +685,20 @@ func TestAShortJobSettledFirstFreesTheServersTrialToo(t *testing.T) {
 	bs.ended(rn("t"), endExited)
 	require.Empty(t, bs.servers[server].trial)
 }
+
+func TestALateCallbackAboutATerminatedRunnerKeepsNothing(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	bs := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return now })
+	server := "s1"
+	rn := db.Runner{Name: "r", ScaleSet: "linux", ServerID: &server}
+	// Terminated by a report while a JobStarted for it was being handled.
+	bs.forget("r")
+	bs.listening(rn)
+	bs.vmRunning("r")
+	require.Empty(t, bs.listened)
+	require.Empty(t, bs.running)
+	// And what's kept of terminations doesn't grow either.
+	now = now.Add(settleWindow + time.Second)
+	bs.forget("other")
+	require.NotContains(t, bs.gone, "r")
+}

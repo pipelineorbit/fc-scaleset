@@ -208,14 +208,16 @@ type breakers struct {
 	// listened are the runners seen listening, counted once.
 	listened map[string]bool
 	// settled are exits a job message settled as short jobs, and when: an
-	// exit counted after its settlement mustn't count.
+	// exit counted after its settlement mustn't count. gone are runners
+	// terminated, and when: a late callback about one keeps nothing.
 	settled map[string]time.Time
+	gone    map[string]time.Time
 }
 
 func newBreakers(logger *slog.Logger, now func() time.Time) *breakers {
 	return &breakers{
 		logger: logger, now: now, servers: map[string]*breaker{}, sets: map[breakerKey]*breaker{},
-		running: map[string]bool{}, listened: map[string]bool{}, settled: map[string]time.Time{},
+		running: map[string]bool{}, listened: map[string]bool{}, settled: map[string]time.Time{}, gone: map[string]time.Time{},
 	}
 }
 
@@ -250,7 +252,9 @@ func placedAt(rn db.Runner) time.Time {
 func (bs *breakers) vmRunning(name string) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
-	bs.running[name] = true
+	if _, gone := bs.gone[name]; !gone {
+		bs.running[name] = true
+	}
 }
 
 // ended counts a runner's end against what it was probably the fault of.
@@ -301,7 +305,7 @@ func (bs *breakers) listening(rn db.Runner) {
 	}
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
-	if bs.listened[rn.Name] {
+	if _, gone := bs.gone[rn.Name]; gone || bs.listened[rn.Name] {
 		return
 	}
 	bs.listened[rn.Name] = true
@@ -330,11 +334,14 @@ func (bs *breakers) takeBack(name string) {
 	}
 }
 
-// prune forgets settlements too old for an exit to arrive after.
+// prune forgets settlements and terminations too old for a late
+// callback to arrive after.
 func (bs *breakers) prune(now time.Time) {
-	for name, at := range bs.settled {
-		if now.Sub(at) > settleWindow {
-			delete(bs.settled, name)
+	for _, m := range []map[string]time.Time{bs.settled, bs.gone} {
+		for name, at := range m {
+			if now.Sub(at) > settleWindow {
+				delete(m, name)
+			}
 		}
 	}
 }
@@ -425,8 +432,11 @@ func (bs *breakers) placed(scaleSet, serverID, runner string) {
 func (bs *breakers) forget(name string) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
+	now := bs.now()
+	bs.prune(now)
 	delete(bs.running, name)
 	delete(bs.listened, name)
+	bs.gone[name] = now
 	bs.freeTrial(name)
 }
 
