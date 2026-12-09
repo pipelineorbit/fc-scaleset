@@ -262,6 +262,9 @@ func TestAgentRequestsAreAnsweredInTime(t *testing.T) {
 			// Waits on something other than its context, such as a lock.
 			<-release
 		case agentapi.PathAssignments:
+			if r.URL.Query().Get("stuck") != "" {
+				<-release
+			}
 			time.Sleep(100 * time.Millisecond)
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -286,10 +289,15 @@ func TestAgentRequestsAreAnsweredInTime(t *testing.T) {
 	require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	require.Equal(t, `{"ok":true}`, rec.Body.String())
 
-	// A long poll's wait isn't limited.
+	// A long poll's wait doesn't count, but the rest of its handling does.
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, agentapi.PathAssignments, nil))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, agentapi.PathAssignments+"?wait=200ms", nil))
 	require.Equal(t, http.StatusNoContent, rec.Code)
+	rec = httptest.NewRecorder()
+	start = time.Now()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, agentapi.PathAssignments+"?wait=100ms&stuck=1", nil))
+	require.Less(t, time.Since(start), 5*time.Second)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }
 
 func TestScaleSetsWithRunnersKeepTheirIdentity(t *testing.T) {

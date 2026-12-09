@@ -312,18 +312,20 @@ func identityChanges(old, cur ScaleSetConfig) []string {
 	return changed
 }
 
-// withRequestTimeout gives every agent request but a long poll the
-// protocol's 15 seconds of handling, and answers 503 unavailable after
-// that. The answer is buffered and sent once the handler returns, so a
-// handler that waits on a lock past its context, or a slow reader, can't
-// hold a request longer.
+// withRequestTimeout gives every agent request the protocol's 15 seconds
+// of handling, not counting a long poll's wait, and answers 503
+// unavailable after that. The answer is buffered and sent once the
+// handler returns, so a handler that waits on a lock past its context, or
+// a slow reader, can't hold a request longer.
 func withRequestTimeout(h http.Handler, timeout time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		budget := timeout
 		if r.URL.Path == agentapi.PathAssignments {
-			h.ServeHTTP(w, r)
-			return
+			if wait, err := time.ParseDuration(r.URL.Query().Get("wait")); err == nil && wait > 0 {
+				budget += min(wait, agentapi.MaxWait)
+			}
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
 		buf := &bufferedResponse{header: http.Header{}}
 		done := make(chan any, 1)
