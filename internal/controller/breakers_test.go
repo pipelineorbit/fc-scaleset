@@ -596,3 +596,33 @@ func TestAHoldIgnoresServersThatTakeNoRunners(t *testing.T) {
 	server, _ := h.placedOn("fc-1")
 	require.Equal(t, "fsn1-03", server, "the cordoned servers can't take a runner to close their breakers")
 }
+
+func TestAnAgentRestartFreesATrialItEnded(t *testing.T) {
+	h := newHarness(t)
+	brk := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return h.srv.now() })
+	h.srv.fleet.breakers = brk
+	advance := h.fakeClock()
+	a := h.join("fsn1-01")
+	h.connect(a, run1)
+	for _, name := range []string{"x", "y", "z"} {
+		brk.ended(db.Runner{Name: name, ScaleSet: "linux", ServerID: &a.id, ServerName: a.name}, endBootFailed)
+	}
+	advance(breakerFirstWait)
+	// The runner let through is still registering when the agent restarts.
+	h.tx(func(q *db.Queries, rev int64) error {
+		ctx := context.Background()
+		if err := q.InsertRunner(ctx, db.InsertRunnerParams{Name: "fc-trial", ScaleSet: "linux", VCPUs: 2, MemoryMiB: 4096, DiskGiB: 20, CreatedAt: 1}); err != nil {
+			return err
+		}
+		_, err := q.MarkRegistering(ctx, db.MarkRegisteringParams{ServerID: &a.id, ServerName: a.name, Image: repo + "@sha256:1", Now: h.srv.now().UnixMilli(), Revision: rev, Name: "fc-trial"})
+		return err
+	})
+	brk.placed("linux", a.id, "fc-trial")
+	ok, _, _ := brk.allows("linux", a.id, false)
+	require.False(t, ok)
+
+	h.connect(a, agentapi.Run{Number: 2, ID: "bbbb"})
+	require.Equal(t, "terminated", h.runner("fc-trial").Phase)
+	ok, tr, _ := brk.allows("linux", a.id, false)
+	require.True(t, ok && tr.server, "the next runner goes through")
+}

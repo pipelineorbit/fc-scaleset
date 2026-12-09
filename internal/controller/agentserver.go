@@ -512,9 +512,13 @@ func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Their JIT configs go at once, not when an answer next shows them
-		// past starting: the agent may never ask again.
+		// past starting: the agent may never ask again. Their ends count
+		// against nobody, and a breaker's trial among them is freed.
 		for _, name := range stopped {
 			s.jit.drop(name)
+			if s.fleet.breakers != nil {
+				s.fleet.breakers.forget(name)
+			}
 		}
 		s.mu.Lock()
 		st.reset(run, s.now())
