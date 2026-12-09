@@ -697,8 +697,34 @@ func TestALateCallbackAboutATerminatedRunnerKeepsNothing(t *testing.T) {
 	bs.vmRunning("r")
 	require.Empty(t, bs.listened)
 	require.Empty(t, bs.running)
+	require.True(t, bs.gone["r"].listened, "its success counted, once")
 	// And what's kept of terminations doesn't grow either.
 	now = now.Add(settleWindow + time.Second)
 	bs.forget("other")
 	require.NotContains(t, bs.gone, "r")
+}
+
+func TestASuccessAfterItsRunnerWasTerminatedStillCountsOnce(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	bs := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return now })
+	server := "s1"
+	rn := func(name string) db.Runner {
+		return db.Runner{Name: name, ScaleSet: "linux", ServerID: &server, RegisteringAt: new(now.UnixMilli())}
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		bs.ended(rn(name), endExited)
+	}
+	now = now.Add(breakerFirstWait)
+	bs.placed("linux", server, "t")
+	// JobStarted and JobCompleted committed together; its exit report
+	// terminated it before the success was counted.
+	bs.forget("t")
+	bs.listening(rn("t"))
+	b := bs.sets[breakerKey{"linux", server}]
+	require.False(t, b.open, "the probe succeeded")
+
+	// A second report of the same success counts for nothing.
+	b.fail("d", now, now.Add(breakerProbation))
+	bs.listening(rn("t"))
+	require.Equal(t, []string{"d"}, b.fails)
 }

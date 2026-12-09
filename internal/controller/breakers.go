@@ -209,15 +209,23 @@ type breakers struct {
 	listened map[string]bool
 	// settled are exits a job message settled as short jobs, and when: an
 	// exit counted after its settlement mustn't count. gone are runners
-	// terminated, and when: a late callback about one keeps nothing.
+	// terminated: a late callback about one keeps nothing, and a late
+	// success of one still counts, once.
 	settled map[string]time.Time
-	gone    map[string]time.Time
+	gone    map[string]goneRunner
+}
+
+// goneRunner is a terminated runner: when, and whether it was counted as
+// listening.
+type goneRunner struct {
+	at       time.Time
+	listened bool
 }
 
 func newBreakers(logger *slog.Logger, now func() time.Time) *breakers {
 	return &breakers{
 		logger: logger, now: now, servers: map[string]*breaker{}, sets: map[breakerKey]*breaker{},
-		running: map[string]bool{}, listened: map[string]bool{}, settled: map[string]time.Time{}, gone: map[string]time.Time{},
+		running: map[string]bool{}, listened: map[string]bool{}, settled: map[string]time.Time{}, gone: map[string]goneRunner{},
 	}
 }
 
@@ -305,11 +313,20 @@ func (bs *breakers) listening(rn db.Runner) {
 	}
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
-	if _, gone := bs.gone[rn.Name]; gone || bs.listened[rn.Name] {
-		return
+	if g, gone := bs.gone[rn.Name]; gone {
+		// Terminated already: count it if it wasn't, and keep nothing.
+		if g.listened {
+			return
+		}
+		g.listened = true
+		bs.gone[rn.Name] = g
+	} else {
+		if bs.listened[rn.Name] {
+			return
+		}
+		bs.listened[rn.Name] = true
+		delete(bs.running, rn.Name)
 	}
-	bs.listened[rn.Name] = true
-	delete(bs.running, rn.Name)
 	now, placed := bs.now(), placedAt(rn)
 	if bs.server(*rn.ServerID).succeed(placed, now) {
 		bs.logger.Info("a breaker closed", "on", "server", "server", rn.ServerName, "runner", rn.Name)
@@ -337,11 +354,14 @@ func (bs *breakers) takeBack(name string) {
 // prune forgets settlements and terminations too old for a late
 // callback to arrive after.
 func (bs *breakers) prune(now time.Time) {
-	for _, m := range []map[string]time.Time{bs.settled, bs.gone} {
-		for name, at := range m {
-			if now.Sub(at) > settleWindow {
-				delete(m, name)
-			}
+	for name, at := range bs.settled {
+		if now.Sub(at) > settleWindow {
+			delete(bs.settled, name)
+		}
+	}
+	for name, g := range bs.gone {
+		if now.Sub(g.at) > settleWindow {
+			delete(bs.gone, name)
 		}
 	}
 }
@@ -435,8 +455,8 @@ func (bs *breakers) forget(name string) {
 	now := bs.now()
 	bs.prune(now)
 	delete(bs.running, name)
+	bs.gone[name] = goneRunner{at: now, listened: bs.listened[name] || bs.gone[name].listened}
 	delete(bs.listened, name)
-	bs.gone[name] = now
 	bs.freeTrial(name)
 }
 
