@@ -6,10 +6,12 @@
 # (.github/workflows/ci.yml). It changes the machine (users, systemd units,
 # packages, firewall rules), so don't run it anywhere else.
 #
-#   sudo -E host/test-e2e.sh up     start the controller and an agent
-#   sudo -E host/test-e2e.sh run    run a job on the scale set
-#   sudo -E host/test-e2e.sh down   stop both, check nothing's left, and
-#                                   delete the scale set from GitHub
+#   sudo host/test-e2e.sh up     start the controller and an agent
+#   sudo host/test-e2e.sh run    run a job on the scale set
+#   sudo host/test-e2e.sh down   stop both, check nothing's left, and
+#                                delete the scale set from GitHub
+#
+# Keep the variables below through sudo with --preserve-env=NAME,...
 #
 # up and down need E2E_ORG, E2E_APP_CLIENT_ID, E2E_APP_INSTALLATION_ID,
 # E2E_APP_PRIVATE_KEY (the key itself, kept on tmpfs), SCALE_SET and, for

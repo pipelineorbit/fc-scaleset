@@ -98,7 +98,7 @@ jobs:
       - name: Start a controller and an agent
         env:
           E2E_APP_PRIVATE_KEY: ${{ secrets.E2E_APP_PRIVATE_KEY }}
-        run: sudo -E host/test-e2e.sh up
+        run: sudo --preserve-env=IMAGE,SCALE_SET,E2E_ORG,E2E_APP_CLIENT_ID,E2E_APP_INSTALLATION_ID,E2E_APP_PRIVATE_KEY host/test-e2e.sh up
       - name: The test repository's name
         id: repo
         run: echo "name=${E2E_REPO#*/}" >>"$GITHUB_OUTPUT"
@@ -114,12 +114,12 @@ jobs:
       - name: Run a job in a microVM
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
-        run: sudo -E host/test-e2e.sh run
+        run: sudo --preserve-env=SCALE_SET,E2E_REPO,GH_TOKEN host/test-e2e.sh run
       - name: Stop, check nothing's left, delete the scale set
         if: always()
         env:
           E2E_APP_PRIVATE_KEY: ${{ secrets.E2E_APP_PRIVATE_KEY }}
-        run: sudo -E host/test-e2e.sh down
+        run: sudo --preserve-env=SCALE_SET,E2E_ORG,E2E_APP_CLIENT_ID,E2E_APP_INSTALLATION_ID,E2E_APP_PRIVATE_KEY host/test-e2e.sh down
       - name: Logs
         if: always()
         run: |
