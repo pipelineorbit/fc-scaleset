@@ -144,7 +144,7 @@ func TestFailuresCountAgainstWhatTheyAreTheFaultOf(t *testing.T) {
 	bs.ended(rn("h"), endExited)
 	bs.ended(rn("i"), endExited)
 	require.False(t, ok())
-	bs.takeBack("h")
+	bs.takeBack(rn("h"))
 	require.True(t, ok())
 }
 
@@ -253,7 +253,7 @@ func TestAnExitSettledBeforeItsEndIsntAFailure(t *testing.T) {
 	server := "s1"
 	rn := func(name string) db.Runner { return db.Runner{Name: name, ScaleSet: "linux", ServerID: &server} }
 	// The job message's settlement committed before the exit was counted.
-	bs.takeBack("b")
+	bs.takeBack(db.Runner{Name: "b", ScaleSet: "linux", ServerID: &server})
 	for _, name := range []string{"a", "b", "c"} {
 		bs.ended(rn(name), endExited)
 	}
@@ -272,11 +272,11 @@ func TestAShortJobCountsTheSameWhicheverMessageComesFirst(t *testing.T) {
 		}
 		shortJob := func(name string) {
 			if settleFirst {
-				bs.takeBack(name)
+				bs.takeBack(rn(name))
 				bs.ended(rn(name), endExited)
 			} else {
 				bs.ended(rn(name), endExited)
-				bs.takeBack(name)
+				bs.takeBack(rn(name))
 			}
 		}
 		b := bs.set("linux", server)
@@ -681,7 +681,7 @@ func TestAShortJobSettledFirstFreesTheServersTrialToo(t *testing.T) {
 	}
 	now = now.Add(breakerFirstWait)
 	bs.placed("linux", server, "t")
-	bs.takeBack("t")
+	bs.takeBack(rn("t"))
 	bs.ended(rn("t"), endExited)
 	require.Empty(t, bs.servers[server].trial)
 }
@@ -727,4 +727,33 @@ func TestASuccessAfterItsRunnerWasTerminatedStillCountsOnce(t *testing.T) {
 	b.fail("d", now, now.Add(breakerProbation))
 	bs.listening(rn("t"))
 	require.Equal(t, []string{"d"}, b.fails)
+}
+
+func TestAShortJobClosesTheServersBreakerItWasLetThrough(t *testing.T) {
+	server := "s1"
+	start := time.Unix(1_000_000, 0)
+	for _, settleFirst := range []bool{false, true} {
+		now := start
+		bs := newBreakers(slog.New(slog.DiscardHandler), func() time.Time { return now })
+		rn := func(name string) db.Runner {
+			return db.Runner{Name: name, ScaleSet: "linux", ServerID: &server, RegisteringAt: new(now.UnixMilli())}
+		}
+		for _, name := range []string{"a", "b", "c"} {
+			bs.ended(rn(name), endBootFailed)
+		}
+		now = now.Add(breakerFirstWait)
+		bs.placed("linux", server, "t")
+		// Its job was so short the guest exited before JobStarted came.
+		if settleFirst {
+			bs.takeBack(rn("t"))
+			bs.ended(rn("t"), endExited)
+		} else {
+			bs.ended(rn("t"), endExited)
+			bs.takeBack(rn("t"))
+		}
+		require.False(t, bs.servers[server].open, "settle first: %v", settleFirst)
+		if b := bs.sets[breakerKey{"linux", server}]; b != nil {
+			require.Empty(t, b.fails, "settle first: %v", settleFirst)
+		}
+	}
 }

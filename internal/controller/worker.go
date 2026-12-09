@@ -461,8 +461,7 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	w.scaleMu.Lock()
 	defer w.scaleMu.Unlock()
 	var servers []*string
-	var settled []string
-	var started []db.Runner
+	var settled, started []db.Runner
 	err := w.tx(ctx, func(q *db.Queries, rev, now int64) error {
 		settled, started = settled[:0], started[:0]
 		if w.failRecord != nil {
@@ -486,10 +485,15 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 		}
 		settle := func(name string) error {
 			n, err := q.SettleExit(ctx, db.SettleExitParams{Name: name, Since: now - settleWindow.Milliseconds()})
-			if n > 0 {
-				settled = append(settled, name)
+			if err != nil || n == 0 {
+				return err
 			}
-			return err
+			rn, err := q.GetRunner(ctx, name)
+			if err != nil {
+				return err
+			}
+			settled = append(settled, rn)
+			return nil
 		}
 		for _, j := range msg.JobStartedMessages {
 			if err := record(j.JobMessageBase, j.RunnerName, ""); err != nil {
@@ -536,8 +540,8 @@ func (w *worker) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 		for _, rn := range started {
 			w.breakers.listening(rn)
 		}
-		for _, name := range settled {
-			w.breakers.takeBack(name)
+		for _, rn := range settled {
+			w.breakers.takeBack(rn)
 		}
 	}
 	for _, j := range msg.JobStartedMessages {

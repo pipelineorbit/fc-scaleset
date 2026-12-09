@@ -287,6 +287,7 @@ func (bs *breakers) ended(rn db.Runner, reason string) {
 		if b := bs.sets[breakerKey{rn.ScaleSet, server}]; b != nil && b.shortJob(rn.Name, placed, now) {
 			bs.logger.Info("a breaker closed", "on", "scale set", "scaleSet", rn.ScaleSet, "server", rn.ServerName, "runner", rn.Name, "reason", "it ran a short job")
 		}
+		bs.serverSucceeded(rn, now)
 		return
 	}
 	switch {
@@ -337,17 +338,42 @@ func (bs *breakers) listening(rn db.Runner) {
 }
 
 // takeBack takes back the failure a runner's exit counted: a job message
-// showed it ran a short job.
-func (bs *breakers) takeBack(name string) {
+// showed it ran a short job. That also shows its server works.
+func (bs *breakers) takeBack(rn db.Runner) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	now := bs.now()
 	bs.prune(now)
-	bs.settled[name] = now
+	bs.settled[rn.Name] = now
 	for k, b := range bs.sets {
-		if b.takeBack(name, now) {
-			bs.logger.Info("a breaker closed", "on", "scale set", "scaleSet", k.scaleSet, "runner", name, "reason", "its exit was a short job")
+		if b.takeBack(rn.Name, now) {
+			bs.logger.Info("a breaker closed", "on", "scale set", "scaleSet", k.scaleSet, "runner", rn.Name, "reason", "its exit was a short job")
 		}
+	}
+	bs.serverSucceeded(rn, now)
+}
+
+// serverSucceeded counts a runner that ran a job as a success for its
+// server, once: it booted a microVM there whose runner connected. The
+// caller holds bs.mu.
+func (bs *breakers) serverSucceeded(rn db.Runner, now time.Time) {
+	if rn.ServerID == nil {
+		return
+	}
+	if g, gone := bs.gone[rn.Name]; gone {
+		if g.listened {
+			return
+		}
+		g.listened = true
+		bs.gone[rn.Name] = g
+	} else {
+		if bs.listened[rn.Name] {
+			return
+		}
+		bs.listened[rn.Name] = true
+	}
+	if bs.server(*rn.ServerID).succeed(placedAt(rn), now) {
+		bs.logger.Info("a breaker closed", "on", "server", "server", rn.ServerName, "runner", rn.Name, "reason", "it ran a job")
 	}
 }
 
