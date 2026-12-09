@@ -6,7 +6,7 @@ The documentation is published at
 | Path | Contains |
 |---|---|
 | [guide/](guide/introduction.md) | Using fc-scaleset |
-| [design/](design/index.md) | The design of the controller and agents |
+| [design/](design/index.md) | The Architecture section: how the controller and agents work |
 | [diagrams/](diagrams/src/README.md) | Hand-drawn SVG diagrams, generated from code in `diagrams/src` |
 | [.vitepress/](.vitepress/config.mts) | The site's configuration and theme ([VitePress](https://vitepress.dev)) |
 

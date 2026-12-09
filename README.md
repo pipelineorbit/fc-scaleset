@@ -72,7 +72,7 @@ Everything is on the [documentation site](https://pipelineorbit.github.io/fc-sca
 - [Runner images](https://pipelineorbit.github.io/fc-scaleset/guide/images)
   and the [web UI](https://pipelineorbit.github.io/fc-scaleset/guide/web-ui).
 - [Security](https://pipelineorbit.github.io/fc-scaleset/guide/security) and
-  the [design](https://pipelineorbit.github.io/fc-scaleset/design/): how it
+  the [architecture](https://pipelineorbit.github.io/fc-scaleset/design/): how it
   works, its trust boundaries and what's still open.
 
 Use runners only for private repositories you trust: a pull request from a

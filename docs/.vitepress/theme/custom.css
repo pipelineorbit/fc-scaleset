@@ -41,3 +41,17 @@
   border-radius: 10px;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.12);
 }
+
+/* No nav links in the top bar: show the theme switch and GitHub link from
+   768px instead of hiding them in the "..." menu until 1280px. */
+@media (min-width: 768px) {
+  .VPNavBar .VPNavBarAppearance,
+  .VPNavBar .VPNavBarSocialLinks {
+    display: flex;
+    align-items: center;
+  }
+
+  .VPNavBar .VPNavBarExtra {
+    display: none;
+  }
+}

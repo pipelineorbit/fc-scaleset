@@ -3,8 +3,8 @@
 The controller runs once, on any machine the agents can reach. It runs a
 listener for each scale set on GitHub, decides how many runners each needs,
 places them on servers, asks GitHub for their JIT configs, and tells each
-server's agent what to run. It never runs a microVM itself. The
-[design](/design/02-controller) has the details; this page is what you'll
+server's agent what to run. It never runs a microVM itself. Its
+[architecture page](/design/02-controller) has the details; this page is what you'll
 configure and run.
 
 ## Configuration
@@ -30,7 +30,7 @@ scaleSets:
     diskGiB: 75
 ```
 
-The [design](/design/02-controller#the-config-file) lists every setting and
+The [architecture](/design/02-controller#the-config-file) lists every setting and
 its default. The controller reads the file strictly and lists every problem
 at once. Among other things, it refuses:
 

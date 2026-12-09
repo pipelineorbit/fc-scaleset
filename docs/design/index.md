@@ -1,4 +1,4 @@
-# The design: one controller, many servers
+# Architecture: one controller, many servers
 
 These documents describe the controller and agent architecture implemented
 in this repository. For installation and routine operations, start with the

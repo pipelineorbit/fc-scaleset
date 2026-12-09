@@ -2,8 +2,8 @@
 
 The agent runs on every server, as root. It prepares the host, installs
 Firecracker, pulls runner images, and boots and stops microVMs so that the
-server matches what the controller assigns it. It never talks to GitHub. The
-[design](/design/03-agent) has the details; this page is what you'll
+server matches what the controller assigns it. It never talks to GitHub. Its
+[architecture page](/design/03-agent) has the details; this page is what you'll
 configure and see.
 
 ![What an agent does when it starts, and the loops it runs](../diagrams/agent.svg)
@@ -21,7 +21,7 @@ network:
   allow: [10.20.0.15:443]   # private addresses guests may reach, with a port where possible
 ```
 
-The [design](/design/03-agent#configuration) lists every setting and its
+The [architecture](/design/03-agent#configuration) lists every setting and its
 default. The agent reads the file strictly: a key it doesn't know is an
 error, and it lists every problem at once. It refuses:
 

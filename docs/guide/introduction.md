@@ -33,7 +33,7 @@ fc-scaleset has a **controller** that runs many scale sets and **agents**
 that run microVMs on your servers. Run both on one machine or keep the
 controller separate from the fleet. The [Quickstart](./quickstart) gets one
 server running a job; [Installing](./install) and [Operating](./operating)
-cover a fleet, upgrades and backups. The [design](/design/) describes the architecture;
+cover a fleet, upgrades and backups. The [architecture](/design/) pages describe how it works;
 the [roadmap](./roadmap) records the completed build and later work.
 
 ## Read on
@@ -41,7 +41,7 @@ the [roadmap](./roadmap) records the completed build and later work.
 - [Quickstart](./quickstart): one server running a job in a microVM.
 - [Concepts](./concepts): scale sets, runners, servers, the controller and
   agents, and how a job flows through them.
-- [The design](/design/): the controller, agents, protocol, storage, UI,
+- [Architecture](/design/): the controller, agents, protocol, storage, UI,
   failures and security in detail.
 - [Runner images](/design/09-runner-images): the contract any guest image
   meets.

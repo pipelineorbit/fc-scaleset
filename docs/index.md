@@ -16,7 +16,7 @@ hero:
       text: Introduction
       link: /guide/introduction
     - theme: alt
-      text: Read the design
+      text: Architecture
       link: /design/
     - theme: alt
       text: GitHub

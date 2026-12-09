@@ -28,18 +28,60 @@ function linkOutsideDocs(md: any) {
   })
 }
 
-const design = [
-  { text: 'Overview', link: '/design/01-overview' },
-  { text: 'Controller', link: '/design/02-controller' },
-  { text: 'Agent', link: '/design/03-agent' },
-  { text: 'Agent protocol', link: '/design/04-agent-protocol' },
-  { text: 'Storage', link: '/design/05-storage' },
-  { text: 'Web UI and metrics', link: '/design/06-web-ui' },
-  { text: 'Failures', link: '/design/07-failures' },
-  { text: 'Security', link: '/design/08-security' },
-  { text: 'Runner images', link: '/design/09-runner-images' },
-  { text: 'GHE.com and GHES', link: '/design/10-github-enterprise' },
-  { text: 'Migration and plan', link: '/design/11-migration-and-plan' },
+// One sidebar on every page, in reading order: start, install and run, each
+// component, then how it works inside. The top bar holds only search, the
+// theme switch and GitHub.
+const sidebar = [
+  {
+    text: 'Getting started',
+    items: [
+      { text: 'Introduction', link: '/guide/introduction' },
+      { text: 'Quickstart', link: '/guide/quickstart' },
+      { text: 'Concepts', link: '/guide/concepts' },
+    ],
+  },
+  {
+    text: 'Install and operate',
+    items: [
+      { text: 'Installing', link: '/guide/install' },
+      { text: 'Operating', link: '/guide/operating' },
+    ],
+  },
+  {
+    text: 'Components',
+    items: [
+      { text: 'The controller', link: '/guide/controller' },
+      { text: 'The agent', link: '/guide/agent' },
+      { text: 'Runner images', link: '/guide/images' },
+      { text: 'Web UI and metrics', link: '/guide/web-ui' },
+    ],
+  },
+  {
+    text: 'Architecture',
+    collapsed: false,
+    items: [
+      { text: 'How it fits together', link: '/design/' },
+      { text: 'Overview', link: '/design/01-overview' },
+      { text: 'Controller', link: '/design/02-controller' },
+      { text: 'Agent', link: '/design/03-agent' },
+      { text: 'Agent protocol', link: '/design/04-agent-protocol' },
+      { text: 'Storage', link: '/design/05-storage' },
+      { text: 'Web UI and metrics', link: '/design/06-web-ui' },
+      { text: 'Failures', link: '/design/07-failures' },
+      { text: 'Security', link: '/design/08-security' },
+      { text: 'Runner images', link: '/design/09-runner-images' },
+      { text: 'GHE.com and GHES', link: '/design/10-github-enterprise' },
+      { text: 'Migration and plan', link: '/design/11-migration-and-plan' },
+    ],
+  },
+  {
+    text: 'Project',
+    items: [
+      { text: 'Status and roadmap', link: '/guide/roadmap' },
+      { text: 'Security', link: '/guide/security' },
+      { text: 'Contributing', link: `${repo}/blob/main/CONTRIBUTING.md` },
+    ],
+  },
 ]
 
 export default defineConfig({
@@ -56,48 +98,7 @@ export default defineConfig({
   },
   themeConfig: {
     logo: '/logo.svg',
-    nav: [
-      { text: 'Quickstart', link: '/guide/quickstart' },
-      { text: 'Guide', link: '/guide/introduction', activeMatch: '/guide/(?!quickstart)' },
-      { text: 'Design', link: '/design/', activeMatch: '/design/' },
-      { text: 'Contributing', link: `${repo}/blob/main/CONTRIBUTING.md` },
-    ],
-    sidebar: {
-      '/guide/': [
-        {
-          text: 'Getting started',
-          items: [
-            { text: 'Introduction', link: '/guide/introduction' },
-            { text: 'Quickstart', link: '/guide/quickstart' },
-            { text: 'Concepts', link: '/guide/concepts' },
-          ],
-        },
-        {
-          text: 'Running it',
-          items: [
-            { text: 'Installing', link: '/guide/install' },
-            { text: 'Operating', link: '/guide/operating' },
-          ],
-        },
-        {
-          text: 'Using it',
-          items: [
-            { text: 'Runner images', link: '/guide/images' },
-            { text: 'The controller', link: '/guide/controller' },
-            { text: 'The agent', link: '/guide/agent' },
-            { text: 'Web UI and metrics', link: '/guide/web-ui' },
-          ],
-        },
-        {
-          text: 'Project',
-          items: [
-            { text: 'Status and roadmap', link: '/guide/roadmap' },
-            { text: 'Security', link: '/guide/security' },
-          ],
-        },
-      ],
-      '/design/': [{ text: 'Design', items: [{ text: 'About the design', link: '/design/' }, ...design] }],
-    },
+    sidebar,
     socialLinks: [{ icon: 'github', link: repo }],
     editLink: {
       pattern: `${repo}/edit/main/docs/:path`,
