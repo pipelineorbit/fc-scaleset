@@ -89,7 +89,13 @@ jobs:
       - name: Set up the host
         run: |
           chmod +x bin/fc-scaleset
+          # Stage, move the join-token file, then install for real: the
+          # installer must bootstrap with the path agent.yaml names.
+          sudo host/install.sh one-server --binary bin/fc-scaleset --no-start
+          sudo sed -i 's|^joinTokenFile:.*|joinTokenFile: /etc/fc-scaleset/staged-token|' /etc/fc-scaleset/agent.yaml
           sudo host/install.sh one-server --binary bin/fc-scaleset
+          sudo test -e /etc/fc-scaleset/staged-token -o -e /var/lib/fc-scaleset/agent/identity.json
+          sudo test ! -e /etc/fc-scaleset/join-token
           source versions.env
           firecracker=/var/lib/fc-scaleset/bin/firecracker-$FIRECRACKER_VERSION
           for ((i=0; i<180; i++)); do
@@ -99,6 +105,9 @@ jobs:
             sleep 2
           done
           sudo test -x "$firecracker/firecracker"
+          # The agent joined with the staged token and then deleted it.
+          sudo test -f /var/lib/fc-scaleset/agent/identity.json
+          sudo test ! -e /etc/fc-scaleset/staged-token
           sudo systemctl stop fc-scaleset-agent
           sudo /usr/local/bin/fc-scaleset agent network apply
           echo "FIRECRACKER_DIR=$firecracker" >> "$GITHUB_ENV"

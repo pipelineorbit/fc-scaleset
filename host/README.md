@@ -101,9 +101,11 @@ download against a hash built into the binary, not one fetched beside it.
 ### Staging and reruns
 
 `--no-start` installs files without starting services. Use it to edit
-configuration and place credential files before starting. For a staged
-one-server install, start the controller and create a join-token file for
-the agent before starting it.
+configuration and place credential files before starting. To finish a
+staged one-server install, run `install.sh one-server` again without
+`--no-start`: it starts the controller, writes a short-lived join token to
+the `joinTokenFile` that `agent.yaml` names (unless the agent already has
+an identity), and starts the agent.
 
 Reruns install the binary and units, preserve existing configuration,
 credentials and state, and enable/start inactive services only. They do

@@ -29,8 +29,8 @@ one-server install becomes a controller and an agent on the same machine.
    ([Controller](02-controller.md#installing-and-upgrading)). The agent uses
    `/var/lib/fc-scaleset`; do not discard its new persistent identity when
    cleaning up old images or journals. Use `--no-start` to stage configuration
-   first; start the controller and make the agent's join-token file before
-   starting the staged agent.
+   first, then run the installer again without it: that starts the controller,
+   makes the agent's join-token file and starts the agent.
 3. Write the scale set into `/etc/fc-scaleset/controller.yaml` from the old env
    file (table below), and reload the controller. An image pinned by digest
    in the env file has to be a build that meets the runner contract: older

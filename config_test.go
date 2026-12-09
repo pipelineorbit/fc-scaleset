@@ -92,6 +92,30 @@ func TestInstallerConfigurationExamples(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestAgentPathsForInstaller(t *testing.T) {
+	dir := t.TempDir()
+	run := func(yaml string) (string, error) {
+		path := filepath.Join(dir, "agent.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(yaml), 0o600))
+		cmd := newCommand(defaultActions())
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"agent", "paths", "--config", path})
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	example, err := os.ReadFile("host/agent.yaml.example")
+	require.NoError(t, err)
+	out, err := run(string(example))
+	require.NoError(t, err)
+	assert.Equal(t, "/var/lib/fc-scaleset\n/etc/fc-scaleset/join-token\n", out)
+	out, err = run("controller: https://ctl.example:8443\nstateDir: /srv/fcs\njoinTokenFile: /root/token\n")
+	require.NoError(t, err)
+	assert.Equal(t, "/srv/fcs\n/root/token\n", out)
+	_, err = run("controller: https://ctl.example:8443\nstateDir: relative\n")
+	require.Error(t, err)
+}
+
 func TestSmokeAndImagePullCommands(t *testing.T) {
 	var smokeCfg SmokeConfig
 	var pullCfg PullConfig

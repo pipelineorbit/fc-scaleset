@@ -87,6 +87,8 @@ if [[ $role != controller ]]; then
   if [[ -e /etc/fc-scaleset/agent.yaml ]]; then
     [[ -z $controller && -z $token && -z $ca ]] ||
       die "agent.yaml already exists; edit it there instead of passing connection options"
+    "$binary" agent paths --config /etc/fc-scaleset/agent.yaml >/dev/null ||
+      die "agent.yaml doesn't validate with this binary; fix it, then rerun"
   elif [[ $role == agent ]]; then
     [[ -n $controller && -n $token ]] || die "a new agent needs --controller and --join-token-file"
     [[ -f $token && -s $token && ! -L $token ]] || die "join-token-file must be a nonempty regular file"
@@ -164,17 +166,28 @@ if ((start)); then
     systemctl enable --now fc-scaleset-controller.service
     systemctl enable --now fc-scaleset-backup.timer
   fi
-  if [[ $role == one-server && ! -e /var/lib/fc-scaleset/agent/identity.json && ! -e /etc/fc-scaleset/join-token ]]; then
+  if [[ $role == one-server ]]; then
+    # A staged install may have changed these paths in agent.yaml.
+    paths=$(/usr/local/bin/fc-scaleset agent paths --config /etc/fc-scaleset/agent.yaml) ||
+      die "agent.yaml doesn't validate; fix it, then rerun"
+    mapfile -t paths <<<"$paths"
+    ((${#paths[@]} == 2)) && [[ ${paths[0]} == /* && ${paths[1]} == /* ]] ||
+      die "unexpected agent paths from agent.yaml"
+    identity=${paths[0]}/agent/identity.json joinToken=${paths[1]}
+    [[ ! -L $joinToken ]] || die "refusing a symlink at $joinToken"
+  fi
+  if [[ $role == one-server && ! -e $identity && ! -e $joinToken ]]; then
+    [[ -d $(dirname "$joinToken") ]] || die "the directory for $joinToken doesn't exist"
     end=$((SECONDS + 60))
     until /usr/local/bin/fc-scaleset ctl servers >/dev/null 2>&1; do
       ((SECONDS < end)) || die "controller admin socket not ready after 60s; inspect journalctl -u fc-scaleset-controller"
       sleep 1
     done
     # A join token is allowed on disk until the agent deletes it after joining.
-    tmp=$(mktemp /etc/fc-scaleset/.join-token.XXXXXXXX)
+    tmp=$(mktemp "$(dirname "$joinToken")/.join-token.XXXXXXXX")
     chmod 0600 "$tmp"
     /usr/local/bin/fc-scaleset ctl join-token create --ttl 10m --uses 1 >"$tmp"
-    mv -T "$tmp" /etc/fc-scaleset/join-token
+    mv -T "$tmp" "$joinToken"
   fi
   [[ $role == controller ]] || systemctl enable --now fc-scaleset-agent.service
 fi

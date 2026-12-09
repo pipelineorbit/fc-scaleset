@@ -94,6 +94,26 @@ func newAgentCommand(a actions) *cobra.Command {
 		network.AddCommand(sub)
 	}
 	cmd.AddCommand(network)
+	var pathsConfig string
+	paths := &cobra.Command{
+		Use:   "paths",
+		Short: "Print the state directory and join-token file, one per line, from the agent's configuration",
+		// For host/install.sh, which must not parse YAML itself.
+		Hidden:        true,
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := agent.LoadConfig(pathsConfig)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\n%s\n", cfg.StateDir, cfg.JoinTokenFile)
+			return err
+		},
+	}
+	paths.Flags().StringVar(&pathsConfig, "config", agent.DefaultConfigFile, "The agent's configuration file")
+	cmd.AddCommand(paths)
 	return cmd
 }
 
