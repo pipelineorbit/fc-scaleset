@@ -125,29 +125,57 @@ run() {
       --jq ".[] | select(.displayTitle == \"$title\") | .databaseId" | head -n 1)
   done
   echo "Dispatched https://github.com/$E2E_REPO/actions/runs/$id"
+  # Whatever ends this early, a failure or the job being cancelled, the
+  # run mustn't wait on for a runner that's gone.
+  dispatched=$id
+  trap cancelRun EXIT
+  trap 'exit 1' INT TERM
 
   # Booting takes a minute or two; pulling the image the first time, longer.
   end=$((SECONDS + 20 * 60))
+  local answer
   while :; do
-    read -r status conclusion < <(gh run view "$id" -R "$E2E_REPO" --json status,conclusion --jq '.status + " " + .conclusion')
-    [[ $status == completed ]] && break
-    if ((SECONDS >= end)); then
-      gh run cancel "$id" -R "$E2E_REPO" || true
-      fail "the run didn't finish within 20 minutes"
+    ((SECONDS < end)) || fail "the run didn't finish within 20 minutes"
+    # A failed check is tried again.
+    if answer=$(gh run view "$id" -R "$E2E_REPO" --json status,conclusion --jq '.status + " " + .conclusion'); then
+      read -r status conclusion <<<"$answer"
+      [[ $status == completed ]] && break
     fi
     sleep 10
   done
+  dispatched=""
   [[ $conclusion == success ]] || fail "the run ended $conclusion"
 
   # It ran on one of this scale set's runners, in a microVM here.
   local runner
   runner=$(gh api "repos/$E2E_REPO/actions/runs/$id/jobs" --jq '.jobs[0].runner_name')
   [[ $runner == fc-* ]] || fail "the job ran on $runner, not on one of fc-scaleset's runners"
-  journalctl -u fc-scaleset-controller --no-pager -o cat | grep -F "msg=\"a job completed\"" | grep -F "runner=$runner" | grep -qF "result=succeeded" ||
-    fail "the controller didn't see $runner's job complete"
-  journalctl -u fc-scaleset-agent --no-pager -o cat | grep -F "msg=\"runner listening\"" | grep -qF "runner=$runner" ||
-    fail "the agent didn't see $runner listen"
+  # GitHub can say the run succeeded before the controller hears.
+  waitFor 60 "the controller to see $runner's job complete" logged fc-scaleset-controller "a job completed" "runner=$runner" "result=succeeded"
+  waitFor 10 "the agent's log of $runner listening" logged fc-scaleset-agent "runner listening" "runner=$runner"
   echo "The job ran on $runner and succeeded"
+}
+
+dispatched=""
+
+# cancelRun cancels the dispatched run if it didn't finish.
+cancelRun() {
+  if [[ -n $dispatched ]]; then
+    echo "Cancelling run $dispatched" >&2
+    gh run cancel "$dispatched" -R "$E2E_REPO" >/dev/null || true
+  fi
+}
+
+# logged reports whether a unit logged a message with all the given
+# attributes.
+logged() {
+  local unit=$1 msg=$2 lines
+  shift 2
+  lines=$(journalctl -u "$unit" --no-pager -o cat | grep -F "msg=\"$msg\"")
+  for attr; do
+    lines=$(grep -F "$attr" <<<"$lines")
+  done
+  [[ -n $lines ]]
 }
 
 down() {
