@@ -21,9 +21,9 @@ isolation of each job and the handling of secrets come first.
 - The agent checks Firecracker downloads against hashes pinned in
   [versions.env](../../versions.env) and built into the binary. The local
   installer does not download release binaries.
-- Each release carries a signed attestation of the workflow run that built
-  it. Check it before installing
-  ([Get a release](./install#get-a-release)).
+- Each release carries `SHA256SUMS`, and a signed attestation of the
+  workflow run that built it. Check the attestation too where it matters
+  ([Additional checks](./install#additional-checks)).
 - Registry responses and images are untrusted: sizes and paths are
   checked, and the unprivileged `fcs-image` user prepares root file systems.
 

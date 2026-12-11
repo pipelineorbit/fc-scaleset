@@ -162,9 +162,18 @@ tags.
    approval in the `release` environment. Approve it from the run's page.
    It attests the files, publishes the release, and checks what it
    published.
+5. The `verify` job then gets the published release on a fresh runner the
+   ways the docs show: the Quickstart's commands and Installing's cosign
+   commands, both as written, and `gh attestation verify`. It installs it
+   all in one and boots the runner image.
 
 Releases are immutable: a published one can't be changed or replaced. If a
-release is wrong, release a new version.
+release is wrong, or `verify` fails, fix it and release a new version, and
+say in the broken release's notes which one replaces it.
+
+Renovate proposes cosign updates in `versions.env`. Set the new
+`COSIGN_SHA256` there and in Installing's cosign commands: a test fails
+until both match.
 
 ## AI-assisted contributions
 

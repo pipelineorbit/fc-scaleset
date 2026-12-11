@@ -134,7 +134,7 @@ source-address isolation, pinned Firecracker hashes and fc-runner-images'
    updated installation guides, and the single service removed. No installer
    release downloads or automatic restarts of active services. Releases are
    versioned, immutable and carry a build provenance attestation, which
-   `gh attestation verify` and `get.sh` check. Still later: reproducible
+   cosign or `gh attestation verify` checks. Still later: reproducible
    builds, so anyone can rebuild a tag and compare.
 
 ## Testing

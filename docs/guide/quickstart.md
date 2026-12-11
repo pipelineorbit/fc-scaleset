@@ -13,9 +13,6 @@ You need:
   for the guest, plus what the host needs.
 - **A GitHub organization** you administer, with a private repository to
   test in.
-- **The [GitHub CLI](https://cli.github.com)**, signed in, to download the
-  release and check where it was built. Use another machine if you'd rather
-  not install it on the server, and copy the archive over.
 
 ## 1. Check the server
 
@@ -28,27 +25,30 @@ stat -fc %T /sys/fs/cgroup   # cgroup2fs
 If `/dev/kvm` is missing, turn on virtualization in the firmware, or use a
 server or VM type that offers nested virtualization.
 
-## 2. Download and check a release
+## 2. Download a release
 
-Download the latest release, check that this repository's release workflow
-built it from the release's tag, and unpack it:
+On the server, download the latest release, check it against the release's
+SHA-256 checksums, and unpack it:
 
 ```sh
-VERSION=$(gh release view -R pipelineorbit/fc-scaleset --json tagName --jq .tagName) &&
-gh release download "$VERSION" -R pipelineorbit/fc-scaleset \
-  --pattern "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
-gh attestation verify "fc-scaleset-$VERSION-linux-amd64.tar.gz" \
-  --repo pipelineorbit/fc-scaleset \
-  --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml \
-  --source-ref "refs/tags/$VERSION" --deny-self-hosted-runners &&
+VERSION=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/pipelineorbit/fc-scaleset/releases/latest) &&
+VERSION=${VERSION##*/} &&
+base=https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION &&
+curl -fLO "$base/fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+curl -fLO "$base/SHA256SUMS" &&
+grep "  fc-scaleset-$VERSION-linux-amd64.tar.gz$" SHA256SUMS | sha256sum -c &&
 tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 cd "fc-scaleset-$VERSION"
 ```
 
-Each step runs only if the one before succeeded: never unpack or install an
-archive that failed its check. The archive holds the binary with the
-dashboard built in, and the installer. [Installing](./install#get-a-release) covers the other ways to
-check it, `get.sh`, and building from source.
+The first two lines find the latest release; to install another one, set
+`VERSION` to it instead, such as `v0.1.0`. Each step runs only if the one
+before succeeded, so nothing is unpacked if the checksum doesn't match. The
+archive holds the binary with the dashboard built in, and the installer.
+
+The checksum catches a corrupted or incomplete download. To also check that
+this repository's release workflow built the archive from the release's
+tag, see [Additional checks](./install#additional-checks).
 
 ## 3. Create a GitHub App
 

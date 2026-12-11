@@ -171,12 +171,18 @@ organizations with different trust:
 - Releases are built from the committed lockfiles (`go.sum`, and
   `package-lock.json` with `npm ci`) and a pinned sqlc, with `govulncheck` in
   CI. Renovate proposes updates.
-- The installer uses a local binary only. It doesn't download release
-  archives or trust checksums downloaded beside them. Releases are checked
-  before installing instead: each one carries a build provenance
-  attestation, signed through Sigstore by the release workflow, which
-  `gh attestation verify` checks against this repository, the workflow and
-  the release's tag ([Installing](/guide/install#get-a-release)). Only
+- The installer uses a local binary only. It downloads no fc-scaleset or
+  Firecracker files, only the distribution's packages through `apt-get`,
+  which apt checks against the distribution's signing keys. People
+  download a release with `curl` and check it against the release's
+  `SHA256SUMS`, as with GitHub's own runner. That catches a corrupted
+  download, not a changed release, since the checksums come from the same
+  place. The additional check is each release's build provenance
+  attestation, signed through Sigstore by the release workflow, which cosign
+  or `gh attestation verify` (2.102.0 or newer, as older versions matched
+  the workflow and tag more loosely) checks against this repository, the
+  workflow and the release's tag
+  ([Additional checks](/guide/install#additional-checks)). Only
   maintainers can push `v*` tags, the publish job waits for a maintainer's
   approval in the `release` environment and pins its actions to commits,
   and releases are immutable once published. The attestation shows where a
