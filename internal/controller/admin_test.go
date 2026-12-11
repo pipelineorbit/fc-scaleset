@@ -424,3 +424,20 @@ func TestEventsKeepOnlySafeText(t *testing.T) {
 		t.Fatalf("%+v %v", events, err)
 	}
 }
+
+func TestServersShowTheirAgentVersion(t *testing.T) {
+	h := newHarness(t)
+	h.connect(h.join("fsn1-01"), run1)
+	h.join("fsn1-02")
+	servers, err := adminFor(t, h).Servers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := map[string]string{}
+	for _, s := range servers {
+		versions[s.Name] = s.AgentVersion
+	}
+	if want := map[string]string{"fsn1-01": "test", "fsn1-02": ""}; !maps.Equal(versions, want) {
+		t.Fatalf("versions %v, want %v", versions, want)
+	}
+}

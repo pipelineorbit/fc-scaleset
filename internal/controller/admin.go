@@ -156,6 +156,9 @@ type ServerInfo struct {
 	Cordoned bool            `json:"cordoned"`
 	Draining bool            `json:"draining"`
 	Facts    json.RawMessage `json:"facts"`
+	// AgentVersion is the version its agent last connected or reported
+	// with, or empty when it hasn't since the controller started.
+	AgentVersion string `json:"agentVersion,omitempty"`
 }
 
 const (
@@ -271,10 +274,14 @@ func adminHandler(d adminDeps) http.Handler {
 		}
 		out := make([]ServerInfo, 0, len(servers))
 		for _, s := range servers {
-			out = append(out, ServerInfo{
+			info := ServerInfo{
 				Name: s.Name, ID: s.ID, Labels: labelsOf(s.Labels), LastSeenAt: time.UnixMilli(s.LastSeenAt),
 				Health: health(s.ID), Cordoned: s.Cordoned != 0, Draining: s.Draining != 0, Facts: json.RawMessage(s.Facts),
-			})
+			}
+			if d.agents != nil {
+				info.AgentVersion = d.agents.webTelemetry(s.ID).agentVersion
+			}
+			out = append(out, info)
 		}
 		writeJSON(w, out)
 	})

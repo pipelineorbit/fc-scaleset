@@ -365,7 +365,7 @@ func ctlServers(ctx context.Context, c CtlConfig) error {
 		return json.NewEncoder(os.Stdout).Encode(servers)
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tLAST SEEN\tLABELS\tSTATE")
+	fmt.Fprintln(w, "NAME\tVERSION\tLAST SEEN\tLABELS\tSTATE")
 	for _, s := range servers {
 		state := s.Health
 		switch {
@@ -382,7 +382,11 @@ func ctlServers(ctx context.Context, c CtlConfig) error {
 		for k, v := range s.Labels {
 			labels = append(labels, k+"="+v)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, seen, strings.Join(labels, ","), state)
+		version := s.AgentVersion
+		if version == "" {
+			version = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Name, version, seen, strings.Join(labels, ","), state)
 	}
 	return w.Flush()
 }
