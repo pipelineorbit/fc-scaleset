@@ -98,6 +98,7 @@ func newControllerCommand(a actions) *cobra.Command {
 		RunE:          hashControllerPassword,
 	})
 	var checkFile string
+	var printStateDir bool
 	check := &cobra.Command{
 		Use:   "check-config",
 		Short: "Check the controller's configuration with this binary, without starting it",
@@ -107,14 +108,23 @@ func newControllerCommand(a actions) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := controller.LoadConfig(checkFile, knownFirecracker()); err != nil {
+			cfg, err := controller.LoadConfig(checkFile, knownFirecracker())
+			if err != nil {
 				return err
 			}
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s is valid for fc-scaleset %s\n", checkFile, version)
+			if err := controller.CheckFiles(cfg); err != nil {
+				return err
+			}
+			if printStateDir {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), cfg.StateDir)
+			} else {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s is valid for fc-scaleset %s\n", checkFile, version)
+			}
 			return err
 		},
 	}
 	check.Flags().StringVar(&checkFile, "config", "/etc/fc-scaleset/controller.yaml", "The controller's configuration file")
+	check.Flags().BoolVar(&printStateDir, "print-state-dir", false, "Print only the state directory the configuration names")
 	cmd.AddCommand(check)
 	addStorageCommands(cmd)
 	return cmd

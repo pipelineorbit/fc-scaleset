@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/pipelineorbit/fc-scaleset/internal/controller"
 )
@@ -310,28 +311,45 @@ func TestCtlChangeCommands(t *testing.T) {
 
 func TestCheckConfig(t *testing.T) {
 	dir := t.TempDir()
-	write := func(version string) string {
+	path := filepath.Join(dir, "controller.yaml")
+	write := func(version, extra string) {
 		raw, err := os.ReadFile("host/controller.yaml.example")
 		require.NoError(t, err)
-		path := filepath.Join(dir, "controller.yaml")
-		re := regexp.MustCompile(`(?m)^  version:.*$`)
-		require.NoError(t, os.WriteFile(path, re.ReplaceAll(raw, []byte("  version: "+version)), 0o644))
-		return path
+		raw = regexp.MustCompile(`(?m)^  version:.*$`).ReplaceAll(raw, []byte("  version: "+version))
+		raw = regexp.MustCompile(`(?m)^stateDir:.*$`).ReplaceAll(raw, []byte("stateDir: "+filepath.Join(dir, "state")))
+		require.NoError(t, os.WriteFile(path, append(raw, extra...), 0o644))
 	}
-	run := func(path string) (string, error) {
+	run := func(args ...string) (string, error) {
 		var out bytes.Buffer
 		cmd := newCommand(defaultActions())
 		cmd.SetOut(&out)
-		cmd.SetArgs([]string{"controller", "check-config", "--config", path})
+		cmd.SetArgs(append([]string{"controller", "check-config", "--config", path}, args...))
 		err := cmd.Execute()
 		return out.String(), err
 	}
+	current := versions()["FIRECRACKER_VERSION"]
 
-	out, err := run(write(versions()["FIRECRACKER_VERSION"]))
+	write(current, "")
+	out, err := run()
 	require.NoError(t, err)
 	assert.Contains(t, out, "controller.yaml is valid for fc-scaleset")
+	out, err = run("--print-state-dir")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "state")+"\n", out, "for the installer")
 
 	// What an upgraded controller would refuse on its start.
-	_, err = run(write("1.0.0"))
+	write("1.0.0", "")
+	_, err = run()
 	assert.ErrorContains(t, err, "firecracker.version 1.0.0 isn't a release this build knows")
+
+	password := filepath.Join(dir, "password")
+	write(current, "web:\n  passwordFile: "+password+"\n")
+	require.NoError(t, os.WriteFile(password, []byte("not-a-hash\n"), 0o600))
+	_, err = run()
+	assert.ErrorContains(t, err, "bcrypt hash", "checked on the start, not only for being readable")
+	hash, err := bcrypt.GenerateFromPassword([]byte("not-a-real-password"), bcrypt.MinCost)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(password, hash, 0o600))
+	_, err = run()
+	require.NoError(t, err)
 }
