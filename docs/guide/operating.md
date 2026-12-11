@@ -109,16 +109,19 @@ the restore is done: `--no-start` keeps the installer from starting it.
 ```sh
 sudo systemctl stop fc-scaleset-controller
 sudo host/install.sh controller --binary ./old/fc-scaleset --allow-downgrade --no-start
-ls /var/lib/fc-scaleset-controller/backups/before-migration-*
+sudo ls /var/lib/fc-scaleset-controller/backups/
 sudo -u fc-scaleset fc-scaleset controller restore \
   --state-dir /var/lib/fc-scaleset-controller \
   /var/lib/fc-scaleset-controller/backups/before-migration-VERSION-TIME.db
 sudo systemctl start fc-scaleset-controller
 ```
 
-The older binary may not be able to read the current database, so restore
-may ask for `--delete-server` or `--keep-servers`, as described in
-[Restore](#restore).
+The listing shows the backup to restore: `before-migration-VERSION-TIME.db`,
+from the upgrade's first start. The directory is readable only by
+`fc-scaleset`, so list it with `sudo` rather than a wildcard your own shell
+would expand. The older binary may not be able to read the current
+database, so restore may ask for `--delete-server` or `--keep-servers`, as
+described in [Restore](#restore).
 
 ## Backups
 
