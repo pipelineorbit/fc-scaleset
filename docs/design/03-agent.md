@@ -34,6 +34,7 @@ network:
   dns: [185.12.64.1, 185.12.64.2]   # default 1.1.1.1 and 8.8.8.8
   allow: []                 # private addresses guests may reach, with a port where possible: [10.20.0.15:443]
   blockController: true     # guests can't reach the controller's addresses
+  controllerHosts: []       # the controller's other names or addresses, which guests can't reach either
 jailUIDBase: 10000
 reserved:                   # kept back for the host
   memoryMiB: 4096
@@ -122,8 +123,13 @@ test reference. The rules are a template in the agent
   that, a port Docker publishes on the host would forward it to a container.
 - **New:** guests can't reach the controller's addresses, which the agent
   resolves from the controller URL every few minutes: jobs have no business
-  there. Set `network.blockController: false` if the controller shares an
-  address with something jobs need, such as a proxy.
+  there. `network.controllerHosts` lists the controller's other names or
+  addresses, which are resolved and dropped the same way. An all-in-one that
+  other servers join needs it: its agent dials `127.0.0.1`, but a public
+  name behind a NAT or load balancer would otherwise lead back to the
+  controller. If any of these names doesn't resolve, the rules aren't
+  applied and no microVM boots. Set `network.blockController: false` if the
+  controller shares an address with something jobs need, such as a proxy.
 - **New:** a DNS server from `network.dns` that's in a private range is
   allowed on port 53, and only there, so a resolver on the local network
   works without opening the rest of it.

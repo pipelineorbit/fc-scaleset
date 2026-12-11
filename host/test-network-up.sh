@@ -7,7 +7,7 @@
 # By default it tests network-up, with its default settings, whatever this
 # machine's /etc/fc-scaleset/network.env says. With --agent, it tests the
 # agent's rules instead (fc-scaleset agent network apply), which add an
-# exception list, private DNS servers, the controller's address, and
+# exception list, private DNS servers, the controller's addresses, and
 # dropping guest packets to the host before address translation. Needs
 # root, nftables, iproute2, ping, sysctl, timeout and unshare, and iptables
 # with --agent.
@@ -72,7 +72,7 @@ ip -n "$host" link add up0 type veth peer name eth0 netns "$net"
 ip -n "$host" addr add 198.51.100.1/24 dev up0
 ip -n "$host" link set up0 up
 ip -n "$host" route add default via 198.51.100.2
-for address in 198.51.100.2/24 198.51.100.{10,11,12,13,14,15,20}/32; do
+for address in 198.51.100.2/24 198.51.100.{10,11,12,13,14,15,20,21}/32; do
   ip -n "$net" addr add "$address" dev eth0
 done
 ip -n "$net" link set eth0 up
@@ -143,6 +143,7 @@ controller: https://198.51.100.20:8443
 name: test
 network:
   subnet: 172.16.0.0/16
+  controllerHosts: [198.51.100.21]
   dns: [10.77.0.53, 198.51.100.2]
   allow: [10.77.0.10:8443, 10.77.1.0/24]
 EOF
@@ -187,6 +188,7 @@ witness "$net" \
   "smtp ip daddr 198.51.100.14 tcp dport 25" \
   "forwarded ip daddr 198.51.100.15" \
   "controller ip daddr 198.51.100.20" \
+  "controller_host ip daddr 198.51.100.21" \
   "not_nated ip saddr != 198.51.100.1 icmp type echo-request"
 witness "$lan" \
   "allowed_port ip daddr 10.77.0.10 tcp dport 8443" \
@@ -260,6 +262,8 @@ if [[ -n $agent ]]; then
   check "SYNs to a port the host forwards that arrived" 0 "$(arrived "$net" forwarded)"
   tcp_from_g0 198.51.100.20 8443
   check "SYNs to the controller that arrived" 0 "$(arrived "$net" controller)"
+  tcp_from_g0 198.51.100.21 8443
+  check "SYNs to the controller's other host that arrived" 0 "$(arrived "$net" controller_host)"
   tcp_from_g0 10.77.0.10 8443
   check "an allowed address reached on its port" yes "$(some "$(arrived "$lan" allowed_port)")"
   tcp_from_g0 10.77.0.10 22
