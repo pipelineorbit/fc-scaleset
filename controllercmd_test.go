@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -305,4 +306,32 @@ func TestCtlChangeCommands(t *testing.T) {
 	assert.Equal(t, []string{"c"}, remove)
 	_, _, err = parseLabelArgs([]string{"oops"})
 	require.Error(t, err)
+}
+
+func TestCheckConfig(t *testing.T) {
+	dir := t.TempDir()
+	write := func(version string) string {
+		raw, err := os.ReadFile("host/controller.yaml.example")
+		require.NoError(t, err)
+		path := filepath.Join(dir, "controller.yaml")
+		re := regexp.MustCompile(`(?m)^  version:.*$`)
+		require.NoError(t, os.WriteFile(path, re.ReplaceAll(raw, []byte("  version: "+version)), 0o644))
+		return path
+	}
+	run := func(path string) (string, error) {
+		var out bytes.Buffer
+		cmd := newCommand(defaultActions())
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"controller", "check-config", "--config", path})
+		err := cmd.Execute()
+		return out.String(), err
+	}
+
+	out, err := run(write(versions()["FIRECRACKER_VERSION"]))
+	require.NoError(t, err)
+	assert.Contains(t, out, "controller.yaml is valid for fc-scaleset")
+
+	// What an upgraded controller would refuse on its start.
+	_, err = run(write("1.0.0"))
+	assert.ErrorContains(t, err, "firecracker.version 1.0.0 isn't a release this build knows")
 }

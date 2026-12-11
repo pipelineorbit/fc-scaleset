@@ -97,6 +97,25 @@ func newControllerCommand(a actions) *cobra.Command {
 		SilenceErrors: true,
 		RunE:          hashControllerPassword,
 	})
+	var checkFile string
+	check := &cobra.Command{
+		Use:   "check-config",
+		Short: "Check the controller's configuration with this binary, without starting it",
+		Long: "Read and check the configuration as the controller would on its start, credential files included. " +
+			"The installer runs it with a new binary before an upgrade. Run it as the controller's user to check those files' permissions too.",
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if _, err := controller.LoadConfig(checkFile, knownFirecracker()); err != nil {
+				return err
+			}
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s is valid for fc-scaleset %s\n", checkFile, version)
+			return err
+		},
+	}
+	check.Flags().StringVar(&checkFile, "config", "/etc/fc-scaleset/controller.yaml", "The controller's configuration file")
+	cmd.AddCommand(check)
 	addStorageCommands(cmd)
 	return cmd
 }
@@ -141,11 +160,18 @@ func hashControllerPassword(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func runController(ctx context.Context, c ControllerConfig) error {
+// knownFirecracker is the Firecracker releases a firecracker.version may pin:
+// the ones this build's agents can install.
+func knownFirecracker() map[string]string {
 	known := map[string]string{}
 	for v, sum := range firecrackerReleases() {
 		known[v] = sum
 	}
+	return known
+}
+
+func runController(ctx context.Context, c ControllerConfig) error {
+	known := knownFirecracker()
 	cfg, err := controller.LoadConfig(c.ConfigFile, known)
 	if err != nil {
 		return err
