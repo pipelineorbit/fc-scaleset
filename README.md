@@ -72,6 +72,9 @@ walks through every step, including creating the GitHub App.
 
 Everything is on the [documentation site](https://pipelineorbit.github.io/fc-scaleset/):
 
+- [Is it a good fit?](https://pipelineorbit.github.io/fc-scaleset/guide/fit):
+  which workloads it suits, and when it costs less than GitHub-hosted runners
+  or a managed service. Read this first.
 - [Installing](https://pipelineorbit.github.io/fc-scaleset/guide/install):
   all in one, a separate controller and a fleet, checking releases, building
   from source, what goes where.

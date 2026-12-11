@@ -10,7 +10,9 @@ for each.
 It's made for dedicated servers, rented or your own: bare metal gives
 microVMs KVM directly, and a few large servers run many jobs each. A VPS
 that offers nested virtualization is a cheap way to try it
-([Trying it on a VPS](./servers#trying-it-on-a-vps)).
+([Trying it on a VPS](./servers#trying-it-on-a-vps)). Whether it's worth
+running depends on your workload and how steady your CI is:
+[Is it a good fit?](./fit) helps you decide, with the costs worked out.
 
 ![The controller, the servers and GitHub](../diagrams/architecture.svg)
 
