@@ -46,18 +46,19 @@ these files:
 With the [GitHub CLI](https://cli.github.com) signed in:
 
 ```sh
-VERSION=$(gh release view -R pipelineorbit/fc-scaleset --json tagName --jq .tagName)
+VERSION=$(gh release view -R pipelineorbit/fc-scaleset --json tagName --jq .tagName) &&
 gh release download "$VERSION" -R pipelineorbit/fc-scaleset \
-  --pattern "fc-scaleset-$VERSION-linux-amd64.tar.gz"
+  --pattern "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 gh attestation verify "fc-scaleset-$VERSION-linux-amd64.tar.gz" \
   --repo pipelineorbit/fc-scaleset \
   --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml \
-  --source-ref "refs/tags/$VERSION" --deny-self-hosted-runners
-tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz"
+  --source-ref "refs/tags/$VERSION" --deny-self-hosted-runners &&
+tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 cd "fc-scaleset-$VERSION"
 ```
 
-Run the installer from that folder. It finds the binary at `../fc-scaleset`
+Each step runs only if the one before succeeded: never unpack or install an
+archive that failed its check. Run the installer from that folder. It finds the binary at `../fc-scaleset`
 relative to itself, so the commands on this site don't pass `--binary`. If
 the server has neither `gh` nor cosign, check the archive on another machine
 and copy it over.
@@ -69,16 +70,22 @@ and copy it over.
 | `gh release verify-asset "$VERSION" FILE` | The file is the one published in that release, which can't change once it's published | `gh` |
 | `sha256sum -c SHA256SUMS --ignore-missing` | The download isn't corrupted. The checksums come from the same place as the files, so they don't prove where the files came from. | Nothing |
 
-With cosign:
+With cosign and curl instead of `gh`, naming the version, such as `v0.1.0`
+(the [releases page](https://github.com/pipelineorbit/fc-scaleset/releases)
+lists them):
 
 ```sh
-gh release download "$VERSION" -R pipelineorbit/fc-scaleset \
-  --pattern "fc-scaleset-$VERSION.sigstore.json"
+VERSION=v0.1.0
+base=https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION
+curl -fLO "$base/fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+curl -fLO "$base/fc-scaleset-$VERSION.sigstore.json" &&
 cosign verify-blob-attestation --bundle "fc-scaleset-$VERSION.sigstore.json" \
   --new-bundle-format --type slsaprovenance1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity "https://github.com/pipelineorbit/fc-scaleset/.github/workflows/release.yml@refs/tags/$VERSION" \
-  "fc-scaleset-$VERSION-linux-amd64.tar.gz"
+  "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+cd "fc-scaleset-$VERSION"
 ```
 
 A bundle that comes with the release only carries the repository's name, so
@@ -96,9 +103,9 @@ need root. Check `get.sh` like any other download, or read it first: it's
 short.
 
 ```sh
-curl -fLO https://github.com/pipelineorbit/fc-scaleset/releases/latest/download/get.sh
+curl -fLO https://github.com/pipelineorbit/fc-scaleset/releases/latest/download/get.sh &&
 gh attestation verify get.sh --repo pipelineorbit/fc-scaleset \
-  --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml
+  --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml &&
 bash get.sh          # the latest release, or: bash get.sh v0.1.0
 ```
 
