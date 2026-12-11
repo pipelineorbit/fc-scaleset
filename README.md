@@ -28,8 +28,11 @@ On an x86_64 Linux server with KVM, download the latest release, check that
 this repository's release workflow built it, and install it:
 
 ```sh
-curl -fLO https://github.com/pipelineorbit/fc-scaleset/releases/latest/download/get.sh &&
-bash get.sh && cd fc-scaleset-v*/ &&
+VERSION=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/pipelineorbit/fc-scaleset/releases/latest) &&
+VERSION=${VERSION##*/} &&
+curl -fLO "https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION/get.sh" &&
+bash get.sh "$VERSION" &&
+cd "fc-scaleset-$VERSION" &&
 sudo host/install.sh all-in-one
 ```
 

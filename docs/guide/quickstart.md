@@ -27,12 +27,15 @@ server or VM type that offers nested virtualization.
 
 ## 2. Download a release
 
-On the server, download `get.sh` and run it:
+On the server, find the latest release, then download its `get.sh` and run
+it:
 
 ```sh
-curl -fLO https://github.com/pipelineorbit/fc-scaleset/releases/latest/download/get.sh &&
-bash get.sh &&
-cd fc-scaleset-v*/
+VERSION=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/pipelineorbit/fc-scaleset/releases/latest) &&
+VERSION=${VERSION##*/} &&
+curl -fLO "https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION/get.sh" &&
+bash get.sh "$VERSION" &&
+cd "fc-scaleset-$VERSION"
 ```
 
 `get.sh` downloads the latest release and checks that this repository's

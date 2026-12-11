@@ -46,12 +46,15 @@ these files:
 `get.sh` downloads a release, checks that this repository's release
 workflow built it from the release's tag, and unpacks it into
 `fc-scaleset-VERSION/`. It needs only `curl`, `tar` and `sha256sum`,
-installs nothing and doesn't need root.
+installs nothing and doesn't need root. To install a particular release,
+set `VERSION` to it, such as `v0.1.0`, instead of the first two lines.
 
 ```sh
-curl -fLO https://github.com/pipelineorbit/fc-scaleset/releases/latest/download/get.sh &&
-bash get.sh &&          # the latest release, or: bash get.sh v0.1.0
-cd fc-scaleset-v*/
+VERSION=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/pipelineorbit/fc-scaleset/releases/latest) &&
+VERSION=${VERSION##*/} &&
+curl -fLO "https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION/get.sh" &&
+bash get.sh "$VERSION" &&
+cd "fc-scaleset-$VERSION"
 ```
 
 It checks the archive with the first of these that can:
