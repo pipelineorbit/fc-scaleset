@@ -121,7 +121,8 @@ Rules:
   The whole file is validated before anything starts:
   credentials files readable, URLs, sizes, names unique, no two entries for the
   same scale set on GitHub, `minRunners <= maxRunners`, and a
-  `firecracker.version` this build knows the SHA-256 of
+  `firecracker.version` this build knows the SHA-256 of: the release
+  `versions.env` pins, or the one before it
   ([Agent](03-agent.md#firecracker)).
 - Every scale set that names a `github` entry is on the same GitHub (scheme
   and host), since credentials only work on the GitHub that issued them. An
@@ -650,7 +651,23 @@ To upgrade, install and explicitly restart the new controller first. It
 backs up its database before it migrates ([Storage](05-storage.md#migrations)).
 Then upgrade and explicitly restart the agents one at a time, draining each first
 ([Agent](03-agent.md#restarts-and-shutdown)), and raise `firecracker.version`
-once every agent knows that release.
+once every agent knows that release. Go one minor version at a time: the
+controller supports agents of its own minor version and the one before
+([Agent protocol](04-agent-protocol.md#versions)).
+
+Before it changes anything, a rerun of the installer says which version it
+replaces and refuses an older one without `--allow-downgrade`. On the
+controller it also runs `fc-scaleset controller check-config`, which makes
+the checks the controller makes on its start that need no database, and
+`controller migrate status` on the configured `stateDir`, from a copy of the
+new binary, as the controller's user, so credential files are read as the service reads them
+and SQLite never leaves root-owned files in the state directory. It refuses
+a configuration the new binary rejects and, without `--allow-downgrade`, a
+database a newer version migrated. It says whether the next start migrates,
+and warns when an upgrade skips a minor version. Rolling back goes in the
+reverse order, agents first; a controller that migrated goes back with the
+backup it made before migrating
+([Rolling back](/guide/operating#rolling-back)).
 
 ## Timings
 

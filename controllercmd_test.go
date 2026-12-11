@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/pipelineorbit/fc-scaleset/internal/controller"
 )
@@ -305,4 +307,67 @@ func TestCtlChangeCommands(t *testing.T) {
 	assert.Equal(t, []string{"c"}, remove)
 	_, _, err = parseLabelArgs([]string{"oops"})
 	require.Error(t, err)
+}
+
+func TestCheckConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "controller.yaml")
+	write := func(version, extra string) {
+		raw, err := os.ReadFile("host/controller.yaml.example")
+		require.NoError(t, err)
+		raw = regexp.MustCompile(`(?m)^  version:.*$`).ReplaceAll(raw, []byte("  version: "+version))
+		raw = regexp.MustCompile(`(?m)^stateDir:.*$`).ReplaceAll(raw, []byte("stateDir: "+filepath.Join(dir, "state")))
+		require.NoError(t, os.WriteFile(path, append(raw, extra...), 0o644))
+	}
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		cmd := newCommand(defaultActions())
+		cmd.SetOut(&out)
+		cmd.SetArgs(append([]string{"controller", "check-config", "--config", path}, args...))
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	current := versions()["FIRECRACKER_VERSION"]
+
+	write(current, "")
+	out, err := run()
+	require.NoError(t, err)
+	assert.Contains(t, out, "controller.yaml is valid for fc-scaleset")
+	out, err = run("--print-state-dir")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "state")+"\n", out, "for the installer")
+
+	// What an upgraded controller would refuse on its start.
+	write("1.0.0", "")
+	_, err = run()
+	assert.ErrorContains(t, err, "firecracker.version 1.0.0 isn't a release this build knows")
+
+	password := filepath.Join(dir, "password")
+	write(current, "web:\n  passwordFile: "+password+"\n")
+	require.NoError(t, os.WriteFile(password, []byte("not-a-hash\n"), 0o600))
+	_, err = run()
+	assert.ErrorContains(t, err, "bcrypt hash", "checked on the start, not only for being readable")
+	hash, err := bcrypt.GenerateFromPassword([]byte("not-a-real-password"), bcrypt.MinCost)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(password, hash, 0o600))
+	_, err = run()
+	require.NoError(t, err)
+
+	// A scale set's credentials, which the controller turns into a client on
+	// its start.
+	token := filepath.Join(dir, "token")
+	write(current, "")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	raw = []byte(strings.NewReplacer(
+		"github: []\n", "github:\n  - {name: acme, tokenFile: "+token+"}\n",
+		"scaleSets: []\n", "scaleSets:\n  - {name: fc, url: https://github.com/acme, github: acme, maxRunners: 1, vcpus: 2, memoryMiB: 4096, diskGiB: 20}\n",
+	).Replace(string(raw)))
+	require.NoError(t, os.WriteFile(path, raw, 0o644))
+	require.NoError(t, os.WriteFile(token, []byte(" \n"), 0o600))
+	_, err = run()
+	assert.ErrorContains(t, err, "scale set fc: github acme tokenFile is empty")
+	require.NoError(t, os.WriteFile(token, []byte("not-a-real-token\n"), 0o600))
+	_, err = run()
+	require.NoError(t, err)
 }

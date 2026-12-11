@@ -94,8 +94,8 @@ sudo fc-scaleset ctl servers
 ```
 
 ```text
-NAME     LAST SEEN  LABELS  STATE
-server1  4s ago             ready
+NAME     VERSION  LAST SEEN  LABELS  STATE
+server1  dev      4s ago             ready
 ```
 
 If it stays `not ready`, `sudo journalctl -u fc-scaleset-agent` says which

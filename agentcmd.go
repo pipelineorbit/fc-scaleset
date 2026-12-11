@@ -38,16 +38,27 @@ func (c *AgentConfig) Validate() error {
 //go:embed versions.env
 var versionsEnv string
 
-// firecrackerReleases are the releases this build may install: the one
-// versions.env pins, with its SHA-256.
-func firecrackerReleases() agent.Releases {
+// versions are the variables versions.env sets.
+func versions() map[string]string {
 	vars := map[string]string{}
 	for _, line := range strings.Split(versionsEnv, "\n") {
 		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && !strings.HasPrefix(k, "#") {
 			vars[k] = v
 		}
 	}
-	return agent.Releases{vars["FIRECRACKER_VERSION"]: vars["FIRECRACKER_SHA256"]}
+	return vars
+}
+
+// firecrackerReleases are the releases this build may install, with their
+// SHA-256: the one versions.env pins, and the one before it, so that the
+// controller and agents can be upgraded before firecracker.version is.
+func firecrackerReleases() agent.Releases {
+	vars := versions()
+	releases := agent.Releases{vars["FIRECRACKER_VERSION"]: vars["FIRECRACKER_SHA256"]}
+	if v := vars["FIRECRACKER_PREVIOUS_VERSION"]; v != "" {
+		releases[v] = vars["FIRECRACKER_PREVIOUS_SHA256"]
+	}
+	return releases
 }
 
 func newAgentCommand(a actions) *cobra.Command {

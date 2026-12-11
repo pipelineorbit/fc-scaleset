@@ -233,8 +233,11 @@ running. It **never restarts** a running service: [upgrades](./operating#upgrade
 restart them deliberately. On a rerun, pass only the role and `--binary`.
 Connection options are for new installations, and refused once the
 configuration exists: to open an all-in-one to other servers later, see
-[Opening an existing all-in-one](#opening-an-existing-all-in-one). An existing `agent.yaml` is checked with the new
-binary before anything changes.
+[Opening an existing all-in-one](#opening-an-existing-all-in-one). An
+existing `agent.yaml` or `controller.yaml` is checked with the new binary
+before anything changes, and the installer says which version it replaces
+and whether the controller's next start migrates its database
+([Upgrades](./operating#upgrades)).
 
 Before changing anything, the installer refuses:
 
@@ -243,7 +246,13 @@ Before changing anything, the installer refuses:
   ([migrate](#migrating-from-the-single-service) first);
 - a missing `/dev/kvm` or cgroup v2 on an agent;
 - a join-token file that isn't a nonempty regular file, owned by root with
-  mode 0600.
+  mode 0600;
+- an existing `controller.yaml` or `agent.yaml` that doesn't validate with
+  the new binary. `controller.yaml` is checked as the controller's user, so
+  its credential files have to be readable as the service reads them;
+- a version older than the installed one, or a controller database that a
+  newer version migrated, unless you pass `--allow-downgrade`
+  ([Rolling back](./operating#rolling-back)).
 
 ## What gets installed
 

@@ -400,7 +400,7 @@ might return, is retried like a network error.
 | `413` | Sends its next report without diagnostics. |
 | `429` | Waits as `Retry-After` says, for that request and the ones like it: a change doesn't hurry the next report. |
 | `403 join_refused` or `409 name_taken` on join | The join token is unknown, expired or used up, or another server has the name. The agent exits with the error; a retry can't fix either ([Joining](#joining)). |
-| `426 version_unsupported` on connect | The controller doesn't support this agent's version; the message says which ones it does. The agent retries every minute, so upgrading either side fixes it. |
+| `426 version_unsupported` on connect or a report | The controller doesn't support this agent's version; the message says which ones it does, and which side to upgrade. The agent keeps its microVMs and retries every minute, so upgrading either side fixes it. |
 
 Timeouts: the agent's HTTP client allows 70 seconds for a long poll and 15 for
 other requests.
@@ -409,6 +409,13 @@ other requests.
 
 The path carries the protocol version (`/agent/v1`). Within `v1`, changes are
 additions only, and both sides ignore fields they don't know. The controller
-supports agents of its own minor version and the one before, so upgrades go
-controller first, then servers a few at a time, each drained first
-([Controller](02-controller.md#installing-and-upgrading)).
+supports agents of its own minor version and the one before, in the same
+major version, so upgrades go controller first, then servers a few at a
+time, each drained first, one minor version at a time
+([Controller](02-controller.md#installing-and-upgrading)). Versions are
+release tags such as `v0.3.1`. It answers an agent of any other version
+with `426 version_unsupported` and `Retry-After: 60`, on connect and on
+every report, since a run that connected before the controller was upgraded
+doesn't connect again. The server then stops reporting, so it becomes not
+ready and, after 5 minutes, lost. Builds that aren't releases, such as `dev`
+or a commit, are exempt on either side.

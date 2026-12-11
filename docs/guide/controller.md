@@ -126,8 +126,8 @@ off them that doesn't ask for `pool` in its `serverLabels`.
 sudo fc-scaleset ctl servers
 ```
 
-lists the servers that joined, when each last reported, their labels, and
-their state: `ready`, `not ready` (no report in the last 40 seconds) or
+lists the servers that joined, their agents' versions, when each last
+reported, their labels, and their state: `ready`, `not ready` (no report in the last 40 seconds) or
 `lost`, and whether they're cordoned or draining.
 
 `ctl join-token list` shows the tokens that are left, with their uses and

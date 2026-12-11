@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/url"
@@ -232,6 +233,34 @@ func LoadConfig(path string, knownFirecracker map[string]string) (*Config, error
 		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxConfigBytes)
 	}
 	return ParseConfig(raw, knownFirecracker)
+}
+
+// CheckFiles makes the checks of the files a configuration names that the
+// controller makes on its start and that need neither the database nor
+// GitHub: the web UI's password hash, metrics token and certificate, the
+// agent API's own certificate and key, and each scale set's GitHub
+// credentials and CA, by making its client. LoadConfig checks only that they
+// can be read.
+func CheckFiles(cfg *Config) error {
+	if _, err := prepareWeb(cfg.Web); err != nil {
+		return err
+	}
+	if cfg.Agents.CertFile != "" {
+		if _, err := (&certFiles{cert: cfg.Agents.CertFile, key: cfg.Agents.KeyFile}).get(); err != nil {
+			return err
+		}
+	}
+	githubs := map[string]GitHubConfig{}
+	for _, g := range cfg.GitHub {
+		githubs[g.Name] = g
+	}
+	for _, ss := range cfg.ScaleSets {
+		// Making a client reads and parses the files but calls nothing.
+		if _, _, err := newGitHubClient(githubs[ss.GitHub], ss.URL, "check", slog.New(slog.DiscardHandler)); err != nil {
+			return fmt.Errorf("scale set %s: %w", ss.Name, err)
+		}
+	}
+	return nil
 }
 
 // defaultWebListen keeps the UI on loopback unless asked otherwise.

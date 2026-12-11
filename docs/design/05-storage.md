@@ -215,7 +215,10 @@ would. `fc-scaleset controller migrate status --state-dir <stateDir>` shows
 where a database is, without loading controller configuration. The
 controller refuses to start against a database migrated by a newer version, so
 a downgrade can't run old code on a new schema: the way back from an upgrade
-is that backup, which costs only the runners created since the upgrade.
+is that backup, which costs only the runners created since the upgrade
+([Rolling back](/guide/operating#rolling-back)). The installer runs
+`migrate status` with a new binary before it installs it, to say whether the
+next start migrates and to refuse a database a newer version migrated.
 Down migrations exist for development only.
 
 ## One controller per database

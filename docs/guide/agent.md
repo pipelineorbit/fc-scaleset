@@ -68,7 +68,8 @@ guests, link-local addresses or the controller.
 
 - **Firecracker**: the agent installs the release the controller pins, into
   `<stateDir>/bin/firecracker-<version>/`, but only one whose SHA-256 it was
-  built with, from `versions.env`. To use binaries installed some other way,
+  built with, from `versions.env`: the release pinned there, or the one
+  before it. To use binaries installed some other way,
   set `firecracker.firecrackerBin` and `firecracker.jailerBin`; the first
   must be named `firecracker`, which jails and the cleanup of leftovers go
   by, and both must run.

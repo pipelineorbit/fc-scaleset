@@ -37,7 +37,10 @@ the server is drained first.
 
 ## Upgrades
 
-Upgrade the controller first, then the agents one at a time. The installer
+Upgrade one minor version at a time, such as v0.2 to v0.3 rather than v0.2
+to v0.4: the controller first, then the agents one at a time. A controller
+supports agents of its own minor version and the one before. It refuses
+others, and after 5 minutes their servers count as lost. The installer
 never restarts a running service, so each restart below is deliberate.
 
 1. **Back up the controller** and copy the backup off the host
@@ -51,10 +54,14 @@ never restarts a running service, so each restart below is deliberate.
    sudo fc-scaleset ctl status
    ```
 
-   Don't repeat `--controller`. If the new version changes the database
-   schema, the controller backs the database up before migrating it. An
-   older binary refuses to start against a newer schema; the way back is
-   that backup.
+   Before it changes anything, the installer says which version it
+   replaces, checks `controller.yaml` with the new binary as the
+   controller's user, and says whether the restart migrates the database.
+   It refuses a version older than the installed one
+   ([Rolling back](#rolling-back)), and warns if the upgrade skips a minor
+   version. Don't repeat `--controller`. If the new version changes the
+   database schema, the controller backs the database up before migrating
+   it.
 3. **Upgrade each agent, one at a time.** Drain the server on the
    controller:
 
@@ -69,14 +76,52 @@ never restarts a running service, so each restart below is deliberate.
    sudo systemctl restart fc-scaleset-agent
    ```
 
-   Back on the controller, wait for `ctl servers` to show it `ready`, then
-   `sudo fc-scaleset ctl server uncordon fsn1-01`.
-4. **Raise `firecracker.version`** in `controller.yaml` only once every agent
-   runs a binary with that release's hash.
+   Back on the controller, wait for `ctl servers` to show it `ready` with
+   the new `VERSION`, then `sudo fc-scaleset ctl server uncordon fsn1-01`.
+4. **Raise `firecracker.version`** in `controller.yaml` to the release
+   `versions.env` pins, once every agent runs the new version. Each build
+   knows that release and the one pinned before it, so until then the
+   controller keeps accepting the old `firecracker.version` and the agents
+   keep installing it.
 
 On an all-in-one server, follow the same order: `install.sh all-in-one`,
 restart the controller, drain the server, restart the agent, uncordon. Agents on
 other servers that joined it follow step 3, one at a time.
+
+## Rolling back
+
+Roll back in the reverse order: the agents first, then the controller. A
+controller refuses agents of a newer minor version than its own. If you
+raised `firecracker.version`, lower it first: the older agents may not know
+the new release.
+
+For each agent, drain the server, install the older binary with
+`--allow-downgrade`, restart the agent and uncordon the server, as in
+[Upgrades](#upgrades).
+
+For the controller, if the upgrade didn't migrate the database, install the
+older binary with `--allow-downgrade` and restart it. If it did, the older
+binary can't run the database, and the installer warns about that. Restore
+the backup the controller made before migrating, which costs what happened
+since the upgrade ([Restore](#restore)). Keep the controller stopped until
+the restore is done: `--no-start` keeps the installer from starting it.
+
+```sh
+sudo systemctl stop fc-scaleset-controller
+sudo host/install.sh controller --binary ./old/fc-scaleset --allow-downgrade --no-start
+sudo ls /var/lib/fc-scaleset-controller/backups/
+sudo -u fc-scaleset fc-scaleset controller restore \
+  --state-dir /var/lib/fc-scaleset-controller \
+  /var/lib/fc-scaleset-controller/backups/before-migration-VERSION-TIME.db
+sudo systemctl start fc-scaleset-controller
+```
+
+The listing shows the backup to restore: `before-migration-VERSION-TIME.db`,
+from the upgrade's first start. The directory is readable only by
+`fc-scaleset`, so list it with `sudo` rather than a wildcard your own shell
+would expand. The older binary may not be able to read the current
+database, so restore may ask for `--delete-server` or `--keep-servers`, as
+described in [Restore](#restore).
 
 ## Backups
 
