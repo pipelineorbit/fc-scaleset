@@ -94,6 +94,7 @@ func Run(ctx context.Context, cfg *Config, opts Options) error {
 	}
 
 	srv := newAgentServer(st, logger.With("component", "agents"))
+	srv.version = opts.Version
 	var webEvents *webMetricEvents
 	if web != nil {
 		webEvents = newWebMetricEvents()

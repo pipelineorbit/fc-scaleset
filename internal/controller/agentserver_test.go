@@ -401,6 +401,26 @@ func TestConnectRefusesAStrangeVersion(t *testing.T) {
 	}
 }
 
+func TestConnectRefusesAnUnsupportedVersion(t *testing.T) {
+	h := newHarness(t)
+	h.srv.version = "v0.3.1"
+	a := h.join("fsn1-01")
+	_, _, err := h.as(a, run1).Connect(context.Background(), agentapi.ConnectRequest{AgentVersion: "v0.1.9"})
+	wantCode(t, err, agentapi.CodeVersionUnsupported)
+	var apiErr *agentapi.Error
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUpgradeRequired || !strings.Contains(apiErr.Message, "supports agents v0.2 and v0.3") {
+		t.Fatalf("got %v", err)
+	}
+	c := h.as(a, run1)
+	if _, _, err := c.Connect(context.Background(), agentapi.ConnectRequest{AgentVersion: "v0.2.4"}); err != nil {
+		t.Fatalf("the minor version before: %v", err)
+	}
+	// A run connected before the controller's upgrade keeps reporting.
+	h.srv.version = "v0.4.0"
+	_, _, err = c.Status(context.Background(), agentapi.Status{Seq: 1, AgentVersion: "v0.2.4", AgentTime: h.srv.now(), Host: hostJSON(t, 16)})
+	wantCode(t, err, agentapi.CodeVersionUnsupported)
+}
+
 func TestConnectFromANewRunStopsTheOldRunsRunners(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()

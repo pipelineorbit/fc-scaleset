@@ -51,6 +51,9 @@ type agentServer struct {
 	logger   *slog.Logger
 	instance string
 	now      func() time.Time
+	// version is the controller's own, which decides the agent versions it
+	// supports.
+	version string
 
 	// firecracker and images are what every assignments answer carries.
 	firecracker func() string
@@ -382,6 +385,20 @@ func (s *agentServer) found(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// supported refuses an agent version this controller doesn't support. Only a
+// refused connect is logged: reports come every 10 seconds.
+func (s *agentServer) supported(w http.ResponseWriter, server db.Server, version string, log bool) bool {
+	err := agentapi.SupportedAgent(s.version, version)
+	if err == nil {
+		return true
+	}
+	if log {
+		s.logger.Warn("refused an agent's version", "server", server.Name, "error", err)
+	}
+	agentapi.WriteError(w, http.StatusUpgradeRequired, agentapi.CodeVersionUnsupported, err.Error(), 0)
+	return false
+}
+
 // checkRun compares a request's run with the server's.
 func checkRun(w http.ResponseWriter, server db.Server, run agentapi.Run, connect bool) bool {
 	current := agentapi.Run{Number: server.RunNumber, ID: server.RunID}
@@ -458,6 +475,9 @@ func (s *agentServer) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validVersion(req.AgentVersion) {
 		agentapi.WriteError(w, http.StatusBadRequest, agentapi.CodeBadRequest, "agentVersion must be at most 64 printable ASCII characters", 0)
+		return
+	}
+	if !s.supported(w, server, req.AgentVersion, true) {
 		return
 	}
 	ctx := r.Context()
@@ -702,6 +722,11 @@ func (s *agentServer) status(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validVersion(report.AgentVersion) {
 		agentapi.WriteError(w, http.StatusBadRequest, agentapi.CodeBadRequest, "agentVersion must be at most 64 printable ASCII characters", 0)
+		return
+	}
+	// A run that connected before the controller was upgraded doesn't
+	// connect again, but every report says its version.
+	if !s.supported(w, server, report.AgentVersion, false) {
 		return
 	}
 	if len(report.Host) > agentapi.MaxHostBytes || len(report.Images) > agentapi.MaxImagesBytes {
