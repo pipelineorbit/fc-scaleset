@@ -7,6 +7,11 @@ through the [runner scale set API](https://github.com/actions/scaleset): it
 listens for jobs, registers one ephemeral runner per job, and boots a microVM
 for each.
 
+It's made for dedicated servers, rented or your own: bare metal gives
+microVMs KVM directly, and a few large servers run many jobs each. A VPS
+that offers nested virtualization is a cheap way to try it
+([Trying it on a VPS](./servers#trying-it-on-a-vps)).
+
 ![The controller, the servers and GitHub](../diagrams/architecture.svg)
 
 ## Why microVMs

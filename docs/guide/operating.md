@@ -308,6 +308,9 @@ agent's state to another volume, drain and stop the agent, then copy the
 whole directory, keeping ownership and modes. Never format or mount over a
 live state directory.
 
+Turn swap off on agents, and give the state directory its own XFS
+partition ([Setting up servers](./servers)).
+
 Size a server for the memory and disk of the runners it runs at once, plus
 room for the host, images and preparing them. The agent keeps some back and
 reports what's left; [Firecracker and images](./agent#firecracker-and-images)

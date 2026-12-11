@@ -43,6 +43,7 @@ const sidebar = [
   {
     text: 'Install and operate',
     items: [
+      { text: 'Setting up servers', link: '/guide/servers' },
       { text: 'Installing', link: '/guide/install' },
       { text: 'Operating', link: '/guide/operating' },
     ],

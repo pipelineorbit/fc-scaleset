@@ -150,6 +150,10 @@ organizations with different trust:
 - Turn off SMT (hyper-threading) on servers whose guests don't trust each
   other, as [Firecracker's production host setup](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md)
   recommends, so two guests' vCPUs never share a physical core.
+- Turn off swap on agents, as the same guide recommends, so guests' memory,
+  and the secrets jobs hold in it, is never written to disk. Runners don't
+  need swap: memory isn't overcommitted
+  ([Setting up servers](/guide/servers#no-swap)).
 - Pin image digests (`image: ...@sha256:...`) for sensitive pools, so a new
   build reaches them only when you choose. A digest names exact bytes, not
   who published them.
