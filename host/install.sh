@@ -86,7 +86,28 @@ before() {
     fi
   done
   # The same release: a pre-release comes before it.
-  [[ -n ${a[3]} && ( -z ${b[3]} || ${a[3]} < ${b[3]} ) ]]
+  [[ -n ${a[3]} ]] || return 1
+  [[ -n ${b[3]} ]] || return 0
+  prerelease "${a[3]#-}" "${b[3]#-}"
+}
+# prerelease succeeds if pre-release a comes before b, by SemVer precedence:
+# identifier by identifier, numbers as numbers and before any other.
+prerelease() {
+  local -a x y
+  local i LC_ALL=C
+  IFS=. read -ra x <<<"$1"
+  IFS=. read -ra y <<<"$2"
+  for ((i = 0; i < ${#x[@]} && i < ${#y[@]}; i++)); do
+    [[ ${x[i]} != "${y[i]}" ]] || continue
+    if [[ ${x[i]} =~ ^[0-9]+$ && ${y[i]} =~ ^[0-9]+$ ]]; then
+      ((10#${x[i]} < 10#${y[i]}))
+      return
+    fi
+    [[ ! ${y[i]} =~ ^[0-9]+$ ]] || return 1
+    [[ ${x[i]} =~ ^[0-9]+$ || ${x[i]} < "${y[i]}" ]]
+    return
+  done
+  ((${#x[@]} < ${#y[@]}))
 }
 if [[ -n $old ]] && before "$new" "$old"; then
   ((downgrade)) || die "$new is older than the installed $old; to roll back, see https://pipelineorbit.github.io/fc-scaleset/guide/operating#rolling-back and pass --allow-downgrade"
@@ -168,10 +189,11 @@ if [[ $role != agent && -e /etc/fc-scaleset/controller.yaml ]]; then
       "$check/fc-scaleset" "$@"
     fi
   }
-  asController controller check-config --config /etc/fc-scaleset/controller.yaml >/dev/null ||
+  stateDir=$(asController controller check-config --config /etc/fc-scaleset/controller.yaml --print-state-dir) ||
     die "controller.yaml doesn't validate with $new; fix it, then rerun"
-  if [[ -f /var/lib/fc-scaleset-controller/state.db ]]; then
-    migrations=$(asController controller migrate status --state-dir /var/lib/fc-scaleset-controller) ||
+  [[ $stateDir == /* ]] || die "unexpected stateDir from controller.yaml"
+  if [[ -f $stateDir/state.db ]]; then
+    migrations=$(asController controller migrate status --state-dir "$stateDir") ||
       die "$new can't read the controller's database"
     if [[ $migrations == *"(not in this build)"* ]]; then
       ((downgrade)) || die "a newer version migrated the controller's database, which $new can't run; to roll back, see https://pipelineorbit.github.io/fc-scaleset/guide/operating#rolling-back and pass --allow-downgrade"

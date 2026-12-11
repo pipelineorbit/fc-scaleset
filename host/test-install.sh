@@ -104,6 +104,11 @@ rejectWith "v0.2.0 is older than the installed v0.3.0" "$here/install.sh" contro
 out=$("$here/install.sh" controller --binary "$(release v0.5.0)" --no-start 2>&1)
 [[ $out == *"agents still on v0.3 won't be able to connect to v0.5.0"* ]] || fail "no warning for a skipped minor version: $out"
 "$here/install.sh" controller --binary "$(release v0.4.0)" --no-start --allow-downgrade >/dev/null
+# Pre-releases go by SemVer precedence: rc.10 comes after rc.2.
+"$here/install.sh" controller --binary "$(release v0.5.0-rc.2)" --no-start >/dev/null
+"$here/install.sh" controller --binary "$(release v0.5.0-rc.10)" --no-start >/dev/null
+rejectWith "v0.5.0-rc.9 is older than the installed v0.5.0-rc.10" \
+  "$here/install.sh" controller --binary "$(release v0.5.0-rc.9)" --no-start
 # A database a newer version migrated.
 newer() { # SQL
   runuser -u fc-scaleset -- python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(sys.argv[2]); c.commit(); c.close()' \
