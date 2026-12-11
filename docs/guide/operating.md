@@ -308,6 +308,13 @@ agent's state to another volume, drain and stop the agent, then copy the
 whole directory, keeping ownership and modes. Never format or mount over a
 live state directory.
 
+Turn swap off on agents, as
+[Firecracker's production host setup](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md#disabling-swapping-to-disk-or-enabling-secure-swap)
+recommends: under memory pressure it writes guests' memory, which can hold
+the secrets jobs use, to disk. Runners don't need it. Their memory is never
+overcommitted, and the agent keeps `reserved.memoryMiB` back for the host;
+raise that rather than adding swap. If the host must have swap, encrypt it.
+
 Size a server for the memory and disk of the runners it runs at once, plus
 room for the host, images and preparing them. The agent keeps some back and
 reports what's left; [Firecracker and images](./agent#firecracker-and-images)
