@@ -8,13 +8,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/../versions.env"
 binary=$here/../fc-scaleset
 role=${1:-}
-controller="" token="" ca="" start=1
+controller="" token="" ca="" start=1 downgrade=0
 die() { echo "install.sh: $*" >&2; exit 1; }
 usage() {
-  echo "usage: host/install.sh all-in-one|controller|agent [--binary FILE] [--controller HTTPS_URL] [--join-token-file FILE] [--ca-file FILE] [--no-start]"
+  echo "usage: host/install.sh all-in-one|controller|agent [--binary FILE] [--controller HTTPS_URL] [--join-token-file FILE] [--ca-file FILE] [--no-start] [--allow-downgrade]"
   echo "  all-in-one  the controller and an agent on this machine; --controller lets other servers join too"
   echo "  controller  the controller only, for agents elsewhere; a new one needs --controller"
   echo "  agent       an agent only; a new one needs --controller and --join-token-file"
+  echo "  --allow-downgrade  install a version older than the installed one, to roll back"
   echo "Existing configuration and state are preserved. Active services are never restarted."
 }
 case "$role" in
@@ -34,6 +35,7 @@ while (($#)); do
       esac
       shift 2 ;;
     --no-start) start=0; shift ;;
+    --allow-downgrade) downgrade=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option (see --help)" ;;
   esac
@@ -57,7 +59,45 @@ fi
 [[ -d /run/systemd/system ]] || die "systemd must be running"
 command -v apt-get >/dev/null || die "this installer needs apt-get (Debian or Ubuntu)"
 [[ -f $binary && -x $binary && ! -L $binary ]] || die "build or unpack the binary first, then pass --binary FILE"
-"$binary" --version
+new=$("$binary" --version) new=${new##* }
+old=""
+if [[ -f /usr/local/bin/fc-scaleset && -x /usr/local/bin/fc-scaleset ]]; then
+  if old=$(/usr/local/bin/fc-scaleset --version 2>/dev/null); then
+    old=${old##* }
+  else
+    old="an unknown version"
+  fi
+fi
+echo "Installing fc-scaleset $new${old:+, replacing $old}."
+
+release='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+# before succeeds if release a comes before release b. Builds that aren't
+# releases, such as dev or a commit, aren't ordered.
+before() {
+  local a b i
+  [[ $1 =~ $release ]] || return 1
+  a=("${BASH_REMATCH[@]:1:4}")
+  [[ $2 =~ $release ]] || return 1
+  b=("${BASH_REMATCH[@]:1:4}")
+  for i in 0 1 2; do
+    if ((a[i] != b[i])); then
+      ((a[i] < b[i]))
+      return
+    fi
+  done
+  # The same release: a pre-release comes before it.
+  [[ -n ${a[3]} && ( -z ${b[3]} || ${a[3]} < ${b[3]} ) ]]
+}
+if [[ -n $old ]] && before "$new" "$old"; then
+  ((downgrade)) || die "$new is older than the installed $old; to roll back, see https://pipelineorbit.github.io/fc-scaleset/guide/operating#rolling-back and pass --allow-downgrade"
+fi
+# A controller supports agents of its own minor version and the one before.
+if [[ $role != agent && $old =~ $release ]]; then
+  oldMajor=${BASH_REMATCH[1]} oldMinor=${BASH_REMATCH[2]}
+  if [[ $new =~ $release ]] && ((BASH_REMATCH[1] == oldMajor && BASH_REMATCH[2] > oldMinor + 1)); then
+    echo "install.sh: warning: agents still on v$oldMajor.$oldMinor won't be able to connect to $new; upgrade one minor version at a time" >&2
+  fi
+fi
 
 # Fail before changing packages, files or services.
 if systemctl is-active --quiet fc-scaleset.service || systemctl is-enabled --quiet fc-scaleset.service; then
@@ -109,6 +149,42 @@ if [[ $role != controller ]]; then
     [[ ! -e /etc/fc-scaleset/join-token && ! -e /etc/fc-scaleset/controller-ca.pem ]] ||
       die "join-token or controller-ca.pem already exists; finish or clean up that installation first"
   fi
+fi
+
+# An upgrade: check the configuration and database with the new binary, as
+# the controller's user, so its credential files are read as the service
+# reads them, and so SQLite never leaves files only root can open. The copy
+# goes where the backup helper goes: /tmp may be noexec.
+if [[ $role != agent && -e /etc/fc-scaleset/controller.yaml ]]; then
+  install -d -m 0755 /usr/local/libexec/fc-scaleset
+  check=$(mktemp -d /usr/local/libexec/fc-scaleset/.check.XXXXXXXX)
+  trap 'rm -rf "$check"' EXIT
+  chmod 0755 "$check"
+  install -m 0755 "$binary" "$check/fc-scaleset"
+  asController() {
+    if id fc-scaleset >/dev/null 2>&1; then
+      runuser -u fc-scaleset -- "$check/fc-scaleset" "$@"
+    else
+      "$check/fc-scaleset" "$@"
+    fi
+  }
+  asController controller check-config --config /etc/fc-scaleset/controller.yaml >/dev/null ||
+    die "controller.yaml doesn't validate with $new; fix it, then rerun"
+  if [[ -f /var/lib/fc-scaleset-controller/state.db ]]; then
+    migrations=$(asController controller migrate status --state-dir /var/lib/fc-scaleset-controller) ||
+      die "$new can't read the controller's database"
+    if [[ $migrations == *"(not in this build)"* ]]; then
+      ((downgrade)) || die "a newer version migrated the controller's database, which $new can't run; to roll back, see https://pipelineorbit.github.io/fc-scaleset/guide/operating#rolling-back and pass --allow-downgrade"
+      echo "install.sh: warning: the controller won't start with $new until you restore the backup from before the upgrade" >&2
+    else
+      pending=$(awk '$2 == "pending"' <<<"$migrations" | wc -l)
+      if ((pending > 0)); then
+        echo "The controller's next start migrates its database ($pending migrations), backing it up first."
+      fi
+    fi
+  fi
+  rm -rf "$check"
+  trap - EXIT
 fi
 
 export DEBIAN_FRONTEND=noninteractive

@@ -27,6 +27,11 @@ echo '# preserved by reinstallation' >>/etc/fc-scaleset/controller.yaml
 sum=$(sha256sum /etc/fc-scaleset/controller.yaml)
 "$here/install.sh" controller --binary "$binary" --no-start
 [[ $(sha256sum /etc/fc-scaleset/controller.yaml) == "$sum" ]] || fail "configuration overwritten"
+# An upgrade checks the configuration with the new binary first.
+echo 'nonsense: 1' >>/etc/fc-scaleset/controller.yaml
+rejectWith "controller.yaml doesn't validate with" "$here/install.sh" controller --binary "$binary" --no-start
+sed -i '/^nonsense: 1$/d' /etc/fc-scaleset/controller.yaml
+[[ $(sha256sum /etc/fc-scaleset/controller.yaml) == "$sum" ]] || fail "configuration not restored"
 reject "$here/install.sh" controller --binary "$binary" --controller https://other.example
 reject "$here/install.sh" agent --binary "$binary" --controller 'https://bad.example/"'
 reject "$here/install.sh" all-in-one --binary "$binary" --join-token-file /missing
@@ -80,4 +85,36 @@ pid=$(systemctl show -p MainPID --value fc-scaleset-controller)
 "$here/install.sh" controller --binary "$binary"
 [[ $(systemctl show -p MainPID --value fc-scaleset-controller) == "$pid" ]] || fail "restarted a running controller"
 systemctl stop fc-scaleset-backup.timer fc-scaleset-controller
-echo "Installer preserves state, refuses unsafe input, and keeps seven scheduled backups."
+
+# Upgrades between releases, with wrappers that report a release version and
+# run the binary under test otherwise. They live where the controller's user
+# can run them.
+work=$(mktemp -d /usr/local/libexec/fc-scaleset/.test.XXXXXXXX)
+chmod 0755 "$work"
+install -m 0755 "$binary" "$work/fc-scaleset"
+release() { # version
+  # shellcheck disable=SC2016 # $1 is the wrapper's own argument
+  printf '#!/bin/sh\nif [ "$1" = --version ]; then echo "fc-scaleset version %s"; exit 0; fi\nexec %s "$@"\n' \
+    "$1" "$work/fc-scaleset" >"$work/$1"
+  chmod 0755 "$work/$1"
+  echo "$work/$1"
+}
+"$here/install.sh" controller --binary "$(release v0.3.0)" --no-start
+rejectWith "v0.2.0 is older than the installed v0.3.0" "$here/install.sh" controller --binary "$(release v0.2.0)" --no-start
+out=$("$here/install.sh" controller --binary "$(release v0.5.0)" --no-start 2>&1)
+[[ $out == *"agents still on v0.3 won't be able to connect to v0.5.0"* ]] || fail "no warning for a skipped minor version: $out"
+"$here/install.sh" controller --binary "$(release v0.4.0)" --no-start --allow-downgrade >/dev/null
+# A database a newer version migrated.
+newer() { # SQL
+  runuser -u fc-scaleset -- python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(sys.argv[2]); c.commit(); c.close()' \
+    /var/lib/fc-scaleset-controller/state.db "$1"
+}
+newer "INSERT INTO goose_db_version(version_id, is_applied) VALUES (999, 1)"
+rejectWith "a newer version migrated the controller's database" "$here/install.sh" controller --binary "$binary" --no-start
+out=$("$here/install.sh" controller --binary "$binary" --no-start --allow-downgrade 2>&1)
+[[ $out == *"won't start with"*"until you restore the backup"* ]] || fail "no warning for a newer database: $out"
+newer "DELETE FROM goose_db_version WHERE version_id = 999"
+[[ -z $(find /var/lib/fc-scaleset-controller -maxdepth 1 ! -user fc-scaleset) ]] || fail "left files the controller's user doesn't own"
+"$here/install.sh" controller --binary "$binary" --no-start >/dev/null
+rm -rf "$work"
+echo "Installer preserves state, refuses unsafe input and unsafe upgrades, and keeps seven scheduled backups."
