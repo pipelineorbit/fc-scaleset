@@ -302,7 +302,11 @@ expire have to be renewed on every one of those machines.
 The agent installs the release the controller pins (`firecracker.version`),
 but only one its own build knows the SHA-256 of. The hashes come from
 [versions.env](../../versions.env) when the agent is built, so a newer agent
-knows newer releases. It downloads the release, checks it against that hash
+knows newer releases. Each build knows two: the release `versions.env`
+pins, and the one pinned before it. So after an upgrade that moves to a new
+release, the controller still accepts the old `firecracker.version`, and
+upgraded agents can still install it, until every agent is upgraded and the
+operator raises it. It downloads the release, checks it against that hash
 (not against a checksum file downloaded next to it, which would only catch
 corruption), and extracts only the `firecracker` and `jailer` files, in Go,
 refusing links and anything else in the archive. Each version goes in
