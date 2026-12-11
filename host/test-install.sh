@@ -22,6 +22,8 @@ reject "$here/install.sh" controller --binary "$binary" --controller https://oth
 reject "$here/install.sh" agent --binary "$binary" --controller 'https://bad.example/"'
 reject "$here/install.sh" all-in-one --binary "$binary" --join-token-file /missing
 reject "$here/install.sh" all-in-one --binary "$binary" --controller https://127.0.0.1:8443
+reject "$here/install.sh" all-in-one --binary "$binary" --controller 'https://LOCALHOST:8443'
+reject "$here/install.sh" all-in-one --binary "$binary" --controller 'https://[0:0:0:0:0:0:0:1]:8443'
 reject "$here/install.sh" all-in-one --binary "$binary" --controller https://ctl.example.com:8443
 ln -s /etc/fc-scaleset/controller.yaml /etc/fc-scaleset/agent.yaml
 reject "$here/install.sh" all-in-one --binary "$binary"

@@ -626,7 +626,9 @@ server takes one command, and there's no token to copy. Without
 `--controller https://ctl.example.com:8443` it listens on `:8443` with that
 URL, so other servers can join too, while the local agent still dials
 loopback: the [serving certificate](04-agent-protocol.md#tls) covers the URL's
-host and loopback. The installer never rewrites configuration, so opening an
+host and loopback. The installer lists the public name in the agent's
+`network.controllerHosts`, so guests can't reach the controller through it
+([Network rules](03-agent.md#network-rules)). The installer never rewrites configuration, so opening an
 existing all-in-one later is an edit and a restart
 ([Installing](/guide/install#opening-an-existing-all-in-one)).
 It refuses partial installs with only one role's configuration present.

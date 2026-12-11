@@ -107,13 +107,18 @@ sudo host/install.sh all-in-one --binary ./bin/fc-scaleset \
 
 The controller's agent API then listens on `:8443`, and `agents.url` in
 `controller.yaml` is that URL. The local agent still dials
-`https://127.0.0.1:8443`, so it doesn't depend on DNS or the route to the
-public name: the controller's certificate covers loopback as well as the
-URL's host ([Agent protocol](/design/04-agent-protocol#tls)). Other servers join
-as they would [a separate controller](#each-agent): make a join token here,
-and install `agent` with `--controller https://ctl.example.com:8443` there.
-The installer refuses a loopback URL: without `--controller`, the server is
-already private.
+`https://127.0.0.1:8443`, so it doesn't depend on the route to the public
+name: the controller's certificate covers loopback as well as the URL's host
+([Agent protocol](/design/04-agent-protocol#tls)). The installer also puts
+the public name in the agent's `network.controllerHosts`, so guests can't
+reach the controller through it, for example from behind a NAT or load
+balancer. The agent resolves that name; if it can't, it boots no microVMs
+until it can ([Network rules](/design/03-agent#network-rules)).
+
+Other servers join as they would [a separate controller](#each-agent): make
+a join token here, and install `agent` with
+`--controller https://ctl.example.com:8443` there. The installer refuses a
+loopback URL: without `--controller`, the server is already private.
 
 Weigh this against a separate controller:
 
@@ -136,7 +141,17 @@ Weigh this against a separate controller:
 The installer never rewrites configuration. To let other servers join an
 all-in-one installed without `--controller`:
 
-1. Set the agent API's listen address and URL in
+1. Keep guests from the public name first. Add it to
+   `/etc/fc-scaleset/agent.yaml`, then drain this server, restart the
+   agent, and uncordon it
+   ([Changing configuration](./operating#changing-configuration)):
+
+   ```yaml
+   network:
+     controllerHosts: [ctl.example.com]
+   ```
+
+2. Set the agent API's listen address and URL in
    `/etc/fc-scaleset/controller.yaml`:
 
    ```yaml
@@ -145,7 +160,7 @@ all-in-one installed without `--controller`:
      url: "https://ctl.example.com:8443"
    ```
 
-2. Restart the controller. A reload refuses these two changes. Running
+3. Restart the controller. A reload refuses these two changes. Running
    microVMs keep running and their jobs finish
    ([The controller restarts](/design/07-failures#the-controller-restarts)).
 
@@ -153,7 +168,7 @@ all-in-one installed without `--controller`:
    sudo systemctl restart fc-scaleset-controller
    ```
 
-3. Let only your agents' networks reach port 8443.
+4. Let only your agents' networks reach port 8443.
 
 The local agent keeps dialing `127.0.0.1`, and its identity, the CA and join
 tokens don't change. Rerunning `install.sh all-in-one --controller` over the

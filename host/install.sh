@@ -46,9 +46,11 @@ if [[ $controller =~ :([0-9]+)/?$ ]]; then
   port=${BASH_REMATCH[1]}
   ((10#$port > 0 && 10#$port <= 65535)) || die "controller port must be between 1 and 65535"
 fi
-# Without --controller an all-in-one is already private; with it, others dial in.
-if [[ $role == all-in-one && $controller =~ ^https://(localhost|127\.[0-9.]+|\[::1\])(:[0-9]+)?/?$ ]]; then
-  die "all-in-one --controller takes the URL other servers dial, not a loopback address"
+# Without --controller an all-in-one is already private; with it, others dial
+# in, so a name or address only this machine can use is a mistake.
+loopback='^https://(([a-z0-9-]+\.)*localhost|127\.[0-9.]+|0\.0\.0\.0|\[[0:]*(:0*1)?\]|\[[0:]*:ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\])(:[0-9]+)?/?$'
+if [[ $role == all-in-one && ${controller,,} =~ $loopback ]]; then
+  die "all-in-one --controller takes the URL other servers dial, not one only this machine can use"
 fi
 ((EUID == 0)) || die "run as root"
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die "this installer supports x86_64 Linux"
@@ -147,12 +149,24 @@ if [[ $role != controller ]]; then
   [[ $(id -u fcs-image) != 0 ]] || die "the image preparation user must not be root"
   install -d -m 0755 /var/lib/fc-scaleset
   if [[ ! -e /etc/fc-scaleset/agent.yaml ]]; then
-    # The local agent never depends on DNS or the route to a public name.
-    [[ $role != all-in-one ]] || controller=https://127.0.0.1:8443
+    public=""
+    if [[ $role == all-in-one ]]; then
+      # Other servers dial the public name, if there is one. This agent
+      # dials loopback, so it never depends on the route there, and keeps
+      # guests from the public name as it would from the controller's URL.
+      if [[ $listen == :8443 ]]; then
+        public=${controller#https://} public=${public%/}
+        if [[ $public == \[* ]]; then public=${public#\[} public=${public%%]*}; else public=${public%:*}; fi
+      fi
+      controller=https://127.0.0.1:8443
+    fi
     (
       umask 022
       sed "s|^controller:.*|controller: \"$controller\"|" \
         "$here/agent.yaml.example" >/etc/fc-scaleset/agent.yaml
+      if [[ -n $public ]]; then
+        printf 'network:\n  controllerHosts: ["%s"]\n' "$public" >>/etc/fc-scaleset/agent.yaml
+      fi
       if [[ -n $ca ]]; then
         echo "caFile: /etc/fc-scaleset/controller-ca.pem" >>/etc/fc-scaleset/agent.yaml
       fi
