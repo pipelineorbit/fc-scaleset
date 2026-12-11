@@ -8,7 +8,8 @@ server. To spread runners over several servers later, see
 You need:
 
 - **A server**: x86_64 Linux (Ubuntu 24.04 or Debian 12) with systemd,
-  KVM and cgroup v2, on bare metal or with nested virtualization. Give it
+  KVM and cgroup v2: a dedicated server, or, to try fc-scaleset cheaply, a
+  VPS with nested virtualization. Give it
   room for at least one runner: 2 vCPUs, 4 GiB of memory and 20 GiB of disk
   for the guest, plus what the host needs. For a server you'll keep, read
   [Setting up servers](./servers) first: its disk layout is hard to change

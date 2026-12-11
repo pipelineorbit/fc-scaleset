@@ -1,8 +1,10 @@
 # Setting up servers
 
-What to decide before you run the installer on a server, and why. Some of
-it, like the disk layout, is hard to change once the server is running, so
-it's worth getting right first. The numbers on this page come from a test
+What to decide before you run the installer on a server, and why.
+fc-scaleset is made for dedicated servers, and most of this page is about
+them. Some of it, like the disk layout, is hard to change once the server
+is running, so it's worth getting right first. A VPS is fine for trying it
+([Trying it on a VPS](#trying-it-on-a-vps)). The numbers on this page come from a test
 fleet: a controller on a 1 vCPU VM, and agents on dedicated servers in
 Helsinki (NVMe) and Canada (SATA SSD) and on two smaller machines, running
 up to 70 jobs at once.
@@ -16,6 +18,24 @@ up to 70 jobs at once.
 | Agents | Keep `reserved.memoryMiB` big enough for the host | Memory isn't overcommitted; what's reserved is all the host gets. |
 | Agents | Tune `maxParallelLaunches` to the disk | It limits how many microVMs boot at once on one server. |
 | The controller | Let only agents reach port 8443 | Agents need nothing else from it, and the dashboard stays on loopback. |
+
+## Trying it on a VPS
+
+A VPS is a cheap way to try fc-scaleset, and the
+[Quickstart](./quickstart) works on one. For running jobs day to day, use
+dedicated servers. On a VPS:
+
+- **It needs nested virtualization.** Check for `/dev/kvm` before anything
+  else. Many providers don't offer it; some turn it on per VM. Guests run
+  more slowly nested than on bare metal.
+- **Memory is tight.** With the default `reserved.memoryMiB` of 4 GiB, an
+  8 GiB VPS has no room for a 4 GiB runner. Lower it to 1 GiB, or use
+  smaller runners ([Memory and CPU](#memory-and-cpu)).
+- **The disk is usually one ext4 file system.** That's fine for a few
+  runners; each one copies the image's root file system, so they start more
+  slowly ([The agent's disk](#the-agent-s-disk)).
+- **Its link to the registry may be slow.** The first image download is
+  725 MB; see [Downloads](#downloads).
 
 ## The agent's disk
 
