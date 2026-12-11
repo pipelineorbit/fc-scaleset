@@ -57,7 +57,10 @@ links to its source: check them again before you decide.
   [20 to 500 jobs at once](https://docs.github.com/en/actions/reference/limits),
   depending on the plan (60 on Team), and 6 hours per job. Self-hosted
   runners have no concurrency limit from GitHub, and a job can run for up to
-  5 days.
+  5 days. fc-scaleset stops every runner after its scale set's
+  `maxRunnerLifetime`, 6 hours by default, even in the middle of a job, so
+  raise it (or set it to `0` for no limit) for jobs that run longer. See
+  [Configuration](controller.md#configuration).
 
 ## Where it doesn't fit
 
@@ -158,7 +161,7 @@ python3 tools/actions_concurrency.py --org acme --days 60 --tz Europe/Berlin
 ```
 
 ```text
-Jobs matching /ubuntu|linux/ in 42 repositories, 2026-10-12 to 2026-12-11 (60 days)
+Jobs matching /ubuntu|linux/, not /\barm|aarch64/ in 42 repositories, 2026-10-12 to 2026-12-11 (60 days)
   jobs:            181240
   billed minutes:  1310402 (655201 per 30 days)
   most at once:    112
@@ -178,6 +181,9 @@ read: a runner slot at level N is busy as many hours as that line says.
 The script needs Python 3.9 or newer and a token that can read Actions
 (it uses `gh auth token` if you're signed in to the GitHub CLI). It counts
 exactly how long each number of jobs ran at once, from start and end times.
+It counts jobs with a runs-on label matching `ubuntu|linux` (`--labels`),
+and skips arm64 jobs, such as `ubuntu-24.04-arm` or `Linux, ARM64`, which
+fc-scaleset can't run (`--exclude`). Working hours are local to `--tz`.
 It also reads runs created up to 7 days before the period (`--lookback`),
 since a rerun or a job waiting for approval can start long after its run
 was created. It makes one API request per workflow run, so 60 days of a

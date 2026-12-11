@@ -1,5 +1,6 @@
 import datetime as dt
 import io
+import re
 import unittest
 from contextlib import redirect_stderr
 from unittest import mock
@@ -57,9 +58,27 @@ class ReportTest(unittest.TestCase):
         r = run([(at(19), at(20))])
         self.assertEqual((r["working_median"], r["working_p95"]), (0, 0))
 
+    def test_working_hours_follow_local_hours_in_fractional_time_zones(self):
+        # 08:00-09:29 in Kolkata (UTC+5:30) is 02:30-03:59 UTC: 29 working minutes.
+        r = ac.report([(at(2, 30), at(3, 59))], SINCE, UNTIL, ZoneInfo("Asia/Kolkata"),
+                      range(1, 6), (9, 18))
+        self.assertEqual((r["working_median"], r["working_p95"]), (0, 1))
+        r = ac.report([(at(2, 30), at(3, 30))], SINCE, UNTIL, ZoneInfo("Asia/Kolkata"),
+                      range(1, 6), (9, 18))
+        self.assertEqual(r["working_p95"], 0)
+
     def test_no_jobs(self):
         r = run([])
         self.assertEqual((r["peak"], r["billed_minutes"], r["hours_at_least"]), (0, 0, {}))
+
+    def test_arm64_jobs_are_skipped_by_default(self):
+        labels, exclude = re.compile("ubuntu|linux", re.I), re.compile(r"\barm|aarch64", re.I)
+        for job in (["ubuntu-24.04"], ["self-hosted", "Linux", "X64"], ["ubuntu-latest"]):
+            self.assertTrue(ac.matches(job, labels, exclude), job)
+        for job in (["ubuntu-24.04-arm"], ["self-hosted", "Linux", "ARM64"], ["linux-aarch64"],
+                    ["windows-latest"], ["macos-15"]):
+            self.assertFalse(ac.matches(job, labels, exclude), job)
+        self.assertTrue(ac.matches(["ubuntu-24.04-arm"], labels, None))
 
     def test_percentile(self):
         self.assertEqual(ac.percentile({}, 50), 0)

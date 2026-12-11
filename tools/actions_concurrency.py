@@ -3,7 +3,8 @@
 
 Reads the jobs of every workflow run in the last N days, for an
 organization's private and internal repositories or for named repositories,
-and prints, for the jobs whose runs-on labels match a pattern:
+and prints, for the jobs whose runs-on labels match a pattern (arm64 jobs
+are skipped by default, since fc-scaleset runs x86_64 only):
 
 - billed minutes (each job rounded up to a whole minute, as GitHub bills);
 - the most jobs running at once, and the median and 95th percentile of
@@ -126,6 +127,13 @@ def jobs(repo, since, until, lookback, tok):
         day += dt.timedelta(days=1)
 
 
+def matches(job_labels, labels, exclude):
+    """Whether a job counts: a label matches labels, and none matches exclude."""
+    if exclude and any(exclude.search(label) for label in job_labels):
+        return False
+    return any(labels.search(label) for label in job_labels)
+
+
 def percentile(durations, p):
     """The smallest level at which p% of the time is at or below it, from
     {level: seconds}."""
@@ -147,13 +155,15 @@ def report(intervals, since, until, tz, work_days, work_hours):
     # another ends doesn't overlap it.
     events = sorted([(start, 1) for start, _ in intervals] + [(end, -1) for _, end in intervals],
                     key=lambda e: (e[0], e[1]))
-    # Split time at every hour too, so each piece is inside or outside working hours.
+    # Split time at every local hour too, so each piece is inside or outside
+    # working hours. Time zone offsets are whole quarter hours, so stepping
+    # through UTC quarter hours finds every local hour, across DST changes too.
     marks = set()
-    t = since.replace(minute=0, second=0, microsecond=0)
+    t = since.replace(minute=since.minute - since.minute % 15, second=0, microsecond=0)
     while t < until:
-        if t > since:
+        if t > since and t.astimezone(tz).minute == 0:
             marks.add(t)
-        t += dt.timedelta(hours=1)
+        t += dt.timedelta(minutes=15)
     boundaries = sorted(marks | {e[0] for e in events if since < e[0] < until} | {since, until})
 
     total, working = defaultdict(float), defaultdict(float)
@@ -197,6 +207,9 @@ def main():
                     help="also read runs created this many days earlier, for reruns and delayed jobs (default 7)")
     ap.add_argument("--labels", default="ubuntu|linux",
                     help="regular expression one of a job's runs-on labels must match (default: ubuntu|linux)")
+    ap.add_argument("--exclude", default=r"\barm|aarch64",
+                    help="skip jobs with a runs-on label matching this regular expression; the default skips "
+                         "arm64 jobs, which fc-scaleset can't run (default: \\barm|aarch64; '' skips none)")
     ap.add_argument("--tz", default="UTC", help="time zone for working hours (default UTC)")
     ap.add_argument("--work-hours", default="9-18", help="working hours, local (default 9-18)")
     ap.add_argument("--work-days", default="1-5", help="working days, 1 is Monday (default 1-5)")
@@ -207,6 +220,7 @@ def main():
     h0, h1 = (int(x) for x in args.work_hours.split("-"))
     d0, d1 = (int(x) for x in args.work_days.split("-"))
     labels = re.compile(args.labels, re.IGNORECASE)
+    exclude = re.compile(args.exclude, re.IGNORECASE) if args.exclude else None
     until = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
     since = until - dt.timedelta(days=args.days)
 
@@ -215,13 +229,14 @@ def main():
     for repo in targets:
         n = 0
         for start, end, job_labels in jobs(repo, since, until, dt.timedelta(days=args.lookback), tok):
-            if any(labels.search(label) for label in job_labels):
+            if matches(job_labels, labels, exclude):
                 intervals.append((start, end))
                 n += 1
         print(f"{repo}: {n} matching jobs", file=sys.stderr)
 
     r = report(intervals, since, until, tz, range(d0, d1 + 1), (h0, h1))
-    print(f"Jobs matching /{args.labels}/ in {len(targets)} repositories, "
+    skipped = f", not /{args.exclude}/" if args.exclude else ""
+    print(f"Jobs matching /{args.labels}/{skipped} in {len(targets)} repositories, "
           f"{since:%Y-%m-%d} to {until:%Y-%m-%d} ({args.days} days)")
     print(f"  jobs:            {r['jobs']}")
     print(f"  billed minutes:  {r['billed_minutes']} ({r['billed_minutes'] * 30 / args.days:.0f} per 30 days)")
