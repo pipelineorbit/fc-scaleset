@@ -28,7 +28,89 @@ On a Hetzner dedicated server, install Ubuntu or Debian with
 a reflink-capable file system for guests' disks
 ([Storage and sizing](./operating#storage-and-sizing)).
 
-## Get the binary
+## Get a release
+
+Each [release](https://github.com/pipelineorbit/fc-scaleset/releases) has
+these files:
+
+| File | What it is |
+|---|---|
+| `fc-scaleset-VERSION-linux-amd64.tar.gz` | The archive: the binary with the dashboard built in, `versions.env`, the installer, the systemd units, the backup helper, both configuration examples and the READMEs, in `fc-scaleset-VERSION/`. Its files are owned by root. |
+| `fc-scaleset-VERSION-linux-amd64` | The binary on its own |
+| `get.sh` | A script that downloads, checks and unpacks a release |
+| `fc-scaleset-VERSION.sigstore.json` | The attestation bundle, for checking with cosign |
+| `SHA256SUMS` | Checksums of the other files |
+
+### Download and check
+
+With the [GitHub CLI](https://cli.github.com) signed in:
+
+```sh
+VERSION=$(gh release view -R pipelineorbit/fc-scaleset --json tagName --jq .tagName) &&
+gh release download "$VERSION" -R pipelineorbit/fc-scaleset \
+  --pattern "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+gh attestation verify "fc-scaleset-$VERSION-linux-amd64.tar.gz" \
+  --repo pipelineorbit/fc-scaleset \
+  --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml \
+  --source-ref "refs/tags/$VERSION" --deny-self-hosted-runners &&
+tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+cd "fc-scaleset-$VERSION"
+```
+
+Each step runs only if the one before succeeded: never unpack or install an
+archive that failed its check. Run the installer from that folder. It finds the binary at `../fc-scaleset`
+relative to itself, so the commands on this site don't pass `--binary`. If
+the server has neither `gh` nor cosign, check the archive on another machine
+and copy it over.
+
+| Check | What it proves | Needs |
+|---|---|---|
+| `gh attestation verify`, above | This repository's release workflow built the file from that tag, on a GitHub-hosted runner. The attestation comes from GitHub's API for this repository, and is logged publicly through [Sigstore](https://www.sigstore.dev). | `gh`, signed in |
+| `cosign verify-blob-attestation`, below | The same, without GitHub's API, from the bundle published with the release | [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) |
+| `gh release verify-asset "$VERSION" FILE` | The file is the one published in that release, which can't change once it's published | `gh` |
+| `sha256sum -c SHA256SUMS --ignore-missing` | The download isn't corrupted. The checksums come from the same place as the files, so they don't prove where the files came from. | Nothing |
+
+With cosign and curl instead of `gh`, naming the version, such as `v0.1.0`
+(the [releases page](https://github.com/pipelineorbit/fc-scaleset/releases)
+lists them):
+
+```sh
+VERSION=v0.1.0
+base=https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION
+curl -fLO "$base/fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+curl -fLO "$base/fc-scaleset-$VERSION.sigstore.json" &&
+cosign verify-blob-attestation --bundle "fc-scaleset-$VERSION.sigstore.json" \
+  --new-bundle-format --type slsaprovenance1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "https://github.com/pipelineorbit/fc-scaleset/.github/workflows/release.yml@refs/tags/$VERSION" \
+  "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+cd "fc-scaleset-$VERSION"
+```
+
+A bundle that comes with the release only carries the repository's name, so
+cosign can't tell whether this is still the repository that had that name.
+`gh attestation verify` without `--bundle` gets the attestation from this
+repository through GitHub's API, which can. GitHub's
+[offline verification guide](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline#confirming-the-repository-in-an-offline-environment)
+shows how to compare the repository's ID instead.
+
+### With get.sh
+
+`get.sh` makes the same download and check, with `gh` if it's installed or
+cosign otherwise, and unpacks the archive. It installs nothing and doesn't
+need root. Check `get.sh` like any other download, or read it first: it's
+short.
+
+```sh
+curl -fLO https://github.com/pipelineorbit/fc-scaleset/releases/latest/download/get.sh &&
+gh attestation verify get.sh --repo pipelineorbit/fc-scaleset \
+  --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml &&
+bash get.sh          # the latest release, or: bash get.sh v0.1.0
+```
+
+Never pipe it into a shell (`curl ... | bash`): that runs code nothing has
+checked.
 
 ### Build from source
 
@@ -41,41 +123,26 @@ CGO_ENABLED=0 go build -trimpath -tags ui -o bin/fc-scaleset .
 
 Build on Linux, or add `GOOS=linux GOARCH=amd64` to the Go command. Without
 `-tags ui` the controller serves the API and metrics, but no dashboard.
-Install from the same checkout, passing `--binary ./bin/fc-scaleset`.
-
-### Release archives
-
-The release workflow builds and tests on pull requests, `v*` tags and manual
-runs. It uploads `fc-scaleset-linux-amd64.tar.gz` and `SHA256SUMS` as
-workflow artifacts; only `v*` tags publish them as a GitHub release. The
-archive holds the binary with the dashboard built in, `versions.env`, the
-installer, the systemd units, the backup helper, both configuration
-examples, and the READMEs. Its files are owned by root.
-
-```sh
-sha256sum -c SHA256SUMS
-mkdir fc-scaleset && tar -xzf fc-scaleset-linux-amd64.tar.gz -C fc-scaleset
-cd fc-scaleset
-sudo host/install.sh all-in-one
-```
-
-From an archive the installer finds the binary at `../fc-scaleset`, so
-`--binary` isn't needed.
+Install from the same checkout, adding `--binary ./bin/fc-scaleset` to every
+installer command on this site. Its version is `dev`, which the controller
+and the installer don't compare with releases
+([Upgrades](./operating#upgrades)).
 
 ### Trust
 
-The installer never downloads anything: it installs the binary you give it.
-`SHA256SUMS` comes from the same place as the archive, so it catches a
-corrupted download, not a tampered one. If trust has to start from source,
-build from a reviewed checkout. The agent downloads Firecracker itself and
-checks it against SHA-256 hashes pinned in
-[versions.env](../../versions.env) and built into the binary, never against
-a checksum fetched from the same place.
+The installer never downloads anything: it installs the binary beside it,
+or the one `--binary` names. A release's attestation proves which workflow
+run built it, from which commit, but not that the code is safe to run. If
+trust has to start from source, build from a reviewed checkout; release
+builds aren't reproducible yet, so they can't be compared byte for byte. The
+agent downloads Firecracker itself and checks it against SHA-256 hashes
+pinned in [versions.env](../../versions.env) and built into the binary,
+never against a checksum fetched from the same place.
 
 ## All in one
 
 ```sh
-sudo host/install.sh all-in-one --binary ./bin/fc-scaleset
+sudo host/install.sh all-in-one
 ```
 
 This installs the controller and an agent. The controller's agent API
@@ -101,7 +168,7 @@ To run runners on this server and on others too, pass the URL the other
 servers dial:
 
 ```sh
-sudo host/install.sh all-in-one --binary ./bin/fc-scaleset \
+sudo host/install.sh all-in-one \
   --controller https://ctl.example.com:8443
 ```
 
@@ -179,7 +246,7 @@ existing configuration fails and points here.
 ### The controller
 
 ```sh
-sudo host/install.sh controller --binary ./bin/fc-scaleset \
+sudo host/install.sh controller \
   --controller https://ctl.example.com:8443
 ```
 
@@ -201,7 +268,7 @@ Copy it privately to the new server, as a root-owned file with mode 0600,
 then install there:
 
 ```sh
-sudo host/install.sh agent --binary ./bin/fc-scaleset \
+sudo host/install.sh agent \
   --controller https://ctl.example.com:8443 --join-token-file ./token
 rm ./token
 ```
@@ -230,7 +297,8 @@ identity), and starts the agent.
 Running the installer again installs the binary and units, keeps existing
 configuration, credentials and state, and starts only services that aren't
 running. It **never restarts** a running service: [upgrades](./operating#upgrades)
-restart them deliberately. On a rerun, pass only the role and `--binary`.
+restart them deliberately. On a rerun, pass only the role, and `--binary`
+when installing from a checkout.
 Connection options are for new installations, and refused once the
 configuration exists: to open an all-in-one to other servers later, see
 [Opening an existing all-in-one](#opening-an-existing-all-in-one). An
@@ -294,7 +362,7 @@ set. To move to the controller and agent:
    settings you haven't moved yet:
 
    ```sh
-   sudo host/install.sh all-in-one --binary ./bin/fc-scaleset --no-start
+   sudo host/install.sh all-in-one --no-start
    ```
 
 3. Move each old env file's settings into `controller.yaml` and

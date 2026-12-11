@@ -24,12 +24,19 @@ runners behave.
 
 ## Quickstart
 
-On an x86_64 Linux server with KVM, from a checkout you trust:
+On an x86_64 Linux server with KVM, download the latest release, check that
+this repository's release workflow built it, and install it:
 
 ```sh
-(cd web && npm ci && npm run build)
-CGO_ENABLED=0 go build -trimpath -tags ui -o bin/fc-scaleset .
-sudo host/install.sh all-in-one --binary ./bin/fc-scaleset
+VERSION=$(gh release view -R pipelineorbit/fc-scaleset --json tagName --jq .tagName) &&
+gh release download "$VERSION" -R pipelineorbit/fc-scaleset \
+  --pattern "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+gh attestation verify "fc-scaleset-$VERSION-linux-amd64.tar.gz" \
+  --repo pipelineorbit/fc-scaleset \
+  --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml \
+  --source-ref "refs/tags/$VERSION" --deny-self-hosted-runners &&
+tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" && cd "fc-scaleset-$VERSION" &&
+sudo host/install.sh all-in-one
 ```
 
 Add a GitHub App's key and a scale set to `/etc/fc-scaleset/controller.yaml`:
@@ -63,8 +70,8 @@ walks through every step, including creating the GitHub App.
 Everything is on the [documentation site](https://pipelineorbit.github.io/fc-scaleset/):
 
 - [Installing](https://pipelineorbit.github.io/fc-scaleset/guide/install):
-  all in one, a separate controller and a fleet, release archives, what goes
-  where.
+  all in one, a separate controller and a fleet, checking releases, building
+  from source, what goes where.
 - [Operating](https://pipelineorbit.github.io/fc-scaleset/guide/operating):
   upgrades, backups and restore, networking, sizing, troubleshooting.
 - [The controller](https://pipelineorbit.github.io/fc-scaleset/guide/controller)
