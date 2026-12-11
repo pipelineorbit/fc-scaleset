@@ -385,8 +385,9 @@ func (s *agentServer) found(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// supported refuses an agent version this controller doesn't support. Only a
-// refused connect is logged: reports come every 10 seconds.
+// supported refuses an agent version this controller doesn't support, asking
+// it to retry in a minute, as agents do after a refused connect anyway. Only
+// a refused connect is logged: reports come every 10 seconds.
 func (s *agentServer) supported(w http.ResponseWriter, server db.Server, version string, log bool) bool {
 	err := agentapi.SupportedAgent(s.version, version)
 	if err == nil {
@@ -395,7 +396,7 @@ func (s *agentServer) supported(w http.ResponseWriter, server db.Server, version
 	if log {
 		s.logger.Warn("refused an agent's version", "server", server.Name, "error", err)
 	}
-	agentapi.WriteError(w, http.StatusUpgradeRequired, agentapi.CodeVersionUnsupported, err.Error(), 0)
+	agentapi.WriteError(w, http.StatusUpgradeRequired, agentapi.CodeVersionUnsupported, err.Error(), time.Minute)
 	return false
 }
 

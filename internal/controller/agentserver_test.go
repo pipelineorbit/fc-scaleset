@@ -408,7 +408,8 @@ func TestConnectRefusesAnUnsupportedVersion(t *testing.T) {
 	_, _, err := h.as(a, run1).Connect(context.Background(), agentapi.ConnectRequest{AgentVersion: "v0.1.9"})
 	wantCode(t, err, agentapi.CodeVersionUnsupported)
 	var apiErr *agentapi.Error
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUpgradeRequired || !strings.Contains(apiErr.Message, "supports agents v0.2 and v0.3") {
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUpgradeRequired || apiErr.RetryAfter != time.Minute ||
+		!strings.Contains(apiErr.Message, "supports agents v0.2 and v0.3") {
 		t.Fatalf("got %v", err)
 	}
 	c := h.as(a, run1)
