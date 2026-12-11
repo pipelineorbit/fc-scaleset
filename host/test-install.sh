@@ -10,6 +10,15 @@ reject() {
     fail "an unsafe install unexpectedly succeeded"
   fi
 }
+# rejectWith is reject for the reason in its first argument.
+rejectWith() {
+  local want=$1 out
+  shift
+  if out=$("$@" 2>&1); then
+    fail "an unsafe install unexpectedly succeeded"
+  fi
+  [[ $out == *"$want"* ]] || fail "expected \"$want\", got: $out"
+}
 [[ ! -e /etc/fc-scaleset ]] || fail "requires a clean disposable machine"
 "$here/install.sh" controller --binary "$binary" --controller https://127.0.0.1:8443 --no-start
 [[ ! -e /var/lib/fc-scaleset-controller/state.db ]] || fail "--no-start created a database"
@@ -21,10 +30,11 @@ sum=$(sha256sum /etc/fc-scaleset/controller.yaml)
 reject "$here/install.sh" controller --binary "$binary" --controller https://other.example
 reject "$here/install.sh" agent --binary "$binary" --controller 'https://bad.example/"'
 reject "$here/install.sh" all-in-one --binary "$binary" --join-token-file /missing
-reject "$here/install.sh" all-in-one --binary "$binary" --controller https://127.0.0.1:8443
-reject "$here/install.sh" all-in-one --binary "$binary" --controller 'https://LOCALHOST:8443'
-reject "$here/install.sh" all-in-one --binary "$binary" --controller 'https://[0:0:0:0:0:0:0:1]:8443'
-reject "$here/install.sh" all-in-one --binary "$binary" --controller https://ctl.example.com:8443
+for url in https://127.0.0.1:8443 https://LOCALHOST:8443 'https://[0:0:0:0:0:0:0:1]:8443'; do
+  rejectWith "not one only this machine can use" "$here/install.sh" all-in-one --binary "$binary" --controller "$url"
+done
+rejectWith "needs an explicit agent install" \
+  "$here/install.sh" all-in-one --binary "$binary" --controller https://ctl.example.com:8443
 ln -s /etc/fc-scaleset/controller.yaml /etc/fc-scaleset/agent.yaml
 reject "$here/install.sh" all-in-one --binary "$binary"
 rm /etc/fc-scaleset/agent.yaml
