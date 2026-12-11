@@ -100,8 +100,17 @@ cat /proc/mdstat
 
 An ext4 root that fills the disk can't be shrunk while it's mounted, so
 moving to XFS means repartitioning, which in practice means reinstalling the
-server. The agent's state directory holds its identity, so take the server
-out of the fleet first, then join it again afterwards:
+server, and everything on it is lost.
+
+If the server also runs the controller, as an all-in-one installation does,
+the reinstall erases its database, CA, credentials and backups too. Copy a
+backup, `controller.yaml` and the credential files it names off the server
+first, and afterwards restore them before the controller's first start
+([On a new machine](./operating#on-a-new-machine)).
+
+For a server that only runs an agent, the agent's state directory holds its
+identity, so take the server out of the fleet first, then join it again
+afterwards:
 
 ```sh
 sudo fc-scaleset ctl server drain fsn1-01 --wait   # on the controller
@@ -131,11 +140,10 @@ sudo filefrag -v /var/lib/fc-scaleset/copy-test | grep -c shared
 sudo rm /var/lib/fc-scaleset/copy-test
 ```
 
-The agent counts disk space by adding up each file's blocks, so it counts a
-shared block once for every copy that holds it. On XFS it reports less free
-space than there is, which is the safe direction. If your jobs write little
-of their disk, raise `diskOvercommit` to make up for it
-([The agent](./agent#firecracker-and-images)).
+The scheduler sets aside each runner's whole disk size, as its scale set
+declares it, unless `diskOvercommit` is above 1. On XFS a runner's copy only
+takes the space its guest writes, so if your jobs write little of their
+disk, raise `diskOvercommit` ([The agent](./agent#firecracker-and-images)).
 
 ## No swap
 
@@ -231,13 +239,17 @@ table inet fcs_agents_only {
   }
   chain input {
     type filter hook input priority filter - 5; policy accept;
+    iif lo accept
     tcp dport 8443 ip saddr @agents accept
     tcp dport 8443 drop
   }
 }
 ```
 
-A oneshot unit loads it at boot, before the controller:
+Loopback stays open for an agent on the controller's own server, which
+connects to `127.0.0.1`. A oneshot unit loads the table at boot, and the
+controller requires it, so the controller doesn't start if the rules fail
+to load:
 
 ```ini
 # /etc/systemd/system/fc-scaleset-agents-firewall.service
@@ -254,6 +266,7 @@ ExecStop=/usr/sbin/nft delete table inet fcs_agents_only
 
 [Install]
 WantedBy=multi-user.target
+RequiredBy=fc-scaleset-controller.service
 ```
 
 ```sh
@@ -261,7 +274,10 @@ sudo nft -c -f /etc/fc-scaleset/agents-firewall.nft    # check it first
 sudo systemctl enable --now fc-scaleset-agents-firewall
 ```
 
-Add a server's address there before it joins. On an all-in-one server that
+Add a server's address there before it joins, then load the file again with
+`sudo nft -f /etc/fc-scaleset/agents-firewall.nft`. Don't restart the unit
+to do that: the controller requires it, so restarting it restarts the
+controller as well. On an all-in-one server that
 other servers join, the same applies
 ([Let other servers join](./install#let-other-servers-join)). The dashboard
 listens on loopback unless you configure otherwise
