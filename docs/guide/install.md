@@ -105,9 +105,10 @@ cd "fc-scaleset-$VERSION"
 
 Each step runs only if the one before succeeded. cosign's version and
 SHA-256 are the ones pinned in [versions.env](../../versions.env). With
-cosign installed some other way, skip the first three lines and drop the
-`./`. The same bundle covers the bare binary and `get.sh`: put either one
-in place of the archive in the last cosign command to check it.
+cosign installed some other way, leave out the three lines that download,
+check and `chmod` it, and drop the `./`. The same bundle covers the bare
+binary and `get.sh`: put either one in place of the archive in the last
+cosign command to check it.
 
 A bundle that comes with the release only carries the repository's name, so
 cosign can't tell whether this is still the repository that had that name.

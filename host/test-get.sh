@@ -61,8 +61,12 @@ cat >"$bin/gh.off" <<FAKE
 #!$fakeBash
 case "\$1 \${2:-}" in
   "--version ") echo "gh version \${FAKE_GH_VERSION:-2.106.1} (2026-12-03)"; exit 0 ;;
-  "auth status") exit "\${FAKE_GH_AUTH:-0}" ;;
+  "auth status")
+    # Signed in only to another host unless FAKE_GH_AUTH says otherwise.
+    [[ \$* == *"--hostname github.com"* && \${GH_HOST:-} == github.com ]] || exit 1
+    exit "\${FAKE_GH_AUTH:-0}" ;;
 esac
+[[ \${GH_HOST:-} == github.com ]] || { echo "not github.com"; exit 1; }
 echo "\$*" >>$tmp/gh.log
 [[ \${FAKE_REJECT:-} != gh ]] || { echo "gh says no"; exit 1; }
 FAKE

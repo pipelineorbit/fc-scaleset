@@ -53,14 +53,15 @@ fetch() { # url file
 echo "Downloading $archive"
 fetch "$base/$archive" "$tmp/$archive"
 
-# ghReady succeeds if gh can make the check: new enough, and signed in.
+# ghReady succeeds if gh can make the check: new enough, and signed in to
+# github.com, not only to another host such as GitHub Enterprise Server.
 ghReady() {
   local line
   command -v gh >/dev/null || return 1
   read -r line < <(gh --version 2>/dev/null) || return 1
   [[ $line =~ ^gh\ version\ ([0-9]+)\.([0-9]+)\. ]] || return 1
   ((BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= gh_minor))) || return 1
-  gh auth status >/dev/null 2>&1
+  GH_HOST=github.com gh auth status --hostname github.com >/dev/null 2>&1
 }
 # rejected says what the check printed, then stops.
 rejected() { # checker output
@@ -71,7 +72,7 @@ rejected() { # checker output
 if ghReady; then
   # The attestation comes from GitHub's API for this repository, not from
   # the release, so it can't be swapped along with the archive.
-  out=$(gh attestation verify "$tmp/$archive" --repo "$repo" --signer-workflow "$workflow" \
+  out=$(GH_HOST=github.com gh attestation verify "$tmp/$archive" --repo "$repo" --signer-workflow "$workflow" \
     --source-ref "refs/tags/$version" --deny-self-hosted-runners 2>&1) || rejected gh "$out"
   checker=gh
 else
