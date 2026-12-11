@@ -121,5 +121,14 @@ out=$("$here/install.sh" controller --binary "$binary" --no-start --allow-downgr
 newer "DELETE FROM goose_db_version WHERE version_id = 999"
 [[ -z $(find /var/lib/fc-scaleset-controller -maxdepth 1 ! -user fc-scaleset) ]] || fail "left files the controller's user doesn't own"
 "$here/install.sh" controller --binary "$binary" --no-start >/dev/null
+# A symlink where the installed binary goes is refused before it's run.
+mv /usr/local/bin/fc-scaleset "$work/installed"
+printf '#!/bin/sh\ntouch %s/ran\n' "$work" >"$work/elsewhere"
+chmod 0755 "$work/elsewhere"
+ln -s "$work/elsewhere" /usr/local/bin/fc-scaleset
+rejectWith "refusing a symlink at /usr/local/bin/fc-scaleset" "$here/install.sh" controller --binary "$binary" --no-start
+[[ ! -e $work/ran ]] || fail "ran the target of a symlinked binary"
+rm /usr/local/bin/fc-scaleset
+mv "$work/installed" /usr/local/bin/fc-scaleset
 rm -rf "$work"
 echo "Installer preserves state, refuses unsafe input and unsafe upgrades, and keeps seven scheduled backups."

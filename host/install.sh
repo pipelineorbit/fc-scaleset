@@ -60,6 +60,22 @@ fi
 command -v apt-get >/dev/null || die "this installer needs apt-get (Debian or Ubuntu)"
 [[ -f $binary && -x $binary && ! -L $binary ]] || die "build or unpack the binary first, then pass --binary FILE"
 new=$("$binary" --version) new=${new##* }
+
+# Fail before changing packages, files or services.
+if systemctl is-active --quiet fc-scaleset.service || systemctl is-enabled --quiet fc-scaleset.service; then
+  die "stop and disable the old fc-scaleset.service first: https://pipelineorbit.github.io/fc-scaleset/guide/install#migrating-from-the-single-service"
+fi
+for path in /etc/fc-scaleset /usr/local/bin /usr/local/libexec /usr/local/libexec/fc-scaleset \
+  /etc/systemd/system /var/lib/fc-scaleset-controller /var/lib/fc-scaleset \
+  /usr/local/bin/fc-scaleset /etc/fc-scaleset/controller.yaml /etc/fc-scaleset/agent.yaml \
+  /etc/fc-scaleset/join-token /etc/fc-scaleset/controller-ca.pem \
+  /usr/local/libexec/fc-scaleset/backup \
+  /etc/systemd/system/fc-scaleset-controller.service /etc/systemd/system/fc-scaleset-agent.service \
+  /etc/systemd/system/fc-scaleset-backup.service /etc/systemd/system/fc-scaleset-backup.timer; do
+  [[ ! -L $path ]] || die "refusing a symlink at $path"
+done
+# The installed binary is run only once it's known not to be a symlink,
+# which could point anywhere.
 old=""
 if [[ -f /usr/local/bin/fc-scaleset && -x /usr/local/bin/fc-scaleset ]]; then
   if old=$(/usr/local/bin/fc-scaleset --version 2>/dev/null); then
@@ -119,20 +135,6 @@ if [[ $role != agent && $old =~ $release ]]; then
     echo "install.sh: warning: agents still on v$oldMajor.$oldMinor won't be able to connect to $new; upgrade one minor version at a time" >&2
   fi
 fi
-
-# Fail before changing packages, files or services.
-if systemctl is-active --quiet fc-scaleset.service || systemctl is-enabled --quiet fc-scaleset.service; then
-  die "stop and disable the old fc-scaleset.service first: https://pipelineorbit.github.io/fc-scaleset/guide/install#migrating-from-the-single-service"
-fi
-for path in /etc/fc-scaleset /usr/local/bin /usr/local/libexec /usr/local/libexec/fc-scaleset \
-  /etc/systemd/system /var/lib/fc-scaleset-controller /var/lib/fc-scaleset \
-  /usr/local/bin/fc-scaleset /etc/fc-scaleset/controller.yaml /etc/fc-scaleset/agent.yaml \
-  /etc/fc-scaleset/join-token /etc/fc-scaleset/controller-ca.pem \
-  /usr/local/libexec/fc-scaleset/backup \
-  /etc/systemd/system/fc-scaleset-controller.service /etc/systemd/system/fc-scaleset-agent.service \
-  /etc/systemd/system/fc-scaleset-backup.service /etc/systemd/system/fc-scaleset-backup.timer; do
-  [[ ! -L $path ]] || die "refusing a symlink at $path"
-done
 if [[ $role == all-in-one && -e /etc/fc-scaleset/controller.yaml && ! -e /etc/fc-scaleset/agent.yaml ]]; then
   die "an existing controller-only install needs an explicit agent install with its URL and a join token"
 fi
