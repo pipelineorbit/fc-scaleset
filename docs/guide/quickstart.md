@@ -13,9 +13,6 @@ You need:
   for the guest, plus what the host needs.
 - **A GitHub organization** you administer, with a private repository to
   test in.
-- **The [GitHub CLI](https://cli.github.com)**, signed in, to download the
-  release and check where it was built. Use another machine if you'd rather
-  not install it on the server, and copy the archive over.
 
 ## 1. Check the server
 
@@ -28,27 +25,29 @@ stat -fc %T /sys/fs/cgroup   # cgroup2fs
 If `/dev/kvm` is missing, turn on virtualization in the firmware, or use a
 server or VM type that offers nested virtualization.
 
-## 2. Download and check a release
+## 2. Download a release
 
-Download the latest release, check that this repository's release workflow
-built it from the release's tag, and unpack it:
+On the server, download `get.sh` and run it:
 
 ```sh
-VERSION=$(gh release view -R pipelineorbit/fc-scaleset --json tagName --jq .tagName) &&
-gh release download "$VERSION" -R pipelineorbit/fc-scaleset \
-  --pattern "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
-gh attestation verify "fc-scaleset-$VERSION-linux-amd64.tar.gz" \
-  --repo pipelineorbit/fc-scaleset \
-  --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml \
-  --source-ref "refs/tags/$VERSION" --deny-self-hosted-runners &&
-tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
-cd "fc-scaleset-$VERSION"
+curl -fLO https://github.com/pipelineorbit/fc-scaleset/releases/latest/download/get.sh &&
+bash get.sh &&
+cd fc-scaleset-v*/
 ```
 
-Each step runs only if the one before succeeded: never unpack or install an
-archive that failed its check. The archive holds the binary with the
-dashboard built in, and the installer. [Installing](./install#get-a-release) covers the other ways to
-check it, `get.sh`, and building from source.
+`get.sh` downloads the latest release and checks that this repository's
+release workflow built it from the release's tag, using cosign, which it
+downloads and checks against a SHA-256 written in the script. Then it
+unpacks it into `fc-scaleset-VERSION/`: the binary with the dashboard built
+in, and the installer. It needs only `curl`, installs nothing, and unpacks
+nothing that failed its check.
+
+`get.sh` itself runs unchecked, so read it first: it's short. For a more
+thorough check that runs no script of ours, check the release yourself with
+a pinned cosign, as in
+[Check it yourself with cosign](./install#check-it-yourself-with-cosign).
+[Installing](./install#get-a-release) also covers checking with `gh` and
+building from source.
 
 ## 3. Create a GitHub App
 

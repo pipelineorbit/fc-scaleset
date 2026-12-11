@@ -41,9 +41,85 @@ these files:
 | `fc-scaleset-VERSION.sigstore.json` | The attestation bundle, for checking with cosign |
 | `SHA256SUMS` | Checksums of the other files |
 
-### Download and check
+### With get.sh
 
-With the [GitHub CLI](https://cli.github.com) signed in:
+`get.sh` downloads a release, checks that this repository's release
+workflow built it from the release's tag, and unpacks it into
+`fc-scaleset-VERSION/`. It needs only `curl`, `tar` and `sha256sum`,
+installs nothing and doesn't need root.
+
+```sh
+curl -fLO https://github.com/pipelineorbit/fc-scaleset/releases/latest/download/get.sh &&
+bash get.sh &&          # the latest release, or: bash get.sh v0.1.0
+cd fc-scaleset-v*/
+```
+
+It checks the archive with the first of these that can:
+
+1. `gh`, version 2.102.0 or newer and signed in, as in
+   [With gh](#with-gh).
+2. On Linux x86_64, the cosign release that `get.sh` pins. It downloads it
+   and checks it against the SHA-256 written in the script before running
+   it, then checks the archive as in
+   [Check it yourself with cosign](#check-it-yourself-with-cosign).
+3. Elsewhere, an installed cosign.
+
+It unpacks nothing that failed its check. Run the installer from the folder
+it makes. The installer finds the binary at `../fc-scaleset` relative to
+itself, so the commands on this site don't pass `--binary`.
+
+`get.sh` itself runs before anything has checked it. It comes over HTTPS
+from a release that can't change once published, and it's short: read it
+first, or check it with cosign as below. Never pipe it into a shell
+(`curl ... | bash`).
+
+### Check it yourself with cosign
+
+The most direct check runs no script of ours: download a pinned cosign,
+check it against its SHA-256, and check the release with it. Name the
+version, such as `v0.1.0` (the
+[releases page](https://github.com/pipelineorbit/fc-scaleset/releases)
+lists them):
+
+```sh
+VERSION=v0.1.0
+COSIGN_VERSION=3.1.6
+COSIGN_SHA256=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+base=https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION
+curl -fLo cosign "https://github.com/sigstore/cosign/releases/download/v$COSIGN_VERSION/cosign-linux-amd64" &&
+echo "$COSIGN_SHA256  cosign" | sha256sum -c &&
+chmod +x cosign &&
+curl -fLO "$base/fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+curl -fLO "$base/fc-scaleset-$VERSION.sigstore.json" &&
+./cosign verify-blob-attestation --bundle "fc-scaleset-$VERSION.sigstore.json" \
+  --new-bundle-format --type slsaprovenance1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "https://github.com/pipelineorbit/fc-scaleset/.github/workflows/release.yml@refs/tags/$VERSION" \
+  "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+cd "fc-scaleset-$VERSION"
+```
+
+Each step runs only if the one before succeeded. cosign's version and
+SHA-256 are the ones pinned in [versions.env](../../versions.env). With
+cosign installed some other way, skip the first three lines and drop the
+`./`. The same bundle covers the bare binary and `get.sh`: put either one
+in place of the archive in the last cosign command to check it.
+
+A bundle that comes with the release only carries the repository's name, so
+cosign can't tell whether this is still the repository that had that name.
+`gh attestation verify` without `--bundle` gets the attestation from this
+repository through GitHub's API, which can. GitHub's
+[offline verification guide](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline#confirming-the-repository-in-an-offline-environment)
+shows how to compare the repository's ID instead.
+
+### With gh
+
+The [GitHub CLI](https://cli.github.com) checks the attestation it gets
+from GitHub's API for this repository. It needs version 2.102.0 or newer,
+from GitHub's packages: Ubuntu 24.04 and Debian 12 ship older ones, and
+versions before 2.102.0 could match `--signer-workflow` and `--source-ref`
+more loosely than they're written. It also needs you to be signed in.
 
 ```sh
 VERSION=$(gh release view -R pipelineorbit/fc-scaleset --json tagName --jq .tagName) &&
@@ -57,60 +133,14 @@ tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 cd "fc-scaleset-$VERSION"
 ```
 
-Each step runs only if the one before succeeded: never unpack or install an
-archive that failed its check. Run the installer from that folder. It finds the binary at `../fc-scaleset`
-relative to itself, so the commands on this site don't pass `--binary`. If
-the server has neither `gh` nor cosign, check the archive on another machine
-and copy it over.
+### What each check proves
 
 | Check | What it proves | Needs |
 |---|---|---|
-| `gh attestation verify`, above | This repository's release workflow built the file from that tag, on a GitHub-hosted runner. The attestation comes from GitHub's API for this repository, and is logged publicly through [Sigstore](https://www.sigstore.dev). | `gh`, signed in |
-| `cosign verify-blob-attestation`, below | The same, without GitHub's API, from the bundle published with the release | [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) |
+| `cosign verify-blob-attestation` | This repository's release workflow built the file from that tag. The attestation is signed through [Sigstore](https://www.sigstore.dev) and logged publicly. | `curl` and the pinned cosign, or `get.sh` |
+| `gh attestation verify` | The same, with the attestation from GitHub's API for this repository, and that a GitHub-hosted runner built it | `gh` 2.102.0 or newer, signed in |
 | `gh release verify-asset "$VERSION" FILE` | The file is the one published in that release, which can't change once it's published | `gh` |
 | `sha256sum -c SHA256SUMS --ignore-missing` | The download isn't corrupted. The checksums come from the same place as the files, so they don't prove where the files came from. | Nothing |
-
-With cosign and curl instead of `gh`, naming the version, such as `v0.1.0`
-(the [releases page](https://github.com/pipelineorbit/fc-scaleset/releases)
-lists them):
-
-```sh
-VERSION=v0.1.0
-base=https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION
-curl -fLO "$base/fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
-curl -fLO "$base/fc-scaleset-$VERSION.sigstore.json" &&
-cosign verify-blob-attestation --bundle "fc-scaleset-$VERSION.sigstore.json" \
-  --new-bundle-format --type slsaprovenance1 \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity "https://github.com/pipelineorbit/fc-scaleset/.github/workflows/release.yml@refs/tags/$VERSION" \
-  "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
-tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
-cd "fc-scaleset-$VERSION"
-```
-
-A bundle that comes with the release only carries the repository's name, so
-cosign can't tell whether this is still the repository that had that name.
-`gh attestation verify` without `--bundle` gets the attestation from this
-repository through GitHub's API, which can. GitHub's
-[offline verification guide](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline#confirming-the-repository-in-an-offline-environment)
-shows how to compare the repository's ID instead.
-
-### With get.sh
-
-`get.sh` makes the same download and check, with `gh` if it's installed or
-cosign otherwise, and unpacks the archive. It installs nothing and doesn't
-need root. Check `get.sh` like any other download, or read it first: it's
-short.
-
-```sh
-curl -fLO https://github.com/pipelineorbit/fc-scaleset/releases/latest/download/get.sh &&
-gh attestation verify get.sh --repo pipelineorbit/fc-scaleset \
-  --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml &&
-bash get.sh          # the latest release, or: bash get.sh v0.1.0
-```
-
-Never pipe it into a shell (`curl ... | bash`): that runs code nothing has
-checked.
 
 ### Build from source
 

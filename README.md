@@ -28,16 +28,14 @@ On an x86_64 Linux server with KVM, download the latest release, check that
 this repository's release workflow built it, and install it:
 
 ```sh
-VERSION=$(gh release view -R pipelineorbit/fc-scaleset --json tagName --jq .tagName) &&
-gh release download "$VERSION" -R pipelineorbit/fc-scaleset \
-  --pattern "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
-gh attestation verify "fc-scaleset-$VERSION-linux-amd64.tar.gz" \
-  --repo pipelineorbit/fc-scaleset \
-  --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml \
-  --source-ref "refs/tags/$VERSION" --deny-self-hosted-runners &&
-tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" && cd "fc-scaleset-$VERSION" &&
+curl -fLO https://github.com/pipelineorbit/fc-scaleset/releases/latest/download/get.sh &&
+bash get.sh && cd fc-scaleset-v*/ &&
 sudo host/install.sh all-in-one
 ```
+
+`get.sh` checks the release with a pinned cosign before unpacking it. To
+check it yourself instead, see
+[Installing](https://pipelineorbit.github.io/fc-scaleset/guide/install#check-it-yourself-with-cosign).
 
 Add a GitHub App's key and a scale set to `/etc/fc-scaleset/controller.yaml`:
 

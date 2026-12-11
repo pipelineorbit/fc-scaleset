@@ -174,9 +174,13 @@ organizations with different trust:
 - The installer uses a local binary only. It doesn't download release
   archives or trust checksums downloaded beside them. Releases are checked
   before installing instead: each one carries a build provenance
-  attestation, signed through Sigstore by the release workflow, which
-  `gh attestation verify` checks against this repository, the workflow and
-  the release's tag ([Installing](/guide/install#get-a-release)). Only
+  attestation, signed through Sigstore by the release workflow, which cosign
+  or `gh attestation verify` checks against this repository, the workflow
+  and the release's tag ([Installing](/guide/install#get-a-release)).
+  `get.sh` makes that check with only `curl`: it downloads a cosign release
+  and checks it against a SHA-256 pinned in the script, as `versions.env`
+  pins every download. It refuses `gh` older than 2.102.0, which matched
+  the workflow and tag more loosely. Only
   maintainers can push `v*` tags, the publish job waits for a maintainer's
   approval in the `release` environment and pins its actions to commits,
   and releases are immutable once published. The attestation shows where a
