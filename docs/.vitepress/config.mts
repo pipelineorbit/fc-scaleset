@@ -36,6 +36,7 @@ const sidebar = [
     text: 'Getting started',
     items: [
       { text: 'Introduction', link: '/guide/introduction' },
+      { text: 'Is it a good fit?', link: '/guide/fit' },
       { text: 'Quickstart', link: '/guide/quickstart' },
       { text: 'Concepts', link: '/guide/concepts' },
     ],
