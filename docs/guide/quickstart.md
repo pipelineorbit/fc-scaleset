@@ -230,8 +230,8 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 root@server
 
 ## Next
 
-- [Installing](./install): a separate controller and more servers, release
-  archives and what gets installed where.
+- [Installing](./install): more servers, joined to this one or to a
+  separate controller, release archives and what gets installed where.
 - [Operating](./operating): upgrades, backups and restore, networking and
   sizing.
 - [The controller](./controller) and [the agent](./agent): every setting,

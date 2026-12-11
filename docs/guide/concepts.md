@@ -43,7 +43,11 @@ The [overview](/design/01-overview) has the details.
 
 ## Where it runs
 
-![One server, or a controller with a fleet](../diagrams/deployment.svg)
+![All in one, all in one with other servers, or a separate controller with a fleet](../diagrams/deployment.svg)
 
-- **One server**: the controller and an agent on the same machine.
-- **A fleet**: the controller on a small VM, and an agent on each server.
+- **All in one**: the controller and an agent on the same machine, private
+  to it.
+- **All in one, with other servers**: the same, with other servers' agents
+  joining it too ([Let other servers join](./install#let-other-servers-join)).
+- **A separate controller**: the controller on a small VM, and an agent on
+  each server.

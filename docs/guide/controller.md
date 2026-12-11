@@ -99,8 +99,8 @@ been deleted or forgotten.
 
 ## Running it
 
-[Installing](./install) covers the controller's installer, alone or with an
-agent on one server. The unit runs the controller as the `fc-scaleset`
+[Installing](./install) covers the controller's installer, on its own or
+with an agent on the same server. The unit runs the controller as the `fc-scaleset`
 system user, with its database in `/var/lib/fc-scaleset-controller` and its
 admin socket in `/run/fc-scaleset-controller`, which `ctl` uses as root. Its
 first start makes the controller's own CA, which agents trust through their

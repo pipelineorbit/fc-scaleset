@@ -125,14 +125,19 @@ give them their own scale set with `serverLabels`.
 
 ## Where it runs
 
-![One server, or a controller with a fleet](../diagrams/deployment.svg)
+![All in one, all in one with other servers, or a separate controller with a fleet](../diagrams/deployment.svg)
 
-- **One server**: the controller and an agent on the same machine, SQLite, the
-  optional web UI on `127.0.0.1` (reach it over SSH). This replaces the legacy
-  service; see [Migration](11-migration-and-plan.md#migrating-from-the-single-service).
-- **A fleet**: the controller on a small VM, or on one of the servers, with
-  its SQLite file. Agents connect to its agent port. The servers still need no
-  open ports.
+- **All in one**: the controller and an agent on the same machine, SQLite, the
+  agent API and the optional web UI on `127.0.0.1` (reach the UI over SSH).
+  This replaces the legacy service; see
+  [Migration](11-migration-and-plan.md#migrating-from-the-single-service).
+- **All in one, with other servers**: the same, with the agent API on `:8443`
+  under a public URL so other servers' agents join too. The local agent still
+  dials `127.0.0.1`. This server's jobs run next to the fleet's credentials,
+  and losing it stops new runners everywhere.
+- **A separate controller**: the controller on a small VM with its SQLite
+  file. Agents connect to its agent port. The servers still need no open
+  ports.
 
 ## Key decisions
 

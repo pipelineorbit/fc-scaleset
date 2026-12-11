@@ -1,10 +1,17 @@
 # Installing
 
 An installation has one controller and an agent on each server that runs
-runners. One server can run both, as in the [Quickstart](./quickstart). This
-page covers every way to install, and what the installer puts where.
-[Operating](./operating) covers what comes after: upgrades, backups and
-day-to-day work.
+runners. `host/install.sh` installs one of three roles:
+
+| Role | Installs | Other servers can join |
+|---|---|---|
+| `all-in-one` | The controller and an agent on this machine | Only with `--controller` ([Let other servers join](#let-other-servers-join)) |
+| `controller` | The controller only | Yes |
+| `agent` | An agent only, joined to a controller elsewhere | Not applicable |
+
+The [Quickstart](./quickstart) uses `all-in-one`. This page covers every way
+to install, and what the installer puts where. [Operating](./operating)
+covers what comes after: upgrades, backups and day-to-day work.
 
 ## Requirements
 
@@ -65,30 +72,94 @@ checks it against SHA-256 hashes pinned in
 [versions.env](../../versions.env) and built into the binary, never against
 a checksum fetched from the same place.
 
-## One server
+## All in one
 
 ```sh
 sudo host/install.sh all-in-one --binary ./bin/fc-scaleset
 ```
 
 This installs the controller and an agent. The controller's agent API
-listens on `127.0.0.1:8443` only, and the agent joins it with a short-lived
-token the installer makes over the controller's admin socket: there's no
-token to copy. Then configure your scale sets and credential files
-([The controller](./controller)).
+listens on `127.0.0.1:8443` only, so no other server can join, and the agent
+joins it with a short-lived token the installer makes over the controller's
+admin socket: there's no token to copy. Then configure your scale sets and
+credential files ([The controller](./controller)).
 
 `all-in-one` takes a fresh host, or a rerun where both `controller.yaml` and
 `agent.yaml` exist. It refuses half an installation: to add an agent beside
-an existing standalone controller, use `install.sh agent` with that
+an existing controller-only install, use `install.sh agent` with that
 controller's URL and a join token. To add a controller to an agent's host,
 use `install.sh controller`; the installer never moves an existing agent to
 another controller or replaces its identity.
 
-On one server, root can read the controller's files, credentials included.
-Install the controller on a host of its own where that matters
+On an all-in-one server, root can read the controller's files, credentials
+included. Install a separate controller where that matters
 ([Security](./security)).
 
-## A controller and a fleet
+### Let other servers join
+
+To run runners on this server and on others too, pass the URL the other
+servers dial:
+
+```sh
+sudo host/install.sh all-in-one --binary ./bin/fc-scaleset \
+  --controller https://ctl.example.com:8443
+```
+
+The controller's agent API then listens on `:8443`, and `agents.url` in
+`controller.yaml` is that URL. The local agent still dials
+`https://127.0.0.1:8443`, so it doesn't depend on DNS or the route to the
+public name: the controller's certificate covers loopback as well as the
+URL's host ([Agent protocol](/design/04-agent-protocol#tls)). Other servers join
+as they would [a separate controller](#each-agent): make a join token here,
+and install `agent` with `--controller https://ctl.example.com:8443` there.
+The installer refuses a loopback URL: without `--controller`, the server is
+already private.
+
+Weigh this against a separate controller:
+
+- **Security**: this server's jobs run next to the GitHub credentials for the
+  whole fleet, and root here can read them. Guests still can't reach the host
+  or the controller, and every microVM is still jailed. Use a separate
+  controller where that matters ([Security](./security)).
+- **Availability**: while this server is down, no server gets new runners,
+  though jobs already running on other servers finish. Draining and rebooting
+  it pauses placement everywhere, so move to a separate controller once the
+  fleet grows.
+- **Capacity**: raise `reserved.vcpus` and `reserved.memoryMiB` in this
+  server's `agent.yaml` so runners leave room for the controller
+  ([The agent](./agent#firecracker-and-images)).
+- **Network**: let only your agents' networks reach port 8443. The
+  [web UI](./web-ui) stays on loopback unless you configure it otherwise.
+
+### Opening an existing all-in-one
+
+The installer never rewrites configuration. To let other servers join an
+all-in-one installed without `--controller`:
+
+1. Set the agent API's listen address and URL in
+   `/etc/fc-scaleset/controller.yaml`:
+
+   ```yaml
+   agents:
+     listen: ":8443"
+     url: "https://ctl.example.com:8443"
+   ```
+
+2. Restart the controller. A reload refuses these two changes. Running
+   microVMs keep running and their jobs finish
+   ([The controller restarts](/design/07-failures#the-controller-restarts)).
+
+   ```sh
+   sudo systemctl restart fc-scaleset-controller
+   ```
+
+3. Let only your agents' networks reach port 8443.
+
+The local agent keeps dialing `127.0.0.1`, and its identity, the CA and join
+tokens don't change. Rerunning `install.sh all-in-one --controller` over the
+existing configuration fails and points here.
+
+## A separate controller
 
 ### The controller
 
@@ -146,7 +217,8 @@ configuration, credentials and state, and starts only services that aren't
 running. It **never restarts** a running service: [upgrades](./operating#upgrades)
 restart them deliberately. On a rerun, pass only the role and `--binary`.
 Connection options are for new installations, and refused once the
-configuration exists. An existing `agent.yaml` is checked with the new
+configuration exists: to open an all-in-one to other servers later, see
+[Opening an existing all-in-one](#opening-an-existing-all-in-one). An existing `agent.yaml` is checked with the new
 binary before anything changes.
 
 Before changing anything, the installer refuses:
