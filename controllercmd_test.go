@@ -352,4 +352,22 @@ func TestCheckConfig(t *testing.T) {
 	require.NoError(t, os.WriteFile(password, hash, 0o600))
 	_, err = run()
 	require.NoError(t, err)
+
+	// A scale set's credentials, which the controller turns into a client on
+	// its start.
+	token := filepath.Join(dir, "token")
+	write(current, "")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	raw = []byte(strings.NewReplacer(
+		"github: []\n", "github:\n  - {name: acme, tokenFile: "+token+"}\n",
+		"scaleSets: []\n", "scaleSets:\n  - {name: fc, url: https://github.com/acme, github: acme, maxRunners: 1, vcpus: 2, memoryMiB: 4096, diskGiB: 20}\n",
+	).Replace(string(raw)))
+	require.NoError(t, os.WriteFile(path, raw, 0o644))
+	require.NoError(t, os.WriteFile(token, []byte(" \n"), 0o600))
+	_, err = run()
+	assert.ErrorContains(t, err, "scale set fc: github acme tokenFile is empty")
+	require.NoError(t, os.WriteFile(token, []byte("not-a-real-token\n"), 0o600))
+	_, err = run()
+	require.NoError(t, err)
 }

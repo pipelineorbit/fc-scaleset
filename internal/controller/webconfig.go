@@ -54,22 +54,6 @@ func readWebSecret(field, path string) ([]byte, error) {
 	return bytes.TrimSpace(raw), nil
 }
 
-// CheckFiles makes the checks of the files a configuration names that the
-// controller makes on its start and that need no database: the web UI's
-// password hash, metrics token and certificate, and the agent API's own
-// certificate and key. LoadConfig checks only that they can be read.
-func CheckFiles(cfg *Config) error {
-	if _, err := prepareWeb(cfg.Web); err != nil {
-		return err
-	}
-	if cfg.Agents.CertFile != "" {
-		if _, err := (&certFiles{cert: cfg.Agents.CertFile, key: cfg.Agents.KeyFile}).get(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func prepareWeb(cfg *WebConfig) (*webRuntime, error) {
 	if cfg == nil {
 		return nil, nil
