@@ -23,6 +23,7 @@ if [[ -z $version ]]; then
   # GitHub redirects the latest release to its tag's page.
   latest=$(curl -fsS -o /dev/null -w '%{redirect_url}' "https://github.com/$repo/releases/latest") ||
     die "couldn't find the latest release"
+  [[ $latest == */releases/tag/* ]] || die "couldn't find the latest release"
   version=${latest##*/}
 fi
 [[ $version =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]] ||
