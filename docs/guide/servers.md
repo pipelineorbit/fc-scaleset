@@ -3,9 +3,9 @@
 What to decide before you run the installer on a server, and why. Some of
 it, like the disk layout, is hard to change once the server is running, so
 it's worth getting right first. The numbers on this page come from a test
-fleet: a controller on a 1 vCPU VM, and agents in Helsinki (NVMe), Canada
-(SATA SSD), Frankfurt (a GCP VM) and Singapore (a small VPS), running up to
-70 jobs at once.
+fleet: a controller on a 1 vCPU VM, and agents on dedicated servers in
+Helsinki (NVMe) and Canada (SATA SSD) and on two smaller machines, running
+up to 70 jobs at once.
 
 ## At a glance
 
@@ -15,7 +15,6 @@ fleet: a controller on a 1 vCPU VM, and agents in Helsinki (NVMe), Canada
 | Agents | Run without swap | Swap writes guests' memory, which can hold jobs' secrets, to disk. Runners don't need it. |
 | Agents | Keep `reserved.memoryMiB` big enough for the host | Memory isn't overcommitted; what's reserved is all the host gets. |
 | Agents | Tune `maxParallelLaunches` to the disk | It limits how many microVMs boot at once on one server. |
-| Cloud VMs | Turn on nested virtualization | Without it there's no `/dev/kvm`. |
 | The controller | Let only agents reach port 8443 | Agents need nothing else from it, and the dashboard stays on loopback. |
 
 ## The agent's disk
@@ -67,8 +66,7 @@ Run it with `/root/.oldroot/nfs/install/installimage -a -c <file>`;
 `installimage` is a shell alias in the rescue system, so a script has to
 use the full path. Other providers' reinstall tools usually offer custom
 partitioning: add a partition with the mount point `/var/lib/fc-scaleset`
-and the type XFS. On a cloud VM, attach a second disk, format it XFS and
-mount it there in `/etc/fstab`.
+and the type XFS.
 
 After an install with RAID 1, the mirror resyncs for a while (about 30
 minutes for 400 GB of NVMe). It uses disk bandwidth, so let it finish before
@@ -164,7 +162,7 @@ also places a runner on a server only while it has fewer runners
 servers instead of queueing behind one disk.
 
 What 70 jobs that each held a runner for 4 minutes looked like on ext4,
-across servers in Helsinki, Canada and Frankfurt:
+across three servers:
 
 | `maxParallelLaunches` | Most jobs running at once | Last job started after the first | Helsinki, runner taken to listening |
 |---|---|---|---|
@@ -176,27 +174,6 @@ disk was the limit. Keep the default on ext4, and on slow disks lower it. On
 XFS a launch barely touches the disk, so raise it on servers that take many
 runners at once, and watch `vmstat`'s `wa` column for I/O wait while a burst
 starts.
-
-## Cloud VMs
-
-A VM needs nested virtualization for `/dev/kvm`. On Google Cloud, use an
-Intel machine type and turn it on when you create the VM; a Spot VM that
-stops rather than being deleted when it's preempted keeps its disk, and with
-it the agent's identity:
-
-```sh
-gcloud compute instances create fcs-gcp-1 --zone europe-west3-a \
-  --machine-type n2-standard-4 --enable-nested-virtualization \
-  --provisioning-model SPOT --instance-termination-action STOP \
-  --image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud \
-  --boot-disk-size 50GB
-```
-
-Then check that `/dev/kvm` exists. A stopped VM gets a new external address
-when it starts again, unless you reserve it; keep it if the controller's
-firewall allows agents by address (below). A preempted VM is lost to the
-controller after 5 minutes, and its runners are replaced elsewhere
-([A server goes away](/design/07-failures#a-server-goes-away)).
 
 ## Downloads
 
