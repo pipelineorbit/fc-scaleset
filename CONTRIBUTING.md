@@ -162,9 +162,18 @@ tags.
    approval in the `release` environment. Approve it from the run's page.
    It attests the files, publishes the release, and checks what it
    published.
+5. The `verify` job then gets the published release on a fresh runner the
+   ways the docs show: `get.sh` with only `curl`, `get.sh` with `gh`, and
+   Installing's cosign commands as written. It installs it all in one and
+   boots the runner image.
 
 Releases are immutable: a published one can't be changed or replaced. If a
-release is wrong, release a new version.
+release is wrong, or `verify` fails, fix it and release a new version, and
+say in the broken release's notes which one replaces it.
+
+Renovate proposes cosign updates in `versions.env`. Set the new
+`COSIGN_SHA256` there, in `host/get.sh` and in Installing's cosign commands:
+a test fails until all three match.
 
 ## AI-assisted contributions
 

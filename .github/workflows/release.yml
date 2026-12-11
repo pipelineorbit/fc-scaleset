@@ -147,3 +147,80 @@ jobs:
           gh attestation verify "$RUNNER_TEMP/$archive" --repo "$GH_REPO" \
             --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
             --source-ref "refs/tags/$VERSION" --deny-self-hosted-runners
+
+  verify:
+    # A fresh runner gets the published release the ways the docs show, with
+    # nothing from the build, then installs it and boots the runner image.
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      IMAGE: ghcr.io/pipelineorbit/fc-runner-images/ubuntu-24.04:latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: docs/guide/install.md
+          sparse-checkout-cone-mode: false
+          path: tag
+          persist-credentials: false
+      - name: The Quickstart's get.sh, with only curl
+        run: |
+          mkdir quickstart && cd quickstart
+          curl -fLO "https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/get.sh"
+          # gh isn't signed in here, so get.sh uses the cosign it pins.
+          env -u GH_TOKEN -u GITHUB_TOKEN bash get.sh "$VERSION" | tee get.log
+          grep -q "Checked with cosign" get.log
+      - name: get.sh with gh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir with-gh && cd with-gh
+          bash ../quickstart/get.sh "$VERSION" | tee get.log
+          gh=$(gh --version)
+          gh=${gh%%$'\n'*}
+          if [[ $gh =~ ^gh\ version\ 2\.([0-9]+)\. ]] && ((BASH_REMATCH[1] >= 102)) && gh auth status >/dev/null 2>&1; then
+            grep -q "Checked with gh" get.log
+          else
+            echo "::notice::get.sh can't use this runner's gh ($gh), so it checked with cosign"
+          fi
+      - name: Installing's cosign commands, as written
+        run: |
+          mkdir by-hand && cd by-hand
+          # The block under "Check it yourself with cosign", for this version.
+          awk '/^### Check it yourself with cosign/{s=1} s&&/^```sh/{c=1;next} c&&/^```/{exit} c' \
+            ../tag/docs/guide/install.md | sed "s/^VERSION=.*/VERSION=$VERSION/" >commands.sh
+          grep -q verify-blob-attestation commands.sh
+          bash commands.sh
+          test -x "fc-scaleset-$VERSION/fc-scaleset"
+      - name: Install all in one
+        working-directory: quickstart/fc-scaleset-${{ needs.build.outputs.version }}
+        run: |
+          sudo host/install.sh all-in-one
+          sudo -u fc-scaleset fc-scaleset controller check-config
+          source versions.env
+          firecracker=/var/lib/fc-scaleset/bin/firecracker-$FIRECRACKER_VERSION
+          ready() {
+            sudo fc-scaleset ctl servers --json |
+              jq -e --arg v "$VERSION" 'any(.[]; .health == "ready" and .agentVersion == $v)' >/dev/null &&
+              sudo test -x "$firecracker/jailer"
+          }
+          for ((i = 0; i < 90; i++)); do
+            ready && break
+            sleep 2
+          done
+          sudo fc-scaleset ctl servers
+          ready
+          sudo systemctl stop fc-scaleset-agent
+          sudo fc-scaleset agent network apply
+          echo "FIRECRACKER_DIR=$firecracker" >>"$GITHUB_ENV"
+      - name: Boot the runner image
+        run: |
+          sudo fc-scaleset smoke --image "$IMAGE" --state-dir /mnt/fc-scaleset \
+            --firecracker "$FIRECRACKER_DIR/firecracker" --jailer "$FIRECRACKER_DIR/jailer" \
+            --vcpus 2 --memory-mib 4096 --disk-gib 20
+      - name: Logs
+        if: failure()
+        run: |
+          sudo journalctl -u fc-scaleset-controller -u fc-scaleset-agent --no-pager -o cat | tail -n 200 || true
+          sudo sh -c 'tail -n 300 /mnt/fc-scaleset/logs/*.log' || true
