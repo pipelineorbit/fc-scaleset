@@ -103,11 +103,12 @@ For the controller, if the upgrade didn't migrate the database, install the
 older binary with `--allow-downgrade` and restart it. If it did, the older
 binary can't run the database, and the installer warns about that. Restore
 the backup the controller made before migrating, which costs what happened
-since the upgrade ([Restore](#restore)):
+since the upgrade ([Restore](#restore)). Keep the controller stopped until
+the restore is done: `--no-start` keeps the installer from starting it.
 
 ```sh
 sudo systemctl stop fc-scaleset-controller
-sudo host/install.sh controller --binary ./old/fc-scaleset --allow-downgrade
+sudo host/install.sh controller --binary ./old/fc-scaleset --allow-downgrade --no-start
 ls /var/lib/fc-scaleset-controller/backups/before-migration-*
 sudo -u fc-scaleset fc-scaleset controller restore \
   --state-dir /var/lib/fc-scaleset-controller \

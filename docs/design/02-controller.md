@@ -657,9 +657,10 @@ controller supports agents of its own minor version and the one before
 
 Before it changes anything, a rerun of the installer says which version it
 replaces and refuses an older one without `--allow-downgrade`. On the
-controller it also runs `fc-scaleset controller check-config` and
-`controller migrate status` from a copy of the new binary, as the
-controller's user, so credential files are read as the service reads them
+controller it also runs `fc-scaleset controller check-config`, which makes
+the checks the controller makes on its start that need no database, and
+`controller migrate status` on the configured `stateDir`, from a copy of the
+new binary, as the controller's user, so credential files are read as the service reads them
 and SQLite never leaves root-owned files in the state directory. It refuses
 a configuration the new binary rejects and, without `--allow-downgrade`, a
 database a newer version migrated. It says whether the next start migrates,
