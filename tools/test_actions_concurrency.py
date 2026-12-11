@@ -1,8 +1,11 @@
 import datetime as dt
+import io
 import unittest
+from contextlib import redirect_stderr
+from unittest import mock
 from zoneinfo import ZoneInfo
 
-from actions_concurrency import percentile, report
+import actions_concurrency as ac
 
 UTC = dt.timezone.utc
 # A Monday.
@@ -15,7 +18,7 @@ def at(hour, minute=0, second=0):
 
 
 def run(intervals, work_hours=(9, 18)):
-    return report(intervals, SINCE, UNTIL, ZoneInfo("UTC"), range(1, 6), work_hours)
+    return ac.report(intervals, SINCE, UNTIL, ZoneInfo("UTC"), range(1, 6), work_hours)
 
 
 class ReportTest(unittest.TestCase):
@@ -24,6 +27,16 @@ class ReportTest(unittest.TestCase):
         # The third starts as the first ends, so at most 2 run at once.
         self.assertEqual(r["peak"], 2)
         self.assertEqual(r["jobs"], 3)
+
+    def test_serial_short_jobs_are_never_counted_as_overlapping(self):
+        # 30-second jobs one after another through working hours.
+        jobs, t = [], at(9)
+        while t < at(18):
+            jobs.append((t, t + dt.timedelta(seconds=30)))
+            t += dt.timedelta(seconds=30)
+        r = run(jobs)
+        self.assertEqual((r["peak"], r["working_median"], r["working_p95"]), (1, 1, 1))
+        self.assertAlmostEqual(r["hours_at_least"][1], 9 * 30)
 
     def test_billed_minutes_round_each_job_up(self):
         r = run([(at(10), at(10, 0, 1)), (at(11), at(11, 2, 30))])
@@ -35,22 +48,53 @@ class ReportTest(unittest.TestCase):
         self.assertAlmostEqual(r["hours_at_least"][1], 2 * 30)
         self.assertAlmostEqual(r["hours_at_least"][2], 1 * 30)
 
-    def test_working_hours_statistics(self):
-        # 2 jobs all through working hours (9 h), nothing outside them.
+    def test_working_hours_statistics_are_weighted_by_time(self):
         r = run([(at(9), at(18)), (at(9), at(18))])
-        self.assertEqual(r["working_median"], 2)
-        self.assertEqual(r["working_p95"], 2)
+        self.assertEqual((r["working_median"], r["working_p95"]), (2, 2))
+        # 2 jobs for the first 30 minutes of 9 working hours: mostly idle.
+        r = run([(at(9), at(9, 30)), (at(9), at(9, 30))])
+        self.assertEqual((r["working_median"], r["working_p95"]), (0, 2))
         r = run([(at(19), at(20))])
-        self.assertEqual(r["working_median"], 0)
+        self.assertEqual((r["working_median"], r["working_p95"]), (0, 0))
 
     def test_no_jobs(self):
         r = run([])
         self.assertEqual((r["peak"], r["billed_minutes"], r["hours_at_least"]), (0, 0, {}))
 
     def test_percentile(self):
-        self.assertEqual(percentile([], 50), 0)
-        self.assertEqual(percentile([5, 1, 3], 50), 3)
-        self.assertEqual(percentile(list(range(1, 101)), 95), 95)
+        self.assertEqual(ac.percentile({}, 50), 0)
+        self.assertEqual(ac.percentile({0: 30, 3: 70}, 50), 3)
+        self.assertEqual(ac.percentile({0: 96, 4: 4}, 95), 0)
+        self.assertEqual(ac.percentile({0: 94, 4: 6}, 95), 4)
+
+
+class RunsTest(unittest.TestCase):
+    """A fake API with 3,000 runs spread evenly over one day."""
+
+    def fake(self, per_second):
+        def count(url):
+            span = url.split("created=")[1].split("&")[0]
+            a, b = (ac.parse(x) for x in span.split(".."))
+            return int(((b - a).total_seconds() + 1) * per_second)
+
+        def get(url, tok):
+            return {"total_count": count(url)}, None
+
+        def pages(url, tok, key):
+            return iter([{"id": url}] * min(count(url), 1000))
+
+        return mock.patch.multiple(ac, get=get, pages=pages)
+
+    def test_a_range_over_1000_runs_is_split_until_each_part_fits(self):
+        with self.fake(3000 / 86400):
+            got = list(ac.runs("acme/app", SINCE, UNTIL, "tok"))
+        self.assertAlmostEqual(len(got), 3000, delta=10)
+
+    def test_warns_when_a_minute_has_more_than_1000(self):
+        err = io.StringIO()
+        with self.fake(100), redirect_stderr(err):
+            list(ac.runs("acme/app", SINCE, SINCE + dt.timedelta(minutes=1), "tok"))
+        self.assertIn("more than 1,000 runs", err.getvalue())
 
 
 if __name__ == "__main__":

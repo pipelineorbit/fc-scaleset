@@ -6,8 +6,8 @@ organization's private and internal repositories or for named repositories,
 and prints, for the jobs whose runs-on labels match a pattern:
 
 - billed minutes (each job rounded up to a whole minute, as GitHub bills);
-- the most jobs running at once, and the median and 95th percentile during
-  working hours;
+- the most jobs running at once, and the median and 95th percentile of
+  how many ran at once during working hours, weighted by time;
 - for each concurrency level, the hours per 30 days that at least that many
   jobs were running. A runner slot of your own pays off at a level that is
   busy for more hours than your break-even (docs/guide/fit.md).
@@ -22,7 +22,6 @@ organization can use a good part of the 5,000 requests an hour a token gets.
 """
 
 import argparse
-import bisect
 import datetime as dt
 import json
 import math
@@ -33,6 +32,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections import defaultdict
 from zoneinfo import ZoneInfo
 
 API = "https://api.github.com"
@@ -86,15 +86,35 @@ def parse(ts):
     return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
-def jobs(repo, since, until, tok):
-    """Yields (start, end, labels) for completed jobs that started in [since, until)."""
-    day = since.date()
-    while day <= until.date():
-        # One day at a time: a query returns at most 1,000 runs.
-        url = f"{API}/repos/{repo}/actions/runs?created={day.isoformat()}&per_page=100"
-        for i, run in enumerate(pages(url, tok, "workflow_runs")):
-            if i == 1000:
-                print(f"warning: {repo} has more than 1,000 runs on {day}; the rest are missed", file=sys.stderr)
+def fmt(t):
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def runs(repo, start, end, tok):
+    """Yields the runs created in [start, end). A query returns at most 1,000
+    runs, so a range with more is split in half until each part fits."""
+    url = f"{API}/repos/{repo}/actions/runs?created={fmt(start)}..{fmt(end - dt.timedelta(seconds=1))}&per_page=100"
+    first, _ = get(url, tok)
+    if first.get("total_count", 0) > 1000:
+        if end - start > dt.timedelta(minutes=1):
+            middle = start + (end - start) / 2
+            middle = middle.replace(microsecond=0)
+            yield from runs(repo, start, middle, tok)
+            yield from runs(repo, middle, end, tok)
+            return
+        print(f"warning: {repo} has more than 1,000 runs created at {fmt(start)}; the rest are missed", file=sys.stderr)
+    yield from pages(url, tok, "workflow_runs")
+
+
+def jobs(repo, since, until, lookback, tok):
+    """Yields (start, end, labels) for completed jobs that started in [since, until).
+
+    Runs created up to lookback before since are read too: a rerun, or a job
+    that waited for approval, can start long after its run was created.
+    """
+    day = (since - lookback).replace(hour=0, minute=0, second=0, microsecond=0)
+    while day < until:
+        for run in runs(repo, day, min(day + dt.timedelta(days=1), until), tok):
             for job in pages(f"{API}/repos/{repo}/actions/runs/{run['id']}/jobs?filter=all&per_page=100", tok, "jobs"):
                 if job.get("status") != "completed" or job.get("conclusion") == "skipped":
                     continue
@@ -106,41 +126,57 @@ def jobs(repo, since, until, tok):
         day += dt.timedelta(days=1)
 
 
-def percentile(values, p):
-    if not values:
+def percentile(durations, p):
+    """The smallest level at which p% of the time is at or below it, from
+    {level: seconds}."""
+    total = sum(durations.values())
+    if not total:
         return 0
-    values = sorted(values)
-    return values[max(0, math.ceil(p / 100 * len(values)) - 1)]
+    seen = 0
+    for level in sorted(durations):
+        seen += durations[level]
+        if seen >= p / 100 * total:
+            return level
+    return max(durations)
 
 
 def report(intervals, since, until, tz, work_days, work_hours):
-    minutes = int((until - since).total_seconds() // 60)
-    diff = [0] * (minutes + 1)
-    events = []
-    billed = 0
-    for start, end in intervals:
-        billed += math.ceil((end - start).total_seconds() / 60)
-        # Every minute a job overlaps counts it.
-        diff[int((start - since).total_seconds() // 60)] += 1
-        diff[min(math.ceil((end - since).total_seconds() / 60), minutes)] -= 1
-        events += [(start, 1), (end, -1)]
-    # The exact peak, from start and end times; at the same instant, ends first.
-    peak = running = 0
-    for _, delta in sorted(events):
-        running += delta
+    """Exact, time-weighted statistics: how long each number of jobs ran at once."""
+    billed = sum(math.ceil((end - start).total_seconds() / 60) for start, end in intervals)
+    # At the same instant, ends come before starts: a job that starts as
+    # another ends doesn't overlap it.
+    events = sorted([(start, 1) for start, _ in intervals] + [(end, -1) for _, end in intervals],
+                    key=lambda e: (e[0], e[1]))
+    # Split time at every hour too, so each piece is inside or outside working hours.
+    marks = set()
+    t = since.replace(minute=0, second=0, microsecond=0)
+    while t < until:
+        if t > since:
+            marks.add(t)
+        t += dt.timedelta(hours=1)
+    boundaries = sorted(marks | {e[0] for e in events if since < e[0] < until} | {since, until})
+
+    total, working = defaultdict(float), defaultdict(float)
+    peak = running = i = 0
+    for a, b in zip(boundaries, boundaries[1:]):
+        while i < len(events) and events[i][0] <= a:
+            running += events[i][1]
+            peak = max(peak, running)
+            i += 1
+        seconds = (b - a).total_seconds()
+        total[running] += seconds
+        local = a.astimezone(tz)
+        if local.isoweekday() in work_days and work_hours[0] <= local.hour < work_hours[1]:
+            working[running] += seconds
+    while i < len(events):
+        running += events[i][1]
         peak = max(peak, running)
-    per_minute, running = [], 0
-    for d in diff[:minutes]:
-        running += d
-        per_minute.append(running)
-    working = [n for i, n in enumerate(per_minute)
-               if (lambda t: t.isoweekday() in work_days and work_hours[0] <= t.hour < work_hours[1])(
-                   (since + dt.timedelta(minutes=i)).astimezone(tz))]
-    scale = 30 * 24 * 60 / minutes
-    ordered = sorted(per_minute)
+        i += 1
+
+    scale = 30 * 24 * 3600 / (until - since).total_seconds()
     levels = sorted({1, 2, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100, 150, 200, 300, 500, peak} - {0})
-    hours_at_least = {k: (len(ordered) - bisect.bisect_left(ordered, k)) / 60 * scale
-                      for k in levels if k <= max(ordered, default=0)}
+    hours_at_least = {k: sum(sec for level, sec in total.items() if level >= k) / 3600 * scale
+                      for k in levels if k <= peak}
     return {
         "jobs": len(intervals),
         "billed_minutes": billed,
@@ -157,6 +193,8 @@ def main():
     where.add_argument("--org", help="every private and internal repository of this organization")
     where.add_argument("--repo", action="append", help="owner/name; repeat for more")
     ap.add_argument("--days", type=int, default=60, help="how far back (default 60)")
+    ap.add_argument("--lookback", type=int, default=7,
+                    help="also read runs created this many days earlier, for reruns and delayed jobs (default 7)")
     ap.add_argument("--labels", default="ubuntu|linux",
                     help="regular expression one of a job's runs-on labels must match (default: ubuntu|linux)")
     ap.add_argument("--tz", default="UTC", help="time zone for working hours (default UTC)")
@@ -176,7 +214,7 @@ def main():
     intervals = []
     for repo in targets:
         n = 0
-        for start, end, job_labels in jobs(repo, since, until, tok):
+        for start, end, job_labels in jobs(repo, since, until, dt.timedelta(days=args.lookback), tok):
             if any(labels.search(label) for label in job_labels):
                 intervals.append((start, end))
                 n += 1

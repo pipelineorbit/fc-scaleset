@@ -176,9 +176,12 @@ Jobs matching /ubuntu|linux/ in 42 repositories, 2026-10-12 to 2026-12-11 (60 da
 The output above is an example, not real data. The last table is the one to
 read: a runner slot at level N is busy as many hours as that line says.
 The script needs Python 3.9 or newer and a token that can read Actions
-(it uses `gh auth token` if you're signed in to the GitHub CLI). It makes
-one API request per workflow run, so 60 days of a busy organization takes a
-while.
+(it uses `gh auth token` if you're signed in to the GitHub CLI). It counts
+exactly how long each number of jobs ran at once, from start and end times.
+It also reads runs created up to 7 days before the period (`--lookback`),
+since a rerun or a job waiting for approval can start long after its run
+was created. It makes one API request per workflow run, so 60 days of a
+busy organization takes a while.
 
 ### 2. Price a runner slot
 
