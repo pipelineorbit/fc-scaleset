@@ -213,7 +213,7 @@ end reason and console tail on its page in the UI, and its server keeps the
 whole console in `<stateDir>/logs/<runner>.log`. Once a build works, give the
 scale sets that should run it its digest (`image: ...@sha256:...`).
 
-On a one-server install, a registry on the same machine is enough:
+On an all-in-one install, a registry on the same machine is enough:
 `docker run -d -p 127.0.0.1:5000:5000 registry:2`, and images named
 `localhost:5000/...`. fc-scaleset uses plain HTTP for `localhost` and
 `127.0.0.1` only. To run one job without fc-scaleset at all, fc-runner-images'

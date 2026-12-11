@@ -144,8 +144,9 @@ organizations with different trust:
   `serverLabels: {pool: a}` on that pool's scale sets. Dedicated labels keep
   scale sets that don't ask for the pool off its servers.
 - Run the controller on its own host. When a server also runs the controller,
-  as in the one-server setup, root on that server can read the GitHub
-  credentials: the two are one trust domain.
+  as in the all-in-one setup, root on that server can read the GitHub
+  credentials: the two are one trust domain. If other servers join that
+  all-in-one, its jobs run next to the credentials for the whole fleet.
 - Turn off SMT (hyper-threading) on servers whose guests don't trust each
   other, as [Firecracker's production host setup](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md)
   recommends, so two guests' vCPUs never share a physical core.

@@ -14,7 +14,7 @@ install and run it is on the documentation site:
 
 | File | What it is |
 |---|---|
-| `install.sh` | Installs the `controller`, `agent` or `one-server` role from a local binary. Run `host/install.sh --help`. |
+| `install.sh` | Installs the `controller`, `agent` or `all-in-one` role from a local binary. Run `host/install.sh --help`. |
 | `controller.yaml.example`, `agent.yaml.example` | What the installer writes as new configurations |
 | `fc-scaleset-controller.service`, `fc-scaleset-agent.service` | The systemd units |
 | `backup`, `fc-scaleset-backup.service`, `fc-scaleset-backup.timer` | The daily controller backup, which keeps seven |

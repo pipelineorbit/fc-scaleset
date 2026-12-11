@@ -276,22 +276,34 @@ func (c *Config) NetworkRules(ctx context.Context, resolver Resolver) (NetworkRu
 	return r, nil
 }
 
+// controllerAddrs resolves the controller URL's host and
+// network.controllerHosts. Any that fails fails them all, so guests are never
+// let through to an address that couldn't be looked up.
 func (c *Config) controllerAddrs(ctx context.Context, resolver Resolver) ([]netip.Addr, error) {
 	u, err := agentapi.ParseControllerURL(c.Controller)
 	if err != nil {
 		return nil, err
 	}
-	host := u.Hostname()
-	if a, err := netip.ParseAddr(host); err == nil {
-		return []netip.Addr{a.Unmap()}, nil
-	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	// Any family: guests only reach IPv4 addresses, and Render keeps those,
-	// but a controller with only IPv6 ones is fine.
-	addrs, err := resolver.LookupNetIP(ctx, "ip", host)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve the controller's addresses, which guests are kept from: %w", err)
+	var addrs []netip.Addr
+	seen := map[string]bool{}
+	for _, host := range append([]string{u.Hostname()}, c.Network.ControllerHosts...) {
+		if seen[host] {
+			continue
+		}
+		seen[host] = true
+		if a, err := netip.ParseAddr(host); err == nil {
+			addrs = append(addrs, a.Unmap())
+			continue
+		}
+		// Any family: guests only reach IPv4 addresses, and Render keeps
+		// those, but a controller with only IPv6 ones is fine.
+		found, err := resolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve the controller's addresses, which guests are kept from: %w", err)
+		}
+		addrs = append(addrs, found...)
 	}
 	return addrs, nil
 }

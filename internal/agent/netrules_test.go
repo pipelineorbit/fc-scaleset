@@ -174,3 +174,30 @@ func TestControllerAddressesAreResolved(t *testing.T) {
 	_, err = c.NetworkRules(ctx, &fakeResolver{addrs: []netip.Addr{v4}})
 	assert.ErrorIs(t, err, context.Canceled)
 }
+
+func TestControllerHostsAreBlockedToo(t *testing.T) {
+	// An all-in-one that other servers join: its agent dials loopback, and
+	// guests can't reach the public name either.
+	c, err := ParseConfig([]byte(`controller: https://127.0.0.1:8443
+name: a1
+network:
+  uplink: eth0
+  controllerHosts: [ctl.example.com, 198.51.100.21, ctl.example.com]
+`))
+	require.NoError(t, err)
+	r := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("203.0.113.9")}}
+	rules, err := c.NetworkRules(context.Background(), r)
+	require.NoError(t, err)
+	assert.Equal(t, "ip ctl.example.com", r.asked)
+	script, err := rules.Render()
+	require.NoError(t, err)
+	line(t, script, "elements = { 127.0.0.1, 198.51.100.21, 203.0.113.9 }")
+
+	_, err = c.NetworkRules(context.Background(), &fakeResolver{err: errors.New("no such host")})
+	assert.ErrorContains(t, err, "failed to resolve the controller's addresses", "no rules rather than a gap")
+
+	c.Network.BlockController = false
+	rules, err = c.NetworkRules(context.Background(), &fakeResolver{err: errors.New("not asked")})
+	require.NoError(t, err)
+	assert.Empty(t, rules.Controller)
+}

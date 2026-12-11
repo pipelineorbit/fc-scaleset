@@ -602,8 +602,9 @@ Maintenance commands take `--state-dir`, not `--config`, and default to
 ## Installing and upgrading
 
 `host/install.sh controller --binary ./bin/fc-scaleset --controller
-https://ctl.example.com:8443` sets up a standalone controller. A fresh install
-requires the advertised URL; the default listen address is `:8443`:
+https://ctl.example.com:8443` sets up a controller only, for agents on other
+servers. A fresh install requires the advertised URL; the default listen
+address is `:8443`:
 
 1. Create the controller's system user, its state directory and
    `/etc/fc-scaleset`.
@@ -617,10 +618,19 @@ requires the advertised URL; the default listen address is `:8443`:
    after a lost disk they're the only way back, and they hold the CA key
    ([Storage](05-storage.md#backups-restores-and-losing-the-database)).
 
-`host/install.sh one-server` does the same and installs an agent on the same
+`host/install.sh all-in-one` does the same and installs an agent on the same
 machine ([Agent](03-agent.md#installing-an-agent)), joined to
 `https://127.0.0.1:8443` with a token it makes over the admin socket. One
-server takes one command, and there's no token to copy.
+server takes one command, and there's no token to copy. Without
+`--controller` the agent API listens on `127.0.0.1:8443` only. With
+`--controller https://ctl.example.com:8443` it listens on `:8443` with that
+URL, so other servers can join too, while the local agent still dials
+loopback: the [serving certificate](04-agent-protocol.md#tls) covers the URL's
+host and loopback. The installer lists the public name in the agent's
+`network.controllerHosts`, so guests can't reach the controller through it
+([Network rules](03-agent.md#network-rules)). The installer never rewrites configuration, so opening an
+existing all-in-one later is an edit and a restart
+([Installing](/guide/install#opening-an-existing-all-in-one)).
 It refuses partial installs with only one role's configuration present.
 Add a missing role explicitly instead; reruns with both configurations
 preserve them and do not move an agent to a different controller.

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -62,6 +63,10 @@ type NetworkConfig struct {
 	// optional port: 10.20.0.15:443.
 	Allow           []string `yaml:"allow"`
 	BlockController bool     `yaml:"blockController"`
+	// ControllerHosts is the controller's other names or addresses, which
+	// guests can't reach either: the public name other servers dial, when
+	// this agent dials the controller on loopback.
+	ControllerHosts []string `yaml:"controllerHosts"`
 }
 
 type Reserved struct {
@@ -195,6 +200,9 @@ func (c *Config) Validate() error {
 		add(err)
 		_, err = c.Allow()
 		add(err)
+		for _, h := range c.Network.ControllerHosts {
+			add(validControllerHost(h))
+		}
 		// Compared with what's left of the range, so a huge base can't
 		// overflow the sum.
 		if c.JailUIDBase < 1000 || c.JailUIDBase > maxJailUID-network.Capacity(subnet) {
@@ -239,6 +247,17 @@ var privateRanges = []netip.Prefix{
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("172.16.0.0/12"),
 	netip.MustParsePrefix("192.168.0.0/16"),
+}
+
+var hostName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$`)
+
+// validControllerHost checks a network.controllerHosts entry: a host name or
+// an IP address, without a scheme or port.
+func validControllerHost(h string) error {
+	if _, err := netip.ParseAddr(h); err == nil || hostName.MatchString(h) {
+		return nil
+	}
+	return fmt.Errorf("network.controllerHosts %q must be a host name or IP address, without a scheme or port", h)
 }
 
 // neverAllowed is what no exception may open, whatever the configuration:

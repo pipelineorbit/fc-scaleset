@@ -29,7 +29,7 @@ On an x86_64 Linux server with KVM, from a checkout you trust:
 ```sh
 (cd web && npm ci && npm run build)
 CGO_ENABLED=0 go build -trimpath -tags ui -o bin/fc-scaleset .
-sudo host/install.sh one-server --binary ./bin/fc-scaleset
+sudo host/install.sh all-in-one --binary ./bin/fc-scaleset
 ```
 
 Add a GitHub App's key and a scale set to `/etc/fc-scaleset/controller.yaml`:
@@ -63,7 +63,8 @@ walks through every step, including creating the GitHub App.
 Everything is on the [documentation site](https://pipelineorbit.github.io/fc-scaleset/):
 
 - [Installing](https://pipelineorbit.github.io/fc-scaleset/guide/install):
-  a controller and a fleet, release archives, what goes where.
+  all in one, a separate controller and a fleet, release archives, what goes
+  where.
 - [Operating](https://pipelineorbit.github.io/fc-scaleset/guide/operating):
   upgrades, backups and restore, networking, sizing, troubleshooting.
 - [The controller](https://pipelineorbit.github.io/fc-scaleset/guide/controller)

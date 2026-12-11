@@ -6,7 +6,8 @@ the code is laid out, the order to build it in, and what's still open.
 ## Migrating from the single service
 
 The controller and agent replace the removed single service. A
-one-server install becomes a controller and an agent on the same machine.
+single-service install becomes an all-in-one installation: a controller and
+an agent on the same machine.
 
 1. Finish existing work, then stop and disable every old service:
    `sudo systemctl disable --now fc-scaleset.service`. A clean
@@ -21,7 +22,7 @@ one-server install becomes a controller and an agent on the same machine.
    ```sh
    (cd web && npm ci && npm run build)
    CGO_ENABLED=0 go build -trimpath -tags ui -o bin/fc-scaleset .
-   sudo host/install.sh one-server --binary ./bin/fc-scaleset --no-start
+   sudo host/install.sh all-in-one --binary ./bin/fc-scaleset --no-start
    ```
 
    It installs the controller and an agent without starting them
@@ -47,6 +48,13 @@ Several legacy services on one server become one agent and several entries
 in `scaleSets`. Extra state directories, tap prefixes, subnets and UID
 ranges are no longer needed, but remove their leftovers only after confirming
 no process or registration still uses them.
+
+Several servers that each ran the old service can share one controller.
+Install the first with `host/install.sh all-in-one --controller
+https://HOST:8443`, or open it later
+([Installing](/guide/install#opening-an-existing-all-in-one)), and the others
+with `host/install.sh agent` and a join token from it. A separate controller
+is better once the fleet grows ([Overview](01-overview.md#where-it-runs)).
 
 | Old flag | Now |
 |---|---|
@@ -119,8 +127,9 @@ source-address isolation, pinned Firecracker hashes and fc-runner-images'
    reconciliation, drain and cordon, `ctl`, config reload. A test for every
    case in [Failures](07-failures.md).
 5. **Web**: JSON API, the React app, stats, Prometheus.
-6. **Release** (roadmap Step 7): local-binary `host/install.sh` (`controller`,
-   `agent` and `one-server`), systemd units, the daily backup timer and
+6. **Release** (roadmap Step 7): local-binary `host/install.sh`
+   (`all-in-one`, optionally open to other servers with `--controller`;
+   `controller`; and `agent`), systemd units, the daily backup timer and
    maintenance commands, tagged Linux amd64 archives with the UI embedded,
    updated installation guides, and the single service removed. No installer
    release downloads or automatic restarts of active services.
