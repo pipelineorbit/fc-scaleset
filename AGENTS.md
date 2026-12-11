@@ -43,6 +43,7 @@ come before everything else.
 | `internal/image` | Pulling OCI artifacts, preparing root file systems |
 | `internal/store` | The controller's SQLite database: migrations, sqlc queries and generated code (`db/`), backups |
 | `host/` | Local-binary installer, systemd units, backup helper and host tests; `network-up` is a standalone test reference |
+| `tools/` | Standalone helpers for operators, such as measuring Actions job concurrency |
 | `versions.env` | Pinned versions and SHA-256 hashes of downloads |
 | `docs/` | The documentation site (VitePress): `guide/`, `design/`, `.vitepress/` |
 | `docs/diagrams/` | SVGs generated from `docs/diagrams/src/diagrams/*.mjs` |

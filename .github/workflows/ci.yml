@@ -218,6 +218,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: shellcheck
         run: grep -rlE '^#!/usr/bin/env bash' --exclude-dir=.git . | xargs shellcheck
+      - name: tools
+        working-directory: tools
+        run: python3 -m unittest -v
       - name: actionlint
         uses: docker://rhysd/actionlint:1.7.12
         with:
