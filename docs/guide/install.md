@@ -51,14 +51,15 @@ VERSION=${VERSION##*/} &&
 base=https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION &&
 curl -fLO "$base/fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 curl -fLO "$base/SHA256SUMS" &&
-sha256sum -c --ignore-missing SHA256SUMS &&
+grep "  fc-scaleset-$VERSION-linux-amd64.tar.gz$" SHA256SUMS | sha256sum -c &&
 tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 cd "fc-scaleset-$VERSION"
 ```
 
 The first two lines find the latest release; to install another one, set
 `VERSION` to it instead. Each step runs only if the one before succeeded,
-so nothing is unpacked if the checksum doesn't match. Run the installer
+so nothing is unpacked if the checksum doesn't match. The check uses only
+the archive's line, so it fails if `SHA256SUMS` doesn't list the archive. Run the installer
 from the folder it makes. The installer finds the binary at
 `../fc-scaleset` relative to itself, so the commands on this site don't pass
 `--binary`.
@@ -137,7 +138,7 @@ cd "fc-scaleset-$VERSION"
 | `cosign verify-blob-attestation` | This repository's release workflow built the file from that tag. The attestation is signed through [Sigstore](https://www.sigstore.dev) and logged publicly. | `curl` and the pinned cosign |
 | `gh attestation verify` | The same, with the attestation from GitHub's API for this repository, and that a GitHub-hosted runner built it | `gh` 2.102.0 or newer, signed in |
 | `gh release verify-asset "$VERSION" FILE` | The file is the one published in that release, which can't change once it's published | `gh` |
-| `sha256sum -c --ignore-missing SHA256SUMS` | The download is complete and not corrupted. The checksums come from the same place as the files, so they don't prove where the files came from. | Nothing |
+| `sha256sum -c` with the archive's line of `SHA256SUMS` | The download is complete and not corrupted. The checksums come from the same place as the files, so they don't prove where the files came from. | Nothing |
 
 ### Build from source
 

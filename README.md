@@ -33,7 +33,7 @@ VERSION=${VERSION##*/} &&
 base=https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION &&
 curl -fLO "$base/fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 curl -fLO "$base/SHA256SUMS" &&
-sha256sum -c --ignore-missing SHA256SUMS &&
+grep "  fc-scaleset-$VERSION-linux-amd64.tar.gz$" SHA256SUMS | sha256sum -c &&
 tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 cd "fc-scaleset-$VERSION" &&
 sudo host/install.sh all-in-one
