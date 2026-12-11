@@ -9,11 +9,33 @@ fleet: a controller on a 1 vCPU VM, and agents on dedicated servers in
 Helsinki (NVMe) and Canada (SATA SSD) and on two smaller machines, running
 up to 70 jobs at once.
 
+::: tip The file system matters most: XFS made runners start up to 9 times faster
+We ran the same test on the same servers before and after moving the
+agents' state directory from ext4 to XFS: 70 jobs at once, each holding its
+runner for 4 minutes. Nothing else changed.
+
+| | ext4 | XFS |
+|---|---|---|
+| Runner start, Helsinki (NVMe): median / slowest | 90 / 180 s | **10 / 15 s** |
+| Runner start, Canada (SATA SSD): median / slowest | 136 / 220 s | **17 / 18 s** |
+| Highest I/O wait: Helsinki / Canada | 57 / 90% | **3 / 19%** |
+| Last of the 70 jobs started, after the first | 226 s | **121 s** |
+
+A runner's start is the time from the agent taking it to the runner
+listening for its job: copying the root file system, booting the microVM,
+and the runner connecting to GitHub.
+
+On ext4 each runner's start wrote a 3.6 GB copy of the image, and a burst
+of runners queued on the disk. On XFS the copy shares the image's blocks
+and takes milliseconds. Put `/var/lib/fc-scaleset` on its own XFS partition
+([The agent's disk](#the-agent-s-disk)).
+:::
+
 ## At a glance
 
 | For | Do this | Why |
 |---|---|---|
-| Agents | Put `/var/lib/fc-scaleset` on its own XFS partition | Each runner gets a copy of its image's root file system. On XFS that's instant; on ext4 it writes the whole image every time. |
+| Agents | Put `/var/lib/fc-scaleset` on its own XFS partition | Each runner gets a copy of its image's root file system. On XFS that's instant; on ext4 it writes the whole image every time, and runners took up to 9 times as long to start. |
 | Agents | Run without swap | Swap writes guests' memory, which can hold jobs' secrets, to disk. Runners don't need it. |
 | Agents | Keep `reserved.memoryMiB` big enough for the host | Memory isn't overcommitted; what's reserved is all the host gets. |
 | Agents | Tune `maxParallelLaunches` to the disk | It limits how many microVMs boot at once on one server. |
@@ -52,11 +74,14 @@ disk:
 | | ext4 | XFS with reflinks |
 |---|---|---|
 | Copying one runner's root file system | Writes about 3.6 GB | 21 ms (NVMe) and 32 ms (SATA SSD), no space used |
-| Runner taken to listening, Helsinki NVMe, 12 booting at once | 90 s median, 180 s at most, 57% I/O wait | |
-| Runner taken to listening, Canada SATA SSD, 12 booting at once | 136 s median, 220 s at most, 90% I/O wait | |
+| Runner taken to listening, Helsinki NVMe, 12 booting at once | 90 s median, 180 s at most, 57% I/O wait | 10 s median, 15 s at most, 3% I/O wait |
+| Runner taken to listening, Canada SATA SSD, 12 booting at once | 136 s median, 220 s at most, 90% I/O wait | 17 s median, 18 s at most, 19% I/O wait |
 
-On ext4 a burst of runners mostly waits for the disk, and running jobs on
-that server wait with them.
+"Taken to listening" runs from the agent taking a runner to the runner
+telling GitHub it's ready: the copy, starting Firecracker, booting the guest
+and the runner connecting. On ext4 a burst of runners mostly waits for the
+disk, and running jobs on that server wait with them. On XFS almost all of
+those seconds are the guest booting and the runner connecting.
 
 ### A new server
 
@@ -200,19 +225,21 @@ also places a runner on a server only while it has fewer runners
 `registering` or `starting` than twice that number, so a burst spreads over
 servers instead of queueing behind one disk.
 
-What 70 jobs that each held a runner for 4 minutes looked like on ext4,
-across three servers:
+What 70 jobs that each held a runner for 4 minutes looked like across three
+servers:
 
-| `maxParallelLaunches` | Most jobs running at once | Last job started after the first | Helsinki, runner taken to listening |
-|---|---|---|---|
-| 4 | 63 | 271 s | 57 s median, 106 s at most |
-| 12 | 70 | 226 s | 90 s median, 180 s at most |
+| File system | `maxParallelLaunches` | Most jobs running at once | Last job started after the first | Helsinki, runner taken to listening |
+|---|---|---|---|---|
+| ext4 | 4 | 63 | 271 s | 57 s median, 106 s at most |
+| ext4 | 12 | 70 | 226 s | 90 s median, 180 s at most |
+| XFS | 12 | 70 | 121 s | 10 s median, 15 s at most |
 
-More launches at once helped only a little: each one was slower, because the
-disk was the limit. Keep the default on ext4, and on slow disks lower it. On
-XFS a launch barely touches the disk, so raise it on servers that take many
-runners at once, and watch `vmstat`'s `wa` column for I/O wait while a burst
-starts.
+On ext4, more launches at once helped only a little: each one was slower,
+because the disk was the limit. Keep the default there, and on slow disks
+lower it. On XFS a launch barely touches the disk, so raise it on servers
+that take many runners at once, and watch `vmstat`'s `wa` column for I/O
+wait while a burst starts. With XFS, most of the 121 seconds was runners
+already listening and waiting for GitHub to hand them their jobs.
 
 ## Downloads
 
