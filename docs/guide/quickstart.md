@@ -13,8 +13,9 @@ You need:
   for the guest, plus what the host needs.
 - **A GitHub organization** you administer, with a private repository to
   test in.
-- **Go** at the version in [go.mod](../../go.mod) and **Node.js** 20 or newer,
-  on whichever machine builds the binary.
+- **The [GitHub CLI](https://cli.github.com)**, signed in, to download the
+  release and check where it was built. Use another machine if you'd rather
+  not install it on the server, and copy the archive over.
 
 ## 1. Check the server
 
@@ -27,26 +28,26 @@ stat -fc %T /sys/fs/cgroup   # cgroup2fs
 If `/dev/kvm` is missing, turn on virtualization in the firmware, or use a
 server or VM type that offers nested virtualization.
 
-## 2. Build
+## 2. Download and check a release
 
-Build the binary with the dashboard from a checkout you trust:
-
-```sh
-git clone https://github.com/pipelineorbit/fc-scaleset
-cd fc-scaleset
-(cd web && npm ci && npm run build)
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags ui -o bin/fc-scaleset .
-```
-
-The installer runs from the same checkout, so build on the server, or copy
-the checkout with its `bin/` to it:
+Download the latest release, check that this repository's release workflow
+built it from the release's tag, and unpack it:
 
 ```sh
-rsync -a --exclude .git --exclude node_modules ./ root@server:fc-scaleset/
+VERSION=$(gh release view -R pipelineorbit/fc-scaleset --json tagName --jq .tagName)
+gh release download "$VERSION" -R pipelineorbit/fc-scaleset \
+  --pattern "fc-scaleset-$VERSION-linux-amd64.tar.gz"
+gh attestation verify "fc-scaleset-$VERSION-linux-amd64.tar.gz" \
+  --repo pipelineorbit/fc-scaleset \
+  --signer-workflow pipelineorbit/fc-scaleset/.github/workflows/release.yml \
+  --source-ref "refs/tags/$VERSION" --deny-self-hosted-runners
+tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz"
+cd "fc-scaleset-$VERSION"
 ```
 
-A [release archive](./install#release-archives) works the same way, with the
-binary already built.
+The archive holds the binary with the dashboard built in, and the
+installer. [Installing](./install#get-a-release) covers the other ways to
+check it, `get.sh`, and building from source.
 
 ## 3. Create a GitHub App
 
@@ -74,10 +75,10 @@ app.
 
 ## 4. Install
 
-On the server, from the checkout:
+On the server, from the release's folder:
 
 ```sh
-sudo host/install.sh all-in-one --binary ./bin/fc-scaleset
+sudo host/install.sh all-in-one
 ```
 
 This installs the packages the agent needs, creates the `fc-scaleset`
@@ -95,7 +96,7 @@ sudo fc-scaleset ctl servers
 
 ```text
 NAME     VERSION  LAST SEEN  LABELS  STATE
-server1  dev      4s ago             ready
+server1  v0.1.0   4s ago             ready
 ```
 
 If it stays `not ready`, `sudo journalctl -u fc-scaleset-agent` says which
@@ -231,7 +232,8 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 root@server
 ## Next
 
 - [Installing](./install): more servers, joined to this one or to a
-  separate controller, release archives and what gets installed where.
+  separate controller, checking releases, building from source and what
+  gets installed where.
 - [Operating](./operating): upgrades, backups and restore, networking and
   sizing.
 - [The controller](./controller) and [the agent](./agent): every setting,

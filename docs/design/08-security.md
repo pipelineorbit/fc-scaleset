@@ -172,9 +172,17 @@ organizations with different trust:
   `package-lock.json` with `npm ci`) and a pinned sqlc, with `govulncheck` in
   CI. Renovate proposes updates.
 - The installer uses a local binary only. It doesn't download release
-  archives or trust checksums downloaded beside them. Build from a
-  reviewed checkout when source is your trust anchor. Agents verify
-  Firecracker against hashes built into the binary from `versions.env`.
+  archives or trust checksums downloaded beside them. Releases are checked
+  before installing instead: each one carries a build provenance
+  attestation, signed through Sigstore by the release workflow, which
+  `gh attestation verify` checks against this repository, the workflow and
+  the release's tag ([Installing](/guide/install#get-a-release)). Only
+  maintainers can push `v*` tags, the publish job waits for a maintainer's
+  approval in the `release` environment and pins its actions to commits,
+  and releases are immutable once published. The attestation shows where a
+  release was built, not that its code is safe: build from a reviewed
+  checkout when source is your trust anchor. Agents verify Firecracker
+  against hashes built into the binary from `versions.env`.
 - The web listener is off unless configured, on loopback by default, and
   needs TLS anywhere else.
 - Don't use these runners for public repositories: a pull request

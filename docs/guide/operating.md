@@ -43,13 +43,17 @@ supports agents of its own minor version and the one before. It refuses
 others, and after 5 minutes their servers count as lost. The installer
 never restarts a running service, so each restart below is deliberate.
 
+On each machine, download and check the new release, and run the installer
+from its folder ([Get a release](./install#get-a-release)). From a checkout
+you built, add `--binary ./bin/fc-scaleset`.
+
 1. **Back up the controller** and copy the backup off the host
    ([Backups](#backups)).
 2. **Upgrade the controller.** Install the new binary and units, then
    restart it:
 
    ```sh
-   sudo host/install.sh controller --binary ./bin/fc-scaleset
+   sudo host/install.sh controller
    sudo systemctl restart fc-scaleset-controller
    sudo fc-scaleset ctl status
    ```
@@ -72,7 +76,7 @@ never restarts a running service, so each restart below is deliberate.
    On the server, install and restart:
 
    ```sh
-   sudo host/install.sh agent --binary ./bin/fc-scaleset
+   sudo host/install.sh agent
    sudo systemctl restart fc-scaleset-agent
    ```
 
@@ -108,7 +112,8 @@ the restore is done: `--no-start` keeps the installer from starting it.
 
 ```sh
 sudo systemctl stop fc-scaleset-controller
-sudo host/install.sh controller --binary ./old/fc-scaleset --allow-downgrade --no-start
+cd fc-scaleset-vOLD    # the older release's folder
+sudo host/install.sh controller --allow-downgrade --no-start
 sudo ls /var/lib/fc-scaleset-controller/backups/
 sudo -u fc-scaleset fc-scaleset controller restore \
   --state-dir /var/lib/fc-scaleset-controller \
@@ -215,7 +220,7 @@ backup has but it lacks: all of them.
    use, and point that address at the new machine:
 
    ```sh
-   sudo host/install.sh controller --binary ./bin/fc-scaleset \
+   sudo host/install.sh controller \
      --controller https://ctl.example.com:8443 --no-start
    ```
 

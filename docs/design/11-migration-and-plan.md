@@ -132,7 +132,10 @@ source-address isolation, pinned Firecracker hashes and fc-runner-images'
    `controller`; and `agent`), systemd units, the daily backup timer and
    maintenance commands, tagged Linux amd64 archives with the UI embedded,
    updated installation guides, and the single service removed. No installer
-   release downloads or automatic restarts of active services.
+   release downloads or automatic restarts of active services. Releases are
+   versioned, immutable and carry a build provenance attestation, which
+   `gh attestation verify` and `get.sh` check. Still later: reproducible
+   builds, so anyone can rebuild a tag and compare.
 
 ## Testing
 

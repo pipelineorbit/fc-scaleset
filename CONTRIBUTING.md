@@ -139,6 +139,33 @@ Say what changed and why, and how you tested it: the commands you ran and
 what they showed. Link the issue it closes. A maintainer reviews it, and CI
 has to pass before it's merged.
 
+## Releasing
+
+Maintainers release from `main` by pushing a tag. Only they can push `v*`
+tags.
+
+1. Pick the version. A minor version (`v0.3.0`) for anything that changes
+   the agent protocol, the database schema or `firecracker.version`; a patch
+   (`v0.3.1`) otherwise. A controller supports agents of its own minor
+   version and the one before, so don't skip one. Tags with a suffix, such
+   as `v0.3.0-rc.1`, are published as pre-releases.
+2. When the release bumps Firecracker, `versions.env` must already carry the
+   previous release in `FIRECRACKER_PREVIOUS_VERSION` and its SHA-256.
+3. Tag the commit and push the tag:
+
+   ```sh
+   git tag -a v0.3.0 -m v0.3.0
+   git push origin v0.3.0
+   ```
+
+4. The release workflow builds and tests it, then waits for a maintainer's
+   approval in the `release` environment. Approve it from the run's page.
+   It attests the files, publishes the release, and checks what it
+   published.
+
+Releases are immutable: a published one can't be changed or replaced. If a
+release is wrong, release a new version.
+
 ## AI-assisted contributions
 
 You can use AI tools. You're still the author, so:
