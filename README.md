@@ -24,21 +24,23 @@ runners behave.
 
 ## Quickstart
 
-On an x86_64 Linux server with KVM, download the latest release, check that
-this repository's release workflow built it, and install it:
+On an x86_64 Linux server with KVM, download the latest release, check it
+against the release's checksums, and install it:
 
 ```sh
 VERSION=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/pipelineorbit/fc-scaleset/releases/latest) &&
 VERSION=${VERSION##*/} &&
-curl -fLO "https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION/get.sh" &&
-bash get.sh "$VERSION" &&
+base=https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION &&
+curl -fLO "$base/fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+curl -fLO "$base/SHA256SUMS" &&
+sha256sum -c --ignore-missing SHA256SUMS &&
+tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 cd "fc-scaleset-$VERSION" &&
 sudo host/install.sh all-in-one
 ```
 
-`get.sh` checks the release with a pinned cosign before unpacking it. To
-check it yourself instead, see
-[Installing](https://pipelineorbit.github.io/fc-scaleset/guide/install#check-it-yourself-with-cosign).
+To also check where the release was built, see
+[Additional checks](https://pipelineorbit.github.io/fc-scaleset/guide/install#additional-checks).
 
 Add a GitHub App's key and a scale set to `/etc/fc-scaleset/controller.yaml`:
 

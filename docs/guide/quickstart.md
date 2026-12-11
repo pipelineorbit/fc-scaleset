@@ -27,30 +27,28 @@ server or VM type that offers nested virtualization.
 
 ## 2. Download a release
 
-On the server, find the latest release, then download its `get.sh` and run
-it:
+On the server, download the latest release, check it against the release's
+SHA-256 checksums, and unpack it:
 
 ```sh
 VERSION=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/pipelineorbit/fc-scaleset/releases/latest) &&
 VERSION=${VERSION##*/} &&
-curl -fLO "https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION/get.sh" &&
-bash get.sh "$VERSION" &&
+base=https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION &&
+curl -fLO "$base/fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+curl -fLO "$base/SHA256SUMS" &&
+sha256sum -c --ignore-missing SHA256SUMS &&
+tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 cd "fc-scaleset-$VERSION"
 ```
 
-`get.sh` downloads the latest release and checks that this repository's
-release workflow built it from the release's tag, using cosign, which it
-downloads and checks against a SHA-256 written in the script. Then it
-unpacks it into `fc-scaleset-VERSION/`: the binary with the dashboard built
-in, and the installer. It needs only `curl`, installs nothing, and unpacks
-nothing that failed its check.
+The first two lines find the latest release; to install another one, set
+`VERSION` to it instead, such as `v0.1.0`. Each step runs only if the one
+before succeeded, so nothing is unpacked if the checksum doesn't match. The
+archive holds the binary with the dashboard built in, and the installer.
 
-`get.sh` itself runs unchecked, so read it first: it's short. For a more
-thorough check that runs no script of ours, check the release yourself with
-a pinned cosign, as in
-[Check it yourself with cosign](./install#check-it-yourself-with-cosign).
-[Installing](./install#get-a-release) also covers checking with `gh` and
-building from source.
+The checksum catches a corrupted or incomplete download. To also check that
+this repository's release workflow built the archive from the release's
+tag, see [Additional checks](./install#additional-checks).
 
 ## 3. Create a GitHub App
 

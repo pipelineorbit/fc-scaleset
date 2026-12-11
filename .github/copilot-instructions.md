@@ -22,8 +22,10 @@ explicit later work and open questions are not implemented features.
   error messages, the kernel command line or command-line arguments.
 - Backups contain the CA key. Agent identity is persistent sensitive state,
   not a disposable cache or a machine-image template.
-- Downloads are verified against SHA-256 values pinned in the repository,
-  never against a checksum fetched from the same place.
+- What fc-scaleset, its installer and CI download is verified against
+  SHA-256 values pinned in the repository, never against a checksum fetched
+  from the same place. People installing a release check it against the
+  release's `SHA256SUMS`, and optionally its attestation.
 - Images and registry responses are untrusted input.
 - No `InsecureSkipVerify`, and no wider file modes or workflow permissions
   than needed.

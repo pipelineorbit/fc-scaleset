@@ -39,14 +39,13 @@ func TestFirecrackerReleasesIncludeThePreviousOne(t *testing.T) {
 }
 
 // TestCosignIsPinnedEverywhere keeps the cosign release that checks
-// releases the same in versions.env, get.sh and the docs that show it.
+// releases the same in versions.env and the docs that show it.
 func TestCosignIsPinnedEverywhere(t *testing.T) {
 	vars := versions()
 	version, sum := vars["COSIGN_VERSION"], vars["COSIGN_SHA256"]
 	assert.Regexp(t, `^[0-9]+\.[0-9]+\.[0-9]+$`, version)
 	assert.Regexp(t, `^[0-9a-f]{64}$`, sum)
 	for file, want := range map[string][]string{
-		"host/get.sh":           {"\ncosign_version=" + version + "\n", "\ncosign_sha256=" + sum + "\n"},
 		"docs/guide/install.md": {"\nCOSIGN_VERSION=" + version + "\n", "\nCOSIGN_SHA256=" + sum + "\n"},
 	} {
 		raw, err := os.ReadFile(file)

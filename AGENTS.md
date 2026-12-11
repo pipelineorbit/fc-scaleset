@@ -42,7 +42,7 @@ come before everything else.
 | `internal/network` | Network slots and tap devices |
 | `internal/image` | Pulling OCI artifacts, preparing root file systems |
 | `internal/store` | The controller's SQLite database: migrations, sqlc queries and generated code (`db/`), backups |
-| `host/` | Local-binary installer, release download script (`get.sh`), systemd units, backup helper and host tests; `network-up` is a standalone test reference |
+| `host/` | Local-binary installer, systemd units, backup helper and host tests; `network-up` is a standalone test reference |
 | `versions.env` | Pinned versions and SHA-256 hashes of downloads |
 | `docs/` | The documentation site (VitePress): `guide/`, `design/`, `.vitepress/` |
 | `docs/diagrams/` | SVGs generated from `docs/diagrams/src/diagrams/*.mjs` |
@@ -96,8 +96,12 @@ Never weaken these. If a task seems to need it, stop and ask.
    line or command-line arguments (`ps` shows those). Tests use obviously
    fake values. Backups contain the CA key; agent identity is persistent,
    sensitive state, never a disposable cache or a machine-image template.
-4. **Downloads are verified** against SHA-256 values pinned in the
-   repository, never against a checksum fetched from the same place.
+4. **Downloads are verified**: what fc-scaleset, its installer and CI
+   download is checked against SHA-256 values pinned in the repository,
+   never against a checksum fetched from the same place. People installing
+   a release check it against the release's own `SHA256SUMS`, as with
+   GitHub's runner; its attestation is the additional check that shows
+   where it was built.
 5. **Images and registry responses are untrusted**: sizes are bounded, paths
    are checked, and they're processed without root where possible.
 6. **No shortcuts in TLS or permissions**: no `InsecureSkipVerify`, no

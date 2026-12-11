@@ -64,7 +64,6 @@ jobs:
           # installer and binary to whichever local user has the runner's UID.
           tar --owner=0 --group=0 --numeric-owner -czf "dist/$dir-linux-amd64.tar.gz" -C dist "$dir"
           cp "dist/$dir/fc-scaleset" "dist/$dir-linux-amd64"
-          cp host/get.sh dist/
           rm -r "dist/${dir:?}"
           cd dist
           sha256sum -- * >SHA256SUMS
@@ -120,7 +119,6 @@ jobs:
           subject-path: |
             dist/fc-scaleset-${{ needs.build.outputs.version }}-linux-amd64.tar.gz
             dist/fc-scaleset-${{ needs.build.outputs.version }}-linux-amd64
-            dist/get.sh
       - name: Publish the release
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
@@ -160,39 +158,44 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: docs/guide/install.md
+          sparse-checkout: |
+            docs/guide/quickstart.md
+            docs/guide/install.md
           sparse-checkout-cone-mode: false
           path: tag
           persist-credentials: false
-      - name: The Quickstart's get.sh, with only curl
+      - name: The Quickstart's commands, as written
         run: |
           mkdir quickstart && cd quickstart
-          curl -fLO "https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/get.sh"
-          # gh isn't signed in here, so get.sh uses the cosign it pins.
-          env -u GH_TOKEN -u GITHUB_TOKEN bash get.sh "$VERSION" | tee get.log
-          grep -q "Checked with cosign" get.log
-      - name: get.sh with gh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir with-gh && cd with-gh
-          bash ../quickstart/get.sh "$VERSION" | tee get.log
-          gh=$(gh --version)
-          gh=${gh%%$'\n'*}
-          if [[ $gh =~ ^gh\ version\ 2\.([0-9]+)\. ]] && ((BASH_REMATCH[1] >= 102)) && gh auth status >/dev/null 2>&1; then
-            grep -q "Checked with gh" get.log
-          else
-            echo "::notice::get.sh can't use this runner's gh ($gh), so it checked with cosign"
-          fi
+          # The block in "Download a release". Its first line finds the latest
+          # release; this run names its own, which may be a pre-release.
+          awk '/^## 2\. Download a release/{s=1} s&&/^```sh/{c=1;next} c&&/^```/{exit} c' \
+            ../tag/docs/guide/quickstart.md | sed "1s|^VERSION=.*|VERSION=$VERSION \&\&|" >commands.sh
+          grep -q 'sha256sum -c' commands.sh
+          bash commands.sh
+          test -x "fc-scaleset-$VERSION/fc-scaleset"
       - name: Installing's cosign commands, as written
         run: |
           mkdir by-hand && cd by-hand
-          # The block under "Check it yourself with cosign", for this version.
-          awk '/^### Check it yourself with cosign/{s=1} s&&/^```sh/{c=1;next} c&&/^```/{exit} c' \
+          awk '/^#### With cosign/{s=1} s&&/^```sh/{c=1;next} c&&/^```/{exit} c' \
             ../tag/docs/guide/install.md | sed "s/^VERSION=.*/VERSION=$VERSION/" >commands.sh
           grep -q verify-blob-attestation commands.sh
           bash commands.sh
           test -x "fc-scaleset-$VERSION/fc-scaleset"
+      - name: Check with gh, as Installing shows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh=$(gh --version)
+          gh=${gh%%$'\n'*}
+          if [[ ! $gh =~ ^gh\ version\ 2\.([0-9]+)\. ]] || ((BASH_REMATCH[1] < 102)); then
+            echo "::notice::the runner's $gh is older than the 2.102.0 Installing asks for; skipped"
+            exit 0
+          fi
+          gh attestation verify "quickstart/fc-scaleset-$VERSION-linux-amd64.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$VERSION" --deny-self-hosted-runners
       - name: Install all in one
         working-directory: quickstart/fc-scaleset-${{ needs.build.outputs.version }}
         run: |

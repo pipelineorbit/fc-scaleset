@@ -37,49 +37,44 @@ these files:
 |---|---|
 | `fc-scaleset-VERSION-linux-amd64.tar.gz` | The archive: the binary with the dashboard built in, `versions.env`, the installer, the systemd units, the backup helper, both configuration examples and the READMEs, in `fc-scaleset-VERSION/`. Its files are owned by root. |
 | `fc-scaleset-VERSION-linux-amd64` | The binary on its own |
-| `get.sh` | A script that downloads, checks and unpacks a release |
 | `fc-scaleset-VERSION.sigstore.json` | The attestation bundle, for checking with cosign |
 | `SHA256SUMS` | Checksums of the other files |
 
-### With get.sh
+### Download
 
-`get.sh` downloads a release, checks that this repository's release
-workflow built it from the release's tag, and unpacks it into
-`fc-scaleset-VERSION/`. It needs only `curl`, `tar` and `sha256sum`,
-installs nothing and doesn't need root. To install a particular release,
-set `VERSION` to it, such as `v0.1.0`, instead of the first two lines.
+Download a release with `curl`, check it against the release's SHA-256
+checksums, and unpack it:
 
 ```sh
 VERSION=$(curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/pipelineorbit/fc-scaleset/releases/latest) &&
 VERSION=${VERSION##*/} &&
-curl -fLO "https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION/get.sh" &&
-bash get.sh "$VERSION" &&
+base=https://github.com/pipelineorbit/fc-scaleset/releases/download/$VERSION &&
+curl -fLO "$base/fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
+curl -fLO "$base/SHA256SUMS" &&
+sha256sum -c --ignore-missing SHA256SUMS &&
+tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 cd "fc-scaleset-$VERSION"
 ```
 
-It checks the archive with the first of these that can:
+The first two lines find the latest release; to install another one, set
+`VERSION` to it instead. Each step runs only if the one before succeeded,
+so nothing is unpacked if the checksum doesn't match. Run the installer
+from the folder it makes. The installer finds the binary at
+`../fc-scaleset` relative to itself, so the commands on this site don't pass
+`--binary`.
 
-1. `gh`, version 2.102.0 or newer and signed in, as in
-   [With gh](#with-gh).
-2. On Linux x86_64, the cosign release that `get.sh` pins. It downloads it
-   and checks it against the SHA-256 written in the script before running
-   it, then checks the archive as in
-   [Check it yourself with cosign](#check-it-yourself-with-cosign).
-3. Elsewhere, an installed cosign.
+### Additional checks
 
-It unpacks nothing that failed its check. Run the installer from the folder
-it makes. The installer finds the binary at `../fc-scaleset` relative to
-itself, so the commands on this site don't pass `--binary`.
+The checksums come from the same release as the archive, so they catch a
+corrupted or incomplete download, not a changed release. For more
+assurance, check the archive's attestation, which shows that this
+repository's release workflow built it from the release's tag, before you
+unpack it. Use cosign or `gh`.
 
-`get.sh` itself runs before anything has checked it. It comes over HTTPS
-from a release that can't change once published, and it's short: read it
-first, or check it with cosign as below. Never pipe it into a shell
-(`curl ... | bash`).
+#### With cosign
 
-### Check it yourself with cosign
-
-The most direct check runs no script of ours: download a pinned cosign,
-check it against its SHA-256, and check the release with it. Name the
+Download cosign, check it against the SHA-256 pinned in
+[versions.env](../../versions.env), and check the release with it. Name the
 version, such as `v0.1.0` (the
 [releases page](https://github.com/pipelineorbit/fc-scaleset/releases)
 lists them):
@@ -103,12 +98,10 @@ tar -xzf "fc-scaleset-$VERSION-linux-amd64.tar.gz" &&
 cd "fc-scaleset-$VERSION"
 ```
 
-Each step runs only if the one before succeeded. cosign's version and
-SHA-256 are the ones pinned in [versions.env](../../versions.env). With
-cosign installed some other way, leave out the three lines that download,
-check and `chmod` it, and drop the `./`. The same bundle covers the bare
-binary and `get.sh`: put either one in place of the archive in the last
-cosign command to check it.
+Each step runs only if the one before succeeded. With cosign installed some
+other way, leave out the three lines that download, check and `chmod` it,
+and drop the `./`. The same bundle covers the bare binary: put it in place
+of the archive in the cosign command to check it.
 
 A bundle that comes with the release only carries the repository's name, so
 cosign can't tell whether this is still the repository that had that name.
@@ -117,7 +110,7 @@ repository through GitHub's API, which can. GitHub's
 [offline verification guide](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline#confirming-the-repository-in-an-offline-environment)
 shows how to compare the repository's ID instead.
 
-### With gh
+#### With gh
 
 The [GitHub CLI](https://cli.github.com) checks the attestation it gets
 from GitHub's API for this repository. It needs version 2.102.0 or newer,
@@ -141,10 +134,10 @@ cd "fc-scaleset-$VERSION"
 
 | Check | What it proves | Needs |
 |---|---|---|
-| `cosign verify-blob-attestation` | This repository's release workflow built the file from that tag. The attestation is signed through [Sigstore](https://www.sigstore.dev) and logged publicly. | `curl` and the pinned cosign, or `get.sh` |
+| `cosign verify-blob-attestation` | This repository's release workflow built the file from that tag. The attestation is signed through [Sigstore](https://www.sigstore.dev) and logged publicly. | `curl` and the pinned cosign |
 | `gh attestation verify` | The same, with the attestation from GitHub's API for this repository, and that a GitHub-hosted runner built it | `gh` 2.102.0 or newer, signed in |
 | `gh release verify-asset "$VERSION" FILE` | The file is the one published in that release, which can't change once it's published | `gh` |
-| `sha256sum -c SHA256SUMS --ignore-missing` | The download isn't corrupted. The checksums come from the same place as the files, so they don't prove where the files came from. | Nothing |
+| `sha256sum -c --ignore-missing SHA256SUMS` | The download is complete and not corrupted. The checksums come from the same place as the files, so they don't prove where the files came from. | Nothing |
 
 ### Build from source
 
