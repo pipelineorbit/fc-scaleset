@@ -80,6 +80,12 @@ get() {
   (cd "$tmp/work" && PATH=$bin "$fakeBash" "${script:-$tmp/get.sh}" "$@")
 }
 unpacked() { [[ -x $tmp/work/fc-scaleset-v0.2.0/fc-scaleset ]]; }
+# clean fails if get.sh left its temporary folder behind.
+clean() { # case
+  if [[ -n $(find "$tmp/work" -maxdepth 1 -name '.get-fc-scaleset.*') ]]; then
+    fail "$1: left its temporary folder"
+  fi
+}
 logged() { # log, text
   grep -qF -- "$2" "$tmp/$1.log" 2>/dev/null
 }
@@ -89,10 +95,12 @@ identity="--certificate-identity https://github.com/pipelineorbit/fc-scaleset/.g
 use gh
 out=$(get) || fail "gh: $out"
 unpacked || fail "gh: not unpacked"
+clean "a checked release"
 if ! { [[ $out == *"Checked with gh"* ]] && logged gh "$workflowArgs"; }; then fail "gh wasn't asked for the workflow and tag"; fi
 ! logged curl cosign-linux-amd64 || fail "downloaded cosign although gh could check"
 if FAKE_REJECT=gh get >/dev/null 2>&1; then fail "gh rejected it, but it succeeded"; fi
 ! unpacked || fail "unpacked what gh rejected"
+clean "a rejected release"
 
 for state in FAKE_GH_VERSION=2.101.9 FAKE_GH_VERSION=1.999.0 FAKE_GH_AUTH=1; do
   use gh
@@ -110,9 +118,11 @@ if ! { unpacked && logged pinned-cosign "--type slsaprovenance1" && logged pinne
 fi
 if FAKE_REJECT=pinned-cosign get v0.2.0 >/dev/null 2>&1; then fail "cosign rejected it, but it succeeded"; fi
 ! unpacked || fail "unpacked what cosign rejected"
+clean "a release cosign rejected"
 use
 if script=$tmp/get-wrong-pin.sh get v0.2.0 >/dev/null 2>&1; then fail "ran a cosign that didn't match its pin"; fi
 if unpacked || [[ -e $tmp/pinned-cosign.log ]]; then fail "used a cosign that didn't match its pin"; fi
+clean "a cosign that didn't match its pin"
 
 use cosign
 out=$(FAKE_OS=Darwin get v0.2.0) || fail "installed cosign: $out"
@@ -128,5 +138,4 @@ for bad in v1 v0.2 0.2.0 "v0.2.0 extra" --help; do
 done
 rm -rf "$tmp/work" && mkdir -p "$tmp/work/fc-scaleset-v0.2.0"
 if (cd "$tmp/work" && PATH=$bin "$fakeBash" "$tmp/get.sh" v0.2.0 >/dev/null 2>&1); then fail "overwrote an existing folder"; fi
-[[ -z $(find "$tmp/work" -maxdepth 1 -name '.get-fc-scaleset.*') ]] || fail "left its temporary folder"
 echo "get.sh checks before unpacking, with gh, the pinned cosign or an installed one, and refuses bad input."
