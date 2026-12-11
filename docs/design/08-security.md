@@ -171,7 +171,9 @@ organizations with different trust:
 - Releases are built from the committed lockfiles (`go.sum`, and
   `package-lock.json` with `npm ci`) and a pinned sqlc, with `govulncheck` in
   CI. Renovate proposes updates.
-- The installer uses a local binary only and downloads nothing. People
+- The installer uses a local binary only. It downloads no fc-scaleset or
+  Firecracker files, only the distribution's packages through `apt-get`,
+  which apt checks against the distribution's signing keys. People
   download a release with `curl` and check it against the release's
   `SHA256SUMS`, as with GitHub's own runner. That catches a corrupted
   download, not a changed release, since the checksums come from the same

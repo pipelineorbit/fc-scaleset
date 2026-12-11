@@ -158,8 +158,9 @@ and the installer don't compare with releases
 
 ### Trust
 
-The installer never downloads anything: it installs the binary beside it,
-or the one `--binary` names. A release's attestation proves which workflow
+The installer never downloads fc-scaleset: it installs the binary beside it,
+or the one `--binary` names, and only the distribution's packages come
+from the network, through `apt-get`. A release's attestation proves which workflow
 run built it, from which commit, but not that the code is safe to run. If
 trust has to start from source, build from a reviewed checkout; release
 builds aren't reproducible yet, so they can't be compared byte for byte. The
