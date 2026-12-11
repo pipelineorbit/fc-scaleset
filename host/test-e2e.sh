@@ -55,6 +55,9 @@ writeKey() {
 up() {
   : "${E2E_ORG:?}" "${E2E_APP_CLIENT_ID:?}" "${E2E_APP_INSTALLATION_ID:?}" "${E2E_APP_PRIVATE_KEY:?}" "${SCALE_SET:?}" "${IMAGE:?}"
   "$here/install.sh" all-in-one --binary /usr/local/bin/fc-scaleset --no-start
+  # Without --controller, an all-in-one is private.
+  grep -qx '  listen: "127.0.0.1:8443"' /etc/fc-scaleset/controller.yaml || fail "all-in-one doesn't listen on loopback"
+  grep -qx '  url: "https://127.0.0.1:8443"' /etc/fc-scaleset/controller.yaml || fail "all-in-one's URL isn't loopback"
   # shellcheck source=../versions.env
   source "$here/../versions.env"
   writeKey

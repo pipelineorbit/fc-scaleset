@@ -89,9 +89,19 @@ jobs:
       - name: Set up the host
         run: |
           chmod +x bin/fc-scaleset
-          # Stage, move the join-token file, then install for real: the
-          # installer must bootstrap with the path agent.yaml names.
-          sudo host/install.sh all-in-one --binary bin/fc-scaleset --no-start
+          # Stage an all-in-one that other servers can join, move the
+          # join-token file, then install for real: the installer must
+          # bootstrap with the path agent.yaml names, and the local agent
+          # dials loopback, not the public name.
+          url=https://ctl.fc-scaleset.test:8443
+          sudo host/install.sh all-in-one --binary bin/fc-scaleset --controller "$url" --no-start
+          sudo grep -qx '  listen: ":8443"' /etc/fc-scaleset/controller.yaml
+          sudo grep -qx "  url: \"$url\"" /etc/fc-scaleset/controller.yaml
+          sudo grep -qx 'controller: "https://127.0.0.1:8443"' /etc/fc-scaleset/agent.yaml
+          if sudo host/install.sh all-in-one --binary bin/fc-scaleset --controller "$url" --no-start; then
+            echo "::error::a rerun with --controller over existing configuration succeeded"
+            exit 1
+          fi
           sudo sed -i 's|^joinTokenFile:.*|joinTokenFile: /etc/fc-scaleset/staged-token|' /etc/fc-scaleset/agent.yaml
           sudo host/install.sh all-in-one --binary bin/fc-scaleset
           sudo test -e /etc/fc-scaleset/staged-token -o -e /var/lib/fc-scaleset/agent/identity.json
@@ -106,8 +116,15 @@ jobs:
           done
           sudo test -x "$firecracker/firecracker"
           # The agent joined with the staged token and then deleted it.
-          sudo test -f /var/lib/fc-scaleset/agent/identity.json
+          identity=/var/lib/fc-scaleset/agent/identity.json
+          sudo jq -e '(.serverID // "") != ""' "$identity" >/dev/null
           sudo test ! -e /etc/fc-scaleset/staged-token
+          # Other servers reach the agent API at the public name on a
+          # non-loopback address, with a certificate from the controller's CA.
+          ip=$(ip -4 -o route get 1.1.1.1 | sed -E 's/.* src ([0-9.]+).*/\1/')
+          sudo jq -r .ca "$identity" | base64 -d | openssl x509 -inform DER -out "$RUNNER_TEMP/ca.pem"
+          curl -sS -o /dev/null --cacert "$RUNNER_TEMP/ca.pem" \
+            --resolve "ctl.fc-scaleset.test:8443:$ip" "$url/"
           sudo systemctl stop fc-scaleset-agent
           sudo /usr/local/bin/fc-scaleset agent network apply
           echo "FIRECRACKER_DIR=$firecracker" >> "$GITHUB_ENV"

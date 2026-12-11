@@ -11,12 +11,15 @@ role=${1:-}
 controller="" token="" ca="" start=1
 die() { echo "install.sh: $*" >&2; exit 1; }
 usage() {
-  echo "usage: host/install.sh controller|agent|all-in-one [--binary FILE] [--controller HTTPS_URL] [--join-token-file FILE] [--ca-file FILE] [--no-start]"
+  echo "usage: host/install.sh all-in-one|controller|agent [--binary FILE] [--controller HTTPS_URL] [--join-token-file FILE] [--ca-file FILE] [--no-start]"
+  echo "  all-in-one  the controller and an agent on this machine; --controller lets other servers join too"
+  echo "  controller  the controller only, for agents elsewhere; a new one needs --controller"
+  echo "  agent       an agent only; a new one needs --controller and --join-token-file"
   echo "Existing configuration and state are preserved. Active services are never restarted."
 }
 case "$role" in
   -h|--help) usage; exit 0 ;;
-  controller|agent|all-in-one) shift ;;
+  all-in-one|controller|agent) shift ;;
   *) usage >&2; exit 2 ;;
 esac
 while (($#)); do
@@ -36,13 +39,16 @@ while (($#)); do
   esac
 done
 [[ $role == agent || ( -z $token && -z $ca ) ]] || die "join-token-file and ca-file are only for agent"
-[[ $role != all-in-one || -z $controller ]] || die "all-in-one uses https://127.0.0.1:8443"
 origin='^https://([a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?|\[[0-9a-fA-F:]+\])(:[0-9]{1,5})?/?$'
 [[ -z $controller || $controller =~ $origin ]] ||
   die "controller must be an HTTPS origin without credentials, a path, query or fragment"
 if [[ $controller =~ :([0-9]+)/?$ ]]; then
   port=${BASH_REMATCH[1]}
   ((10#$port > 0 && 10#$port <= 65535)) || die "controller port must be between 1 and 65535"
+fi
+# Without --controller an all-in-one is already private; with it, others dial in.
+if [[ $role == all-in-one && $controller =~ ^https://(localhost|127\.[0-9.]+|\[::1\])(:[0-9]+)?/?$ ]]; then
+  die "all-in-one --controller takes the URL other servers dial, not a loopback address"
 fi
 ((EUID == 0)) || die "run as root"
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die "this installer supports x86_64 Linux"
@@ -65,18 +71,21 @@ for path in /etc/fc-scaleset /usr/local/bin /usr/local/libexec /usr/local/libexe
   [[ ! -L $path ]] || die "refusing a symlink at $path"
 done
 if [[ $role == all-in-one && -e /etc/fc-scaleset/controller.yaml && ! -e /etc/fc-scaleset/agent.yaml ]]; then
-  die "an existing standalone controller needs an explicit agent install with its URL and a join token"
+  die "an existing controller-only install needs an explicit agent install with its URL and a join token"
 fi
 if [[ $role == all-in-one && -e /etc/fc-scaleset/agent.yaml && ! -e /etc/fc-scaleset/controller.yaml ]]; then
   die "an existing agent cannot be moved to a new controller by the installer"
 fi
+listen=:8443
 if [[ $role != agent ]]; then
   if [[ ! -e /etc/fc-scaleset/controller.yaml ]]; then
-    if [[ $role == all-in-one ]]; then
-      controller=https://127.0.0.1:8443
+    if [[ $role == all-in-one && -z $controller ]]; then
+      controller=https://127.0.0.1:8443 listen=127.0.0.1:8443
     else
       [[ -n $controller ]] || die "a new controller needs --controller https://HOST:8443"
     fi
+  elif [[ $role == all-in-one && -n $controller ]]; then
+    die "controller.yaml already exists; to let other servers join, edit it instead: https://pipelineorbit.github.io/fc-scaleset/guide/install#opening-an-existing-all-in-one"
   elif [[ -n $controller ]]; then
     die "controller.yaml already exists; edit its URL there instead of passing --controller"
   fi
@@ -120,8 +129,6 @@ if [[ $role != agent ]]; then
     install -d -m 0700 -o fc-scaleset -g fc-scaleset /var/lib/fc-scaleset-controller/backups
   fi
   if [[ ! -e /etc/fc-scaleset/controller.yaml ]]; then
-    listen=:8443
-    [[ $role != all-in-one ]] || listen=127.0.0.1:8443
     (
       umask 022
       sed -e "s|^  listen:.*|  listen: \"$listen\"|" \
@@ -140,6 +147,7 @@ if [[ $role != controller ]]; then
   [[ $(id -u fcs-image) != 0 ]] || die "the image preparation user must not be root"
   install -d -m 0755 /var/lib/fc-scaleset
   if [[ ! -e /etc/fc-scaleset/agent.yaml ]]; then
+    # The local agent never depends on DNS or the route to a public name.
     [[ $role != all-in-one ]] || controller=https://127.0.0.1:8443
     (
       umask 022
