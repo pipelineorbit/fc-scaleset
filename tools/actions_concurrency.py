@@ -63,13 +63,28 @@ def get(url, tok):
                 m = re.search(r'<([^>]+)>;\s*rel="next"', resp.headers.get("Link", ""))
                 return json.load(resp), (m.group(1) if m else None)
         except urllib.error.HTTPError as err:
-            if err.code in (403, 429) and err.headers.get("X-RateLimit-Remaining") == "0":
-                reset = int(err.headers.get("X-RateLimit-Reset", time.time() + 60))
-                wait = max(reset - time.time(), 1) + 1
+            wait = rate_limit_wait(err)
+            if wait is not None:
                 print(f"rate limited; waiting {wait:.0f}s", file=sys.stderr)
                 time.sleep(wait)
                 continue
             sys.exit(f"actions_concurrency: GET {url.split('?')[0]}: HTTP {err.code}")
+
+
+def rate_limit_wait(err):
+    """Seconds to wait before retrying, if err is a rate limit, per GitHub's
+    docs: Retry-After if given, the reset time if no requests are left, and
+    otherwise a minute for a secondary rate limit."""
+    if err.code not in (403, 429):
+        return None
+    if err.headers.get("Retry-After"):
+        return int(err.headers["Retry-After"]) + 1
+    if err.headers.get("X-RateLimit-Remaining") == "0":
+        reset = int(err.headers.get("X-RateLimit-Reset", time.time() + 60))
+        return max(reset - time.time(), 1) + 1
+    if err.code == 429 or b"secondary rate limit" in err.read().lower():
+        return 60
+    return None
 
 
 def pages(url, tok, key):
@@ -96,7 +111,7 @@ def runs(repo, start, end, tok):
     """Yields the runs created in [start, end). A query returns at most 1,000
     runs, so a range with more is split in half until each part fits."""
     url = f"{API}/repos/{repo}/actions/runs?created={fmt(start)}..{fmt(end - dt.timedelta(seconds=1))}&per_page=100"
-    first, _ = get(url, tok)
+    first, after = get(url, tok)
     if first.get("total_count", 0) > 1000:
         if end - start > dt.timedelta(minutes=1):
             middle = start + (end - start) / 2
@@ -105,7 +120,9 @@ def runs(repo, start, end, tok):
             yield from runs(repo, middle, end, tok)
             return
         print(f"warning: {repo} has more than 1,000 runs created at {fmt(start)}; the rest are missed", file=sys.stderr)
-    yield from pages(url, tok, "workflow_runs")
+    yield from first.get("workflow_runs", [])
+    if after:
+        yield from pages(after, tok, "workflow_runs")
 
 
 def jobs(repo, since, until, lookback, tok):

@@ -1,7 +1,9 @@
 import datetime as dt
+import email.message
 import io
 import re
 import unittest
+import urllib.error
 from contextlib import redirect_stderr
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -104,6 +106,27 @@ class ArgsTest(unittest.TestCase):
             self.assertIn("--days must be at least 1", err.getvalue())
 
 
+class RateLimitTest(unittest.TestCase):
+    def error(self, code, headers, body=b""):
+        msg = email.message.Message()
+        for k, v in headers.items():
+            msg[k] = v
+        return urllib.error.HTTPError("https://api.github.com/x", code, "", msg, io.BytesIO(body))
+
+    def test_waits_for_primary_and_secondary_rate_limits(self):
+        self.assertEqual(ac.rate_limit_wait(self.error(403, {"Retry-After": "30", "X-RateLimit-Remaining": "4000"})), 31)
+        self.assertEqual(ac.rate_limit_wait(self.error(429, {})), 60)
+        self.assertEqual(ac.rate_limit_wait(self.error(
+            403, {"X-RateLimit-Remaining": "12"}, b'{"message":"You have exceeded a secondary rate limit."}')), 60)
+        with mock.patch("time.time", return_value=1000):
+            self.assertEqual(ac.rate_limit_wait(self.error(
+                403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1100"})), 101)
+
+    def test_other_errors_are_not_retried(self):
+        self.assertIsNone(ac.rate_limit_wait(self.error(403, {"X-RateLimit-Remaining": "12"}, b"Resource not accessible")))
+        self.assertIsNone(ac.rate_limit_wait(self.error(404, {"Retry-After": "5"})))
+
+
 class RunsTest(unittest.TestCase):
     """A fake API with 3,000 runs spread evenly over one day."""
 
@@ -113,18 +136,25 @@ class RunsTest(unittest.TestCase):
             a, b = (ac.parse(x) for x in span.split(".."))
             return int(((b - a).total_seconds() + 1) * per_second)
 
+        self.requests = 0
+
+        # One page holds up to 1,000 runs here, so a range that fits is one request.
         def get(url, tok):
-            return {"total_count": count(url)}, None
+            self.requests += 1
+            return {"total_count": count(url), "workflow_runs": [{"id": url}] * min(count(url), 1000)}, None
 
-        def pages(url, tok, key):
-            return iter([{"id": url}] * min(count(url), 1000))
-
-        return mock.patch.multiple(ac, get=get, pages=pages)
+        return mock.patch.object(ac, "get", get)
 
     def test_a_range_over_1000_runs_is_split_until_each_part_fits(self):
         with self.fake(3000 / 86400):
             got = list(ac.runs("acme/app", SINCE, UNTIL, "tok"))
         self.assertAlmostEqual(len(got), 3000, delta=10)
+
+    def test_a_range_that_fits_takes_one_request(self):
+        with self.fake(500 / 86400):
+            got = list(ac.runs("acme/app", SINCE, UNTIL, "tok"))
+        self.assertAlmostEqual(len(got), 500, delta=1)
+        self.assertEqual(self.requests, 1)
 
     def test_warns_when_a_minute_has_more_than_1000(self):
         err = io.StringIO()
