@@ -617,7 +617,7 @@ requires the advertised URL; the default listen address is `:8443`:
    after a lost disk they're the only way back, and they hold the CA key
    ([Storage](05-storage.md#backups-restores-and-losing-the-database)).
 
-`host/install.sh one-server` does the same and installs an agent on the same
+`host/install.sh all-in-one` does the same and installs an agent on the same
 machine ([Agent](03-agent.md#installing-an-agent)), joined to
 `https://127.0.0.1:8443` with a token it makes over the admin socket. One
 server takes one command, and there's no token to copy.

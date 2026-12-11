@@ -74,7 +74,7 @@ never restarts a running service, so each restart below is deliberate.
 4. **Raise `firecracker.version`** in `controller.yaml` only once every agent
    runs a binary with that release's hash.
 
-On one server, follow the same order: `install.sh one-server`, restart the
+On one server, follow the same order: `install.sh all-in-one`, restart the
 controller, drain the server, restart the agent, uncordon.
 
 ## Backups

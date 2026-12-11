@@ -407,7 +407,7 @@ Use `--no-start` to stage files. Drain before explicitly restarting an
 upgraded agent. See [Installing](/guide/install) and
 [Upgrades](/guide/operating#upgrades).
 
-`host/install.sh one-server` installs an agent next to the controller without
+`host/install.sh all-in-one` installs an agent next to the controller without
 a token to copy ([Controller](02-controller.md#installing-and-upgrading)). The unit
 uses `KillMode=mixed`, so `SIGTERM` reaches only the agent,
 which stops its microVMs in order; `TimeoutStopSec=90`;

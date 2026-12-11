@@ -77,7 +77,7 @@ app.
 On the server, from the checkout:
 
 ```sh
-sudo host/install.sh one-server --binary ./bin/fc-scaleset
+sudo host/install.sh all-in-one --binary ./bin/fc-scaleset
 ```
 
 This installs the packages the agent needs, creates the `fc-scaleset`

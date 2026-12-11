@@ -29,7 +29,7 @@ On an x86_64 Linux server with KVM, from a checkout you trust:
 ```sh
 (cd web && npm ci && npm run build)
 CGO_ENABLED=0 go build -trimpath -tags ui -o bin/fc-scaleset .
-sudo host/install.sh one-server --binary ./bin/fc-scaleset
+sudo host/install.sh all-in-one --binary ./bin/fc-scaleset
 ```
 
 Add a GitHub App's key and a scale set to `/etc/fc-scaleset/controller.yaml`:

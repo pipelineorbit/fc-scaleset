@@ -54,7 +54,7 @@ writeKey() {
 
 up() {
   : "${E2E_ORG:?}" "${E2E_APP_CLIENT_ID:?}" "${E2E_APP_INSTALLATION_ID:?}" "${E2E_APP_PRIVATE_KEY:?}" "${SCALE_SET:?}" "${IMAGE:?}"
-  "$here/install.sh" one-server --binary /usr/local/bin/fc-scaleset --no-start
+  "$here/install.sh" all-in-one --binary /usr/local/bin/fc-scaleset --no-start
   # shellcheck source=../versions.env
   source "$here/../versions.env"
   writeKey
@@ -87,7 +87,7 @@ controller: https://127.0.0.1:8443
 name: ci
 stateDir: $state
 EOF
-  "$here/install.sh" one-server --binary /usr/local/bin/fc-scaleset
+  "$here/install.sh" all-in-one --binary /usr/local/bin/fc-scaleset
   waitFor 60 "the agent to join" serverListed
   fc-scaleset ctl servers
 }

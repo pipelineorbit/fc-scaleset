@@ -49,7 +49,7 @@ examples, and the READMEs. Its files are owned by root.
 sha256sum -c SHA256SUMS
 mkdir fc-scaleset && tar -xzf fc-scaleset-linux-amd64.tar.gz -C fc-scaleset
 cd fc-scaleset
-sudo host/install.sh one-server
+sudo host/install.sh all-in-one
 ```
 
 From an archive the installer finds the binary at `../fc-scaleset`, so
@@ -68,7 +68,7 @@ a checksum fetched from the same place.
 ## One server
 
 ```sh
-sudo host/install.sh one-server --binary ./bin/fc-scaleset
+sudo host/install.sh all-in-one --binary ./bin/fc-scaleset
 ```
 
 This installs the controller and an agent. The controller's agent API
@@ -77,7 +77,7 @@ token the installer makes over the controller's admin socket: there's no
 token to copy. Then configure your scale sets and credential files
 ([The controller](./controller)).
 
-`one-server` takes a fresh host, or a rerun where both `controller.yaml` and
+`all-in-one` takes a fresh host, or a rerun where both `controller.yaml` and
 `agent.yaml` exist. It refuses half an installation: to add an agent beside
 an existing standalone controller, use `install.sh agent` with that
 controller's URL and a join token. To add a controller to an agent's host,
@@ -136,7 +136,7 @@ installs the Firecracker release the controller pins, under
 
 `--no-start` installs everything but starts nothing, so you can edit the
 configuration and put credential files in place first. To finish a staged
-one-server install, run `install.sh one-server` again without
+all-in-one install, run `install.sh all-in-one` again without
 `--no-start`: it starts the controller, writes a join token to the
 `joinTokenFile` that `agent.yaml` names (unless the agent already has an
 identity), and starts the agent.
@@ -198,7 +198,7 @@ set. To move to the controller and agent:
    settings you haven't moved yet:
 
    ```sh
-   sudo host/install.sh one-server --binary ./bin/fc-scaleset --no-start
+   sudo host/install.sh all-in-one --binary ./bin/fc-scaleset --no-start
    ```
 
 3. Move each old env file's settings into `controller.yaml` and

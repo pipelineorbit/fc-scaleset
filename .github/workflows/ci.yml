@@ -91,9 +91,9 @@ jobs:
           chmod +x bin/fc-scaleset
           # Stage, move the join-token file, then install for real: the
           # installer must bootstrap with the path agent.yaml names.
-          sudo host/install.sh one-server --binary bin/fc-scaleset --no-start
+          sudo host/install.sh all-in-one --binary bin/fc-scaleset --no-start
           sudo sed -i 's|^joinTokenFile:.*|joinTokenFile: /etc/fc-scaleset/staged-token|' /etc/fc-scaleset/agent.yaml
-          sudo host/install.sh one-server --binary bin/fc-scaleset
+          sudo host/install.sh all-in-one --binary bin/fc-scaleset
           sudo test -e /etc/fc-scaleset/staged-token -o -e /var/lib/fc-scaleset/agent/identity.json
           sudo test ! -e /etc/fc-scaleset/join-token
           source versions.env

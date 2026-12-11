@@ -20,9 +20,9 @@ sum=$(sha256sum /etc/fc-scaleset/controller.yaml)
 [[ $(sha256sum /etc/fc-scaleset/controller.yaml) == "$sum" ]] || fail "configuration overwritten"
 reject "$here/install.sh" controller --binary "$binary" --controller https://other.example
 reject "$here/install.sh" agent --binary "$binary" --controller 'https://bad.example/"'
-reject "$here/install.sh" one-server --binary "$binary" --join-token-file /missing
+reject "$here/install.sh" all-in-one --binary "$binary" --join-token-file /missing
 ln -s /etc/fc-scaleset/controller.yaml /etc/fc-scaleset/agent.yaml
-reject "$here/install.sh" one-server --binary "$binary"
+reject "$here/install.sh" all-in-one --binary "$binary"
 rm /etc/fc-scaleset/agent.yaml
 
 cat >/etc/systemd/system/fc-scaleset.service <<'EOF'

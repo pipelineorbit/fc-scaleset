@@ -25,8 +25,8 @@ isolation of each job and the handling of secrets come first.
   checked, and the unprivileged `fcs-image` user prepares root file systems.
 
 The controller runs as its own unprivileged system user. The agent runs as
-root, but never receives the controller's GitHub credentials. On a
-one-server installation, root on that server can still read controller
+root, but never receives the controller's GitHub credentials. On an
+all-in-one installation, root on that server can still read controller
 files: use separate hosts when those trust domains must be separate.
 
 Database backups contain the controller's CA private key. Keep them mode
