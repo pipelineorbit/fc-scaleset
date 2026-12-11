@@ -18,16 +18,16 @@ covers what comes after: upgrades, backups and day-to-day work.
 | For | Needs |
 |---|---|
 | **Controller** | Linux with systemd, local disk for SQLite, outbound HTTPS to GitHub and the image registries, and an address the agents can reach (port 8443 by default). It runs as an unprivileged user, without KVM. |
-| **Agents** | x86_64 Linux with systemd, KVM (`/dev/kvm`) and cgroup v2, on bare metal or with nested virtualization, and no swap ([why](./operating#storage-and-sizing)). They need no inbound ports. |
+| **Agents** | x86_64 Linux with systemd, KVM (`/dev/kvm`) and cgroup v2, on bare metal or with nested virtualization, and no swap ([Setting up servers](./servers)). They need no inbound ports. |
 | **The installer** | Debian or Ubuntu with `apt-get`, run as root. Ubuntu 24.04 and Debian 12 are tested. |
 | **GitHub** | A repository, organization or enterprise to register scale sets in, and a GitHub App or personal access token with [suitable permissions](https://docs.github.com/en/actions/tutorials/use-actions-runner-controller/authenticate-to-the-api). Prefer an app where GitHub supports one. |
 | **Building** | Go at the version in [go.mod](../../go.mod), and Node.js 20 or newer for the dashboard. |
 
 On a Hetzner dedicated server, install Ubuntu or Debian with
 `installimage`; the default RAID 1 is fine for the operating system. Leave
-out its swap partition, and prefer a reflink-capable file system for guests'
-disks, such as a separate XFS partition for `/var/lib/fc-scaleset`
-([Storage and sizing](./operating#storage-and-sizing)).
+out its swap partition, and give `/var/lib/fc-scaleset` its own XFS
+partition: [Setting up servers](./servers#a-new-server) has a configuration
+to start from, and says why.
 
 ## Get a release
 

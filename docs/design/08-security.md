@@ -153,7 +153,7 @@ organizations with different trust:
 - Turn off swap on agents, as the same guide recommends, so guests' memory,
   and the secrets jobs hold in it, is never written to disk. Runners don't
   need swap: memory isn't overcommitted
-  ([Storage and sizing](/guide/operating#storage-and-sizing)).
+  ([Setting up servers](/guide/servers#no-swap)).
 - Pin image digests (`image: ...@sha256:...`) for sensitive pools, so a new
   build reaches them only when you choose. A digest names exact bytes, not
   who published them.
