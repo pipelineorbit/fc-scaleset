@@ -9,3 +9,4 @@ CLAUDE.local.md
 # The docs site build.
 docs/.vitepress/dist/
 docs/.vitepress/cache/
+__pycache__/
