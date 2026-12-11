@@ -162,7 +162,7 @@ python3 tools/actions_concurrency.py --org acme --days 60 --tz Europe/Berlin
 
 ```text
 Jobs matching /ubuntu|linux/, not /\barm|aarch64/ in 42 repositories, 2026-10-12 to 2026-12-11 (60 days)
-  jobs:            181240
+  jobs:            181240, and 23 still running
   billed minutes:  1310402 (655201 per 30 days)
   most at once:    112
   working hours (Europe/Berlin 9-18, days 1-5): median 41, 95th percentile 77 at once

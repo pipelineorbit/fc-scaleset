@@ -6,7 +6,8 @@ organization's private and internal repositories or for named repositories,
 and prints, for the jobs whose runs-on labels match a pattern (arm64 jobs
 are skipped by default, since fc-scaleset runs x86_64 only):
 
-- billed minutes (each job rounded up to a whole minute, as GitHub bills);
+- billed minutes of finished jobs (each rounded up to a whole minute, as
+  GitHub bills); jobs still running count only towards concurrency;
 - the most jobs running at once, and the median and 95th percentile of
   how many ran at once during working hours, weighted by time;
 - for each concurrency level, the hours per 30 days that at least that many
@@ -108,7 +109,8 @@ def runs(repo, start, end, tok):
 
 
 def jobs(repo, since, until, lookback, tok):
-    """Yields (start, end, labels) for completed jobs that started in [since, until).
+    """Yields (start, end, labels, done) for jobs that started in [since, until).
+    A job still running (done is False) ends at until.
 
     Runs created up to lookback before since are read too: a rerun, or a job
     that waited for approval, can start long after its run was created.
@@ -117,13 +119,18 @@ def jobs(repo, since, until, lookback, tok):
     while day < until:
         for run in runs(repo, day, min(day + dt.timedelta(days=1), until), tok):
             for job in pages(f"{API}/repos/{repo}/actions/runs/{run['id']}/jobs?filter=all&per_page=100", tok, "jobs"):
-                if job.get("status") != "completed" or job.get("conclusion") == "skipped":
+                done = job.get("status") == "completed"
+                if not job.get("started_at") or job.get("conclusion") == "skipped":
                     continue
-                if not job.get("started_at") or not job.get("completed_at"):
+                if done and job.get("completed_at"):
+                    end = parse(job["completed_at"])
+                elif job.get("status") == "in_progress":
+                    end = until
+                else:
                     continue
-                start, end = parse(job["started_at"]), parse(job["completed_at"])
+                start = parse(job["started_at"])
                 if since <= start < until and end > start:
-                    yield start, min(end, until), job.get("labels") or []
+                    yield start, min(end, until), job.get("labels") or [], done
         day += dt.timedelta(days=1)
 
 
@@ -148,9 +155,13 @@ def percentile(durations, p):
     return max(durations)
 
 
-def report(intervals, since, until, tz, work_days, work_hours):
-    """Exact, time-weighted statistics: how long each number of jobs ran at once."""
+def report(intervals, since, until, tz, work_days, work_hours, running_now=()):
+    """Exact, time-weighted statistics: how long each number of jobs ran at once.
+    Jobs in running_now, still running at until, count towards concurrency
+    but not jobs or billed minutes."""
     billed = sum(math.ceil((end - start).total_seconds() / 60) for start, end in intervals)
+    finished = len(intervals)
+    intervals = list(intervals) + list(running_now)
     # At the same instant, ends come before starts: a job that starts as
     # another ends doesn't overlap it.
     events = sorted([(start, 1) for start, _ in intervals] + [(end, -1) for _, end in intervals],
@@ -188,7 +199,8 @@ def report(intervals, since, until, tz, work_days, work_hours):
     hours_at_least = {k: sum(sec for level, sec in total.items() if level >= k) / 3600 * scale
                       for k in levels if k <= peak}
     return {
-        "jobs": len(intervals),
+        "jobs": finished,
+        "running_now": len(running_now),
         "billed_minutes": billed,
         "peak": peak,
         "working_median": percentile(working, 50),
@@ -215,6 +227,8 @@ def main():
     ap.add_argument("--work-days", default="1-5", help="working days, 1 is Monday (default 1-5)")
     args = ap.parse_args()
 
+    if args.days < 1 or args.lookback < 0:
+        ap.error("--days must be at least 1, and --lookback at least 0")
     tok = token()
     tz = ZoneInfo(args.tz)
     h0, h1 = (int(x) for x in args.work_hours.split("-"))
@@ -225,20 +239,20 @@ def main():
     since = until - dt.timedelta(days=args.days)
 
     targets = args.repo or list(repos(args.org, tok))
-    intervals = []
+    intervals, running_now = [], []
     for repo in targets:
         n = 0
-        for start, end, job_labels in jobs(repo, since, until, dt.timedelta(days=args.lookback), tok):
+        for start, end, job_labels, done in jobs(repo, since, until, dt.timedelta(days=args.lookback), tok):
             if matches(job_labels, labels, exclude):
-                intervals.append((start, end))
+                (intervals if done else running_now).append((start, end))
                 n += 1
         print(f"{repo}: {n} matching jobs", file=sys.stderr)
 
-    r = report(intervals, since, until, tz, range(d0, d1 + 1), (h0, h1))
+    r = report(intervals, since, until, tz, range(d0, d1 + 1), (h0, h1), running_now)
     skipped = f", not /{args.exclude}/" if args.exclude else ""
     print(f"Jobs matching /{args.labels}/{skipped} in {len(targets)} repositories, "
           f"{since:%Y-%m-%d} to {until:%Y-%m-%d} ({args.days} days)")
-    print(f"  jobs:            {r['jobs']}")
+    print(f"  jobs:            {r['jobs']}, and {r['running_now']} still running")
     print(f"  billed minutes:  {r['billed_minutes']} ({r['billed_minutes'] * 30 / args.days:.0f} per 30 days)")
     print(f"  most at once:    {r['peak']}")
     print(f"  working hours ({args.tz} {args.work_hours}, days {args.work_days}): "

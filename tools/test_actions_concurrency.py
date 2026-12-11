@@ -67,6 +67,12 @@ class ReportTest(unittest.TestCase):
                       range(1, 6), (9, 18))
         self.assertEqual(r["working_p95"], 0)
 
+    def test_jobs_still_running_count_towards_concurrency_but_not_minutes(self):
+        r = ac.report([(at(22), at(23))], SINCE, UNTIL, ZoneInfo("UTC"), range(1, 6), (9, 18),
+                      running_now=[(at(22, 30), UNTIL)])
+        self.assertEqual((r["peak"], r["jobs"], r["running_now"], r["billed_minutes"]), (2, 1, 1, 60))
+        self.assertAlmostEqual(r["hours_at_least"][1], 2 * 30)
+
     def test_no_jobs(self):
         r = run([])
         self.assertEqual((r["peak"], r["billed_minutes"], r["hours_at_least"]), (0, 0, {}))
@@ -85,6 +91,17 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(ac.percentile({0: 30, 3: 70}, 50), 3)
         self.assertEqual(ac.percentile({0: 96, 4: 4}, 95), 0)
         self.assertEqual(ac.percentile({0: 94, 4: 6}, 95), 4)
+
+
+class ArgsTest(unittest.TestCase):
+    def test_days_must_be_positive(self):
+        for days in ("0", "-3"):
+            err = io.StringIO()
+            with mock.patch("sys.argv", ["x", "--repo", "a/b", "--days", days]), \
+                    mock.patch.object(ac, "token", side_effect=AssertionError("read a token")), \
+                    redirect_stderr(err), self.assertRaises(SystemExit):
+                ac.main()
+            self.assertIn("--days must be at least 1", err.getvalue())
 
 
 class RunsTest(unittest.TestCase):
