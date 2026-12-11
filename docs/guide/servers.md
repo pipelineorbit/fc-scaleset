@@ -102,15 +102,8 @@ An ext4 root that fills the disk can't be shrunk while it's mounted, so
 moving to XFS means repartitioning, which in practice means reinstalling the
 server, and everything on it is lost.
 
-If the server also runs the controller, as an all-in-one installation does,
-the reinstall erases its database, CA, credentials and backups too. Copy a
-backup, `controller.yaml` and the credential files it names off the server
-first, and afterwards restore them before the controller's first start
-([On a new machine](./operating#on-a-new-machine)).
-
-For a server that only runs an agent, the agent's state directory holds its
-identity, so take the server out of the fleet first, then join it again
-afterwards:
+The agent's state directory holds its identity, so take the server out of
+the fleet first, then join it again afterwards:
 
 ```sh
 sudo fc-scaleset ctl server drain fsn1-01 --wait   # on the controller
@@ -120,6 +113,24 @@ sudo fc-scaleset ctl server delete fsn1-01
 Reinstall with the new layout, then install the agent with a new join token
 ([Installing](./install#each-agent)). The server keeps its name if you keep
 the host name, or the `name` in `agent.yaml`.
+
+If the server also runs the controller, as an all-in-one installation does,
+the reinstall erases its database, CA, credentials and backups too. In this
+order:
+
+1. Drain and delete the server's own agent, as above. Do it before the
+   backup: a backup that still has the server would come back with it, and
+   the reinstalled agent couldn't join under the same name.
+2. Back up the controller ([Backups](./operating#backups)), and copy the
+   backup, `controller.yaml` and the credential files it names off the
+   server.
+3. Reinstall, then run `install.sh all-in-one --no-start`, with the same
+   `--controller` if other servers join it. Put back `controller.yaml` and
+   the credential files, and restore the backup before the controller's
+   first start ([On a new machine](./operating#on-a-new-machine)). No server was
+   deleted after the backup, so restore with `--keep-servers`.
+4. Run `install.sh all-in-one` again without `--no-start`. It starts the
+   controller, and the local agent joins with a new token.
 
 ### Check it
 
